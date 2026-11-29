@@ -67,6 +67,9 @@ class IgnoreableDiffListMixin:
         return "\n".join(summary) if summary else "（无差异摘要）"
 
     def _show_detail(self) -> None:
+        # 入口被宿主按选中项禁用时（如没有官网全文可比），双击列表项也不得绕过
+        if not self._detail_button.isEnabled():
+            return
         current = self._list.currentItem()
         if current is None:
             return

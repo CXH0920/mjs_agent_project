@@ -724,7 +724,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # _cancel_suggest 与三路径关闭收口 _close_suggest_progress、单块按钮文字反馈
     # 899 → 901：_apply_focus_query 高亮回写由 button(2) 魔法索引改按 scope 名
     # 取按钮（_scope_buttons 映射声明与存入，消除与范围按钮枚举顺序的隐性耦合）
-    "ui/maintenance/index_refinement_dialog.py": 901,
+    # 901 → 908：已取消那一轮的迟到结果接线（P2-9）——stray_result_ready 接到
+    # _on_suggest_result(stray=True)：照常落块，但不进新一轮进度小窗、不回填编辑框
+    "ui/maintenance/index_refinement_dialog.py": 908,
     # 911 → 492：两刀绞杀——4.6a 名称证据解析与页面消歧出仓 name_resolution.py，
     # 4.6b 批量画布三函数出仓 batch_canvas.py（审计 G3）
     # 492 → 498：B1 修复批——team 徽记归一化失败后的主/复核引擎链式单条重试
@@ -936,7 +938,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 指纹改为无条件计算（闲置暂停关闭时仍服务跳过判定）
     # 540 → 572：D2 冷却期探测——探测任务循环（仅模板匹配）、
     # 路由探测分支（拒识清冷却/命中维持）与 A1 任务集口径扩展
-    "ui/app/poll_coordinator.py": 572,
+    # 572 → 599：冷却期探测去抖（P2-4）——路由层连续 PROBE_LEAVE_CONFIRM_TICKS 拍
+    # 拒识才解除冷却；轮询线程补 _last_probe_rejected，待确认的那一拍不参与帧静止
+    # 跳过（否则画面静止时第二次确认永远等不来）。增量过半是两端「为什么」的说明
+    "ui/app/poll_coordinator.py": 599,
     # 545 → 640：新增 robots.txt 解析与抓取前校验（VUL-B6-001 合规修复，
     # 2026-10-18）。不拆独立模块：6 个测试 monkeypatch 锚点（ROBOTS_CACHE_DIR /
     # _robots_rules_by_host / crawler.urllib.request）均在 crawler 命名空间，
@@ -992,7 +997,8 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处
     # 「为什么」的说明，判定本身只有 _on_check_finished 的一处采纳条件，不值得另拆模块
-    "ui/app/announcement_update_coordinator.py": 505,
+    # 505 → 499：全不勾提示改写（P2-1）——按可达性拼接一句文案，替换原先 if/else 两段 show_toast
+    "ui/app/announcement_update_coordinator.py": 499,
     # ui/shared/style.py（1286 行）不入表：纯设计 token 与 QSS 常量字符串，
     # 无行为逻辑，拆分只会制造间接层（tripwire 豁免见 LINE_TRIPWIRE_EXEMPTS）。
 }

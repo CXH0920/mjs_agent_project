@@ -1466,8 +1466,16 @@ def test_filter_consumed_diff_falls_back_to_name_and_keeps_removed() -> None:
     }
 
 
-def test_hero_update_all_unchecked_defers_batch_and_guides_ignore(monkeypatch) -> None:
-    """全不勾 + 确定：零消费（公告/基线/diff 原样，下次检查仍提示），toast 引导忽略。"""
+@pytest.mark.parametrize("has_ignorable", [True, False])
+def test_hero_update_all_unchecked_defers_batch_and_guides_ignore_only_when_reachable(
+    monkeypatch, has_ignorable,
+) -> None:
+    """全不勾 + 确定：零消费（公告/基线/diff 原样，下次检查仍提示）。
+
+    toast 陈述事实：候选的出现恰因百科已更新（没更新的是本地），不得说成「百科
+    尚未同步」；忽略指引只在其可达时给出——候选有 content_hash 才能忽略，官网
+    查无此武将时忽略入口对每条都是禁用的（与降级模式同类，6a9a35d 只修了降级）。
+    """
     from PySide6.QtWidgets import QDialog
     from src.ui.app import announcement_update_coordinator as coordinator_module
 
@@ -1476,6 +1484,9 @@ def test_hero_update_all_unchecked_defers_batch_and_guides_ignore(monkeypatch) -
         coordinator_module, "show_toast", lambda parent, msg, **kwargs: toasts.append(msg)
     )
     applied = []
+    candidate = {"name": "贾诩", "hero_id": 1}
+    if has_ignorable:
+        candidate["content_hash"] = "hash-jiaxu"
 
     class _AllUncheckedDialog:
         selected_ids = []
@@ -1495,16 +1506,14 @@ def test_hero_update_all_unchecked_defers_batch_and_guides_ignore(monkeypatch) -
         _last_diff={"added": [1], "modified": [], "removed": []},
     )
 
-    AnnouncementUpdateCoordinator._on_hero_update_prepared(
-        window, {"candidates": [{"name": "贾诩", "hero_id": 1}]}
-    )
+    AnnouncementUpdateCoordinator._on_hero_update_prepared(window, {"candidates": [candidate]})
 
     assert applied == []  # 零消费：公告/已处理名单/比对基准均未动
     assert window._last_diff == {"added": [1], "modified": [], "removed": []}
-    assert any(
-        "下次检查仍会提示" in message and "忽略此条差异" in message
-        for message in toasts
-    )
+    assert len(toasts) == 1
+    assert "百科尚未同步" not in toasts[0]
+    assert "本次未更新任何武将" in toasts[0] and "下次检查仍会提示" in toasts[0]
+    assert ("忽略此条差异" in toasts[0]) is has_ignorable
 
 
 def test_hero_update_all_unchecked_degraded_toast_omits_ignore_guidance(monkeypatch) -> None:
@@ -2495,13 +2504,18 @@ def test_service_mark_applied_save_failure_does_not_raise(tmp_path, monkeypatch)
     )
     service._last_snapshot = BaikeSnapshot(heroes={"1": {"name": "贾诩", "hash": "h1"}})
 
+    save_attempts: list = []
+
     def _boom(snapshot, path):
+        save_attempts.append(path)
         raise OSError("disk full")
 
     monkeypatch.setattr(service_module, "save_baike_snapshot", _boom)
 
     service.mark_applied({"山涛"}, {1})  # 不抛错
 
+    # 写盘确被触发：否则（如名单/基线条件变化导致提前返回）本用例什么都没测到也照常通过
+    assert len(save_attempts) == 1
     assert manager.ready_count() == 0  # 公告状态照常推进
 
 

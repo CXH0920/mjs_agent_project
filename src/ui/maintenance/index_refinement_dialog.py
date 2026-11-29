@@ -92,6 +92,9 @@ class IndexRefinementDialog(QDialog):
         # worker 生命周期与取消善后归控制器，对话框只接信号渲染
         self._controller = SuggestController(self)
         self._controller.result_ready.connect(self._on_suggest_result)
+        # 已取消那一轮的迟到结果：照常落到块上，但不进新一轮的进度小窗、不回填编辑框
+        self._controller.stray_result_ready.connect(
+            lambda block, update: self._on_suggest_result(block, update, False, stray=True))
         self._controller.finished.connect(self._on_suggest_finished)
         # 批量建议进度小窗（P1-2）：仅在批量建议运行期间存在
         self._suggest_progress_dialog: SuggestProgressDialog | None = None
@@ -679,11 +682,15 @@ class IndexRefinementDialog(QDialog):
             progress.show()
 
     def _on_suggest_result(self, block: PendingBlock, update: RefinementUpdate | None,
-                           is_single: bool) -> None:
-        """后台线程逐块结果回主线程：只更新 baseline/行状态，不强切当前编辑。"""
+                           is_single: bool, *, stray: bool = False) -> None:
+        """后台线程逐块结果回主线程：只更新 baseline/行状态，不强切当前编辑。
+
+        stray：已取消那一轮 worker 的迟到结果——照常落到块上（已完成建议不浪费），
+        但不进新一轮的进度小窗，也不按单块建议回填编辑框或弹失败框。
+        """
         # 进度小窗先于丢弃守卫喂数：被丢弃的块 controller.done 照样前进，
         # 计数不应因个别块被丢弃而停滞（最新完成只记成功块）
-        if self._suggest_progress_dialog is not None and not is_single:
+        if not stray and self._suggest_progress_dialog is not None and not is_single:
             self._suggest_progress_dialog.update_progress(
                 self._controller.done, self._controller.total,
                 len(self._controller.failed),

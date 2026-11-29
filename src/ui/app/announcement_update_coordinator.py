@@ -452,21 +452,15 @@ class AnnouncementUpdateCoordinator(QObject):
         if not selected_ids:
             # 全不勾：本次不处理，公告与差异原样保留（下次检查仍会提示，
             # 界面文案承诺与系统行为一致）；零消费故无需刷新横幅/对话框。
-            # 降级模式忽略入口已禁（候选无 content_hash，写入无法匹配压制），
-            # toast 不给不可达的忽略指引
-            if official_ok:
-                show_toast(
-                    self._window,
-                    "百科尚未同步更新，下次检查仍会提示；"
-                    "若不再需要提示，选中相应条目点击「忽略此条差异」。",
-                    duration=4000,
-                )
-            else:
-                show_toast(
-                    self._window,
-                    "官网数据获取失败，本次未做更改，下次检查仍会提示。",
-                    duration=4000,
-                )
+            # 候选的出现恰因百科已更新（没更新的是本地），提示不得说成百科未同步。
+            # 忽略指引按可达性给出：候选都没有 content_hash 时（降级模式必然如此，
+            # 正常模式下官网查无此武将亦然）忽略入口对每条都是禁用的
+            message = "本次未更新任何武将，下次检查仍会提示。"
+            if not official_ok:
+                message = "官网数据获取失败，" + message
+            elif any(candidate.get("content_hash") for candidate in candidates):
+                message += "不再需要提示时，选中相应条目点击「忽略此条差异」。"
+            show_toast(self._window, message, duration=4000)
             return
         # 所见即所得：勾选即采集目标（新增武将的 id 为官网 id），单阶段指定采集
         self._pending_consume = dialog.selected_candidates

@@ -670,6 +670,113 @@ def test_zombie_finish_does_not_clobber_new_round(tmp_path: Path) -> None:
     assert finished_signals == []             # 不误发"提前完成"
 
 
+def _cancelled_zombie(controller) -> QObject:
+    """复刻「取消时线程仍卡在一次网络请求上」：接入可编程假 worker 后取消，返回转入持有的僵尸。"""
+    class _FakeWorker(QObject):
+        finished = Signal()
+        result_ready = Signal(object, object)
+
+        def __init__(self) -> None:
+            super().__init__()
+            self._generator = None
+            self._cancelled = False
+            self.running = True
+
+        def isRunning(self) -> bool:
+            return self.running
+
+        def wait(self, msecs: int) -> bool:
+            return not self.running
+
+    zombie = _FakeWorker()
+    controller._worker = zombie
+    controller._running = True
+    zombie.result_ready.connect(controller._on_result_ready)  # 复刻 start() 的接线
+    controller.cancel_and_shutdown()
+    assert controller._zombies == [zombie]
+    return zombie
+
+
+def test_zombie_late_result_does_not_pollute_new_single_round(tmp_path, monkeypatch) -> None:
+    """回归：取消后僵尸 worker 的迟到结果不计入新一轮，也不以新一轮的 is_single 转发。
+
+    时序：取消（僵尸转入持有）→ 立即对同一块启动单块建议 → 新一轮尚未产出时，
+    僵尸的末块结果才到。原实现 _on_result_ready 不区分来者：新一轮进度瞬间变 2/1
+    （实为 0）、旧块的失败被算进新一轮失败数；迟到的批量结果还以 is_single=True
+    转发——成功的把编辑框填掉，失败的弹出一个并不属于单块建议的「建议失败」框。
+    """
+    _app()
+    warnings_shown: list = []
+    monkeypatch.setattr(dialog_module.QMessageBox, "warning",
+                        lambda *a, **k: warnings_shown.append(a[2]))
+    root = _corpus(tmp_path)
+    dialog = IndexRefinementDialog(root)
+    dialog._table.selectRow(0)
+    controller = dialog._controller
+    zombie = _cancelled_zombie(controller)
+
+    # 新一轮：对当前块的单块建议，尚未产出任何结果
+    controller._worker = QObject()
+    controller._running = True
+    controller._cancelled = False
+    controller._single = True
+    controller._total = 1
+    controller._done = 0
+    controller._failed = []
+    forwarded: list = []
+    controller.result_ready.connect(
+        lambda block, update, is_single: forwarded.append((block, update, is_single)))
+    strays: list = []
+    controller.stray_result_ready.connect(lambda block, update: strays.append((block, update)))
+    editor_before = dialog._field_editors["timing"].toPlainText()
+
+    late_block = dialog._current
+    late_update = RefinementUpdate(timing=["迟到建议"], trigger_condition=[], method="llm")
+    zombie.result_ready.emit(late_block, late_update)
+    zombie.result_ready.emit(late_block, None)
+
+    assert controller.done == 0                        # 新一轮进度不被虚增
+    assert controller.failed == []                     # 旧块的失败不进新一轮失败数
+    assert forwarded == []                             # 不以新一轮的 is_single 转发
+    assert dialog._field_editors["timing"].toPlainText() == editor_before  # 编辑框不被回填
+    assert warnings_shown == []                        # 不弹出并不属于单块建议的失败框
+    assert strays == [(late_block, late_update), (late_block, None)]  # 原样转交宿主
+    dialog.close()
+
+
+def test_zombie_late_result_applies_to_block_but_not_new_progress(tmp_path) -> None:
+    """迟到结果照常落到块上（已完成建议不浪费），但不进新一轮的进度小窗。"""
+    _app()
+    root = _corpus(tmp_path)
+    dialog = IndexRefinementDialog(root)
+    controller = dialog._controller
+    zombie = _cancelled_zombie(controller)
+
+    # 新一轮：2 块批量建议，进度小窗已打开，尚未产出任何结果
+    controller._worker = QObject()
+    controller._running = True
+    controller._cancelled = False
+    controller._single = False
+    controller._total = 2
+    controller._done = 0
+    controller._failed = []
+    progress = dialog_module.SuggestProgressDialog(2, dialog)
+    dialog._suggest_progress_dialog = progress
+    status_before = progress._status_label.text()
+
+    late_block = dialog._pending[0]
+    zombie.result_ready.emit(
+        late_block, RefinementUpdate(timing=["迟到建议"], trigger_condition=[], method="llm"))
+
+    assert late_block.block_id in dialog._llm_baseline   # 已完成的建议落到块上
+    assert progress._progress.value() == 0               # 新一轮进度不动
+    assert progress._status_label.text() == status_before  # 「最新完成」也不被旧块冒名
+
+    controller._running = False
+    dialog._close_suggest_progress()
+    dialog.close()
+
+
 def test_release_generator_close_failure_logged(caplog) -> None:
     """TD-A5-003 回归：generator.close() 异常记录 warning，不再静默吞掉。"""
     import logging

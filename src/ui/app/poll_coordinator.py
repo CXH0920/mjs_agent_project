@@ -118,6 +118,10 @@ class PollCoordinator(QObject):
     # confidence ≥0.997，错位页 ≤0.90，取 0.95 分界
     FALLBACK_MIN_CLEAN_CONFIDENCE = 0.95
     IDLE_PAUSE_MINUTES = 5  # 连续无画面变化达到该时长即暂停轮询（对局长考仅数十秒，留 3~5 倍余量）
+    # 冷却期探测连续多少拍拒识才认定「已离开选将页」并提前解除冷却：单拍拒识可能只是
+    # 弹窗/动画短暂遮住了模板区域——据此解除后下一拍重新命中会走完整命中路由（自动
+    # 切页、重启对局攻略跳转轮次）。取 2 = 真正离开时多等一拍（约一个轮询间隔）
+    PROBE_LEAVE_CONFIRM_TICKS = 2
 
     def __init__(
         self,
@@ -138,10 +142,14 @@ class PollCoordinator(QObject):
         # 整拍跳过识别——同一帧对各任务的模板匹配结论必然相同
         self._last_poll_task_names: tuple[str, ...] = ()
         self._last_poll_all_rejected = False
+        # 上一拍探测是否拒识（同属帧静止跳过状态、同线程读写）：拒识尚待下一拍
+        # 确认，那一拍不得跳过，否则画面静止时确认永远等不来
+        self._last_probe_rejected = False
         # ── 路由状态（选将/对局页的激活与跳转去重）──
         self._selection_page_active = False
         self._match_guide_page_active = False
         self._match_guide_activated_at: float | None = None
+        self._probe_reject_count = 0  # 连续探测拒识拍数（仅路由线程读写）
         # 巅峰赛识别面板晚于本协调器创建（组合根先建、_setup_ui 后建），
         # 由主窗口在面板创建后注入查询；未注入时按"未在识别"处理
         self._peak_recognizing_provider: Callable[[], bool] = lambda: False
@@ -242,10 +250,12 @@ class PollCoordinator(QObject):
                 # 帧静止跳过：画面与上一拍一致且上一拍同任务集全部健康拒识时，
                 # 本拍模板匹配结论必然相同，整拍跳过（含 match_guide 兜底 OCR）；
                 # 任务集含探测任务（全速集 + 探测集），任务集变化（冷却到期、
-                # 探测拒识清冷却、任务激活/失活）不满足条件，自然全速执行
+                # 探测拒识清冷却、任务激活/失活）不满足条件，自然全速执行。
+                # 例外：上一拍探测拒识、尚待本拍确认是否真离开了选将页
                 poll_signature = tuple(task_names) + tuple(probe_names)
                 if (frame_unchanged
                         and self._last_poll_all_rejected
+                        and not self._last_probe_rejected
                         and self._last_poll_task_names == poll_signature):
                     if cancel_event.is_set():
                         return
@@ -301,6 +311,10 @@ class PollCoordinator(QObject):
                     if task_result is None:
                         return
                     task_results[task_name] = task_result
+                self._last_probe_rejected = any(
+                    task_results[name].outcome is PollOutcome.HEALTHY_NO_MATCH
+                    for name in probe_names
+                )
 
                 outcome = (
                     PollOutcome.RETRYABLE_OCR if has_retryable_error
@@ -451,14 +465,26 @@ class PollCoordinator(QObject):
             return
 
         hero_result = task_results.get("hero_selection")
+        if hero_result is None or not hero_result.probe:
+            # 非探测结果（全速识别，或本拍没有选将任务）：待确认的探测拒识作废
+            self._probe_reject_count = 0
         if hero_result and hero_result.probe:
             # 冷却期探测结果：命中=用户仍在选将页，只维持冷却（不重设冷却、
             # 不激活对局任务、不跳页、不灌推荐——探测每拍命中，走命中路由
-            # 等于冷却失效）；拒识=已离开选将页，提前解除冷却恢复全速识别
+            # 等于冷却失效）；拒识=疑似已离开选将页，连续 PROBE_LEAVE_CONFIRM_TICKS
+            # 拍才提前解除冷却恢复全速识别（单拍拒识可能只是画面瞬时遮挡）
             if hero_result.outcome is PollOutcome.HEALTHY_NO_MATCH:
-                self._selection_page_active = False
-                self._ocr_service.clear_task_cooldown("hero_selection")
-                logger.info("选将页已离开，识别冷却提前解除")
+                self._probe_reject_count += 1
+                if self._probe_reject_count >= self.PROBE_LEAVE_CONFIRM_TICKS:
+                    self._probe_reject_count = 0
+                    self._selection_page_active = False
+                    self._ocr_service.clear_task_cooldown("hero_selection")
+                    logger.info(
+                        "选将页已离开（连续 %d 拍探测拒识），识别冷却提前解除",
+                        self.PROBE_LEAVE_CONFIRM_TICKS,
+                    )
+            else:
+                self._probe_reject_count = 0
         elif hero_result and hero_result.outcome is PollOutcome.TEMPLATE_MISSING:
             self._ocr_service.deactivate_task("hero_selection")
         elif hero_result and hero_result.outcome is PollOutcome.HEALTHY_NO_MATCH:
@@ -570,3 +596,4 @@ class PollCoordinator(QObject):
         self._last_fingerprint = None
         self._last_poll_task_names = ()
         self._last_poll_all_rejected = False
+        self._last_probe_rejected = False

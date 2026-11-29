@@ -7,7 +7,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 from src.data.baike_ignore_store import ignore_entry, load_baike_ignores
 from src.ui.data_admin import hero_update_confirm_dialog as dialog_module
 from src.ui.data_admin.hero_update_confirm_dialog import HeroUpdateConfirmDialog
@@ -90,7 +90,7 @@ def test_accept_selection_includes_checked_new() -> None:
     assert [c["name"] for c in dialog.selected_candidates] == ["贾诩", "东方朔"]
 
 
-def test_official_unavailable_banner_shown() -> None:
+def test_official_unavailable_banner_shown(tmp_path) -> None:
     """官网获取失败（official_ok=False）时顶部展示降级原因提示条；正常时不展示。"""
     from src.ui.shared.widgets import NoticeBanner
 
@@ -102,9 +102,90 @@ def test_official_unavailable_banner_shown() -> None:
     assert "忽略功能暂不可用" in banners[0].message_label.text()
     dialog.close()
 
-    normal = HeroUpdateConfirmDialog([_candidate()])
+    # 未注入忽略服务：没有提示条，入口隐藏，副标题也不指引一个不存在的按钮
+    bare = HeroUpdateConfirmDialog([_candidate()])
+    assert not bare.findChildren(NoticeBanner)
+    assert "忽略此条差异" not in bare.findChild(QLabel, "pageHeaderSubtitle").text()
+    bare.close()
+
+    # 正常模式且带忽略入口：副标题保留忽略指引
+    normal = HeroUpdateConfirmDialog(
+        [_candidate()], ignore_service=_IgnoreServiceStub(tmp_path / "ignore.json"))
     assert not normal.findChildren(NoticeBanner)
+    assert "忽略此条差异" in normal.findChild(QLabel, "pageHeaderSubtitle").text()
     normal.close()
+
+
+def test_degraded_dialog_tells_one_consistent_story(tmp_path, monkeypatch) -> None:
+    """降级模式：副标题、忽略按钮、全文对比入口与提示条说法一致。
+
+    回归：提示条写「忽略功能暂不可用」，副标题却仍指引「使用忽略此条差异」；
+    「查看全文对比」保持可点，打开后官网一侧为空，差异页会把本地内容整篇显示成
+    「被删除」。候选特意带上 content_hash——忽略入口须由「是否降级」决定，而不是
+    碰巧没有哈希。
+    """
+    opened: list = []
+
+    class _FakeDetailDialog:
+        def __init__(self, title, local_text, official_text, parent=None):
+            opened.append(title)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(dialog_module, "HeroDiffDetailDialog", _FakeDetailDialog)
+    _app()
+    from src.ui.shared.widgets import NoticeBanner
+
+    service = _IgnoreServiceStub(tmp_path / "ignore.json")
+    dialog = HeroUpdateConfirmDialog(
+        [_candidate(content_hash="hash-jiaxu", official_full="", summary=[])],
+        ignore_service=service, official_ok=False,
+    )
+
+    subtitle = dialog.findChild(QLabel, "pageHeaderSubtitle").text()
+    assert "下次检查仍会提示" in subtitle and "忽略" not in subtitle
+    banner = dialog.findChildren(NoticeBanner)[0]
+    assert "全文对比" in banner.message_label.text()  # 提示条如实声明入口不可用
+    assert dialog._ignore_button.isEnabled() is False
+    assert dialog._detail_button.isEnabled() is False
+    # 摘要区不再把人引向已禁用的全文对比；双击列表项走的同一入口在禁用态下不打开
+    assert dialog._summary_browser.toPlainText() == "（官网数据暂不可用，无法比对差异）"
+    dialog._show_detail()
+    assert opened == []
+    dialog.close()
+
+
+def test_detail_entry_disabled_without_official_text(monkeypatch) -> None:
+    """没有官网全文（官网查无此武将）时全文对比只剩本地一侧：入口禁用，双击也不打开。"""
+    opened: list = []
+
+    class _FakeDetailDialog:
+        def __init__(self, title, local_text, official_text, parent=None):
+            opened.append(title)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(dialog_module, "HeroDiffDetailDialog", _FakeDetailDialog)
+    _app()
+    dialog = HeroUpdateConfirmDialog([
+        _candidate(),
+        _candidate(name="马钧", hero_id=184, official_full="", summary=[]),
+    ])
+
+    assert dialog._detail_button.isEnabled()  # 首行有官网全文
+    dialog._list.setCurrentRow(1)
+    assert dialog._detail_button.isEnabled() is False
+    assert dialog._summary_browser.toPlainText() == "（官网数据暂不可用，无法比对差异）"
+    dialog._show_detail()
+    assert opened == []
+
+    dialog._list.setCurrentRow(0)
+    assert dialog._detail_button.isEnabled()
+    dialog._show_detail()
+    assert opened == ["贾诩 本地 vs 官网"]
+    dialog.close()
 
 
 def test_unfetchable_candidate_disabled_and_identical_default_unchecked() -> None:

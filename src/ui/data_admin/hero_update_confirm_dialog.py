@@ -100,15 +100,15 @@ class HeroUpdateConfirmDialog(IgnoreableDiffListMixin, QDialog):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.addWidget(PageHeader(
-            "更新武将数据确认",
-            "勾选要覆盖的武将；未勾选的保留本地内容，下次检查仍会提示，"
-            "不再需要提示请使用「忽略此条差异」。",
-        ))
+        # 忽略指引只在入口存在且可用时给出：未注入忽略服务时入口隐藏，降级模式下禁用
+        subtitle = "勾选要覆盖的武将；未勾选的保留本地内容，下次检查仍会提示。"
+        if self._ignore_service is not None and self._official_ok:
+            subtitle += "不再需要提示请使用「忽略此条差异」。"
+        layout.addWidget(PageHeader("更新武将数据确认", subtitle))
         if not self._official_ok:
             layout.addWidget(NoticeBanner(
                 "官网数据获取失败",
-                "以下候选基于上次检查结果，差异摘要与忽略功能暂不可用，建议稍后重试。",
+                "以下候选基于上次检查结果，差异摘要、全文对比与忽略功能暂不可用，建议稍后重试。",
                 tone=TONE_WARNING,
             ))
 
@@ -125,6 +125,7 @@ class HeroUpdateConfirmDialog(IgnoreableDiffListMixin, QDialog):
         self._append_ignore_actions(actions)
         actions.addStretch()
         self._append_detail_button(actions)
+        self._detail_button.setEnabled(False)  # 选中首个候选前没有可比对象
         layout.addLayout(actions)
 
         self._list = QListWidget()
@@ -224,14 +225,23 @@ class HeroUpdateConfirmDialog(IgnoreableDiffListMixin, QDialog):
     def _on_item_changed(self, _item: QListWidgetItem) -> None:
         self._update_count_label()
 
+    def _on_selection_changed(self, current: QListWidgetItem | None, _previous=None) -> None:
+        super()._on_selection_changed(current, _previous)
+        # 没有官网全文（降级模式，或官网查无此武将）时全文对比只剩本地一侧，差异页
+        # 会把本地内容整篇显示成「被删除」——禁用入口，避免被误读为官网删光了内容
+        candidate = current.data(Qt.ItemDataRole.UserRole) if current is not None else None
+        self._detail_button.setEnabled(bool(candidate and candidate.get("official_full")))
+
     # ---------------------------------------------------------------
     # 忽略/摘要钩子（骨架见 IgnoreableDiffListMixin）
     # ---------------------------------------------------------------
 
     def _update_ignore_button_state(self, candidate: dict | None) -> None:
-        # 无官网哈希的候选（官网获取失败）忽略后无法匹配压制，不提供忽略
+        # 降级模式下不提供忽略（提示条已声明忽略功能暂不可用）；无官网哈希的候选
+        # 忽略后无法匹配压制，同样不提供
         if self._ignore_service is not None:
-            self._ignore_button.setEnabled(bool(candidate and candidate.get("content_hash")))
+            self._ignore_button.setEnabled(
+                self._official_ok and bool(candidate and candidate.get("content_hash")))
 
     def _summary_text_for(self, candidate: dict) -> str:
         summary = candidate.get("summary") or []
@@ -239,6 +249,8 @@ class HeroUpdateConfirmDialog(IgnoreableDiffListMixin, QDialog):
             return "\n".join(summary)
         if not candidate.get("known") and candidate.get("change") == "新增":
             return "（官网数据暂不可用，请以官网公告为准）"
+        if not candidate.get("official_full"):
+            return "（官网数据暂不可用，无法比对差异）"
         return "（差异摘要暂不可用，可点击“查看全文对比”核对）"
 
     def _ignore_candidate(self, candidate: dict) -> None:

@@ -1145,3 +1145,63 @@ def test_probe_task_results_carry_explicit_marker(monkeypatch) -> None:
     assert rejected["probe"] is True
 
     assert recognized == []  # 探测全程不触发 OCR
+
+
+def test_regular_task_results_never_carry_probe_marker(monkeypatch) -> None:
+    """反向守卫：recognize=True 的常规任务结果不得带 probe 标记。
+
+    路由层（PollCoordinator._route_result）只凭 probe 标记区分「冷却期探测」与
+    「真实命中」——常规命中若被误标为探测，选将命中的整套动作（进入冷却、激活
+    对局任务、自动切页、灌推荐）会整体失效，而只验证探测出口的用例照样全绿。
+    覆盖常规任务的全部三种出口：模板命中、模板未命中走兜底、模板未命中即拒识。
+    """
+    class FakeTemplateManager:
+        is_loaded = True
+        last_match_scale = 1.0
+        last_match_strategy = "base_local"
+        matched = True  # 类属性由用例切换
+
+        def __init__(self, *, template_name: str) -> None:
+            pass
+
+        def match(self, image, threshold: float):
+            return self.matched, 0.9
+
+    class FakeRecognizer:
+        timing_ms = {}
+
+        def __init__(self, hero_names, page_type, layout) -> None:
+            pass
+
+        def shared_engine(self):
+            return None
+
+        def recognize(self, image):
+            return [{"index": 1, "name": "曹操", "confidence": 1.0}]
+
+        @staticmethod
+        def save_results(results, path, page_type="wujiang_select") -> None:
+            return None
+
+    monkeypatch.setattr("src.business.recognition.ocr_worker.TemplateManager", FakeTemplateManager)
+    monkeypatch.setattr("src.business.recognition.ocr_worker.GeneralRecognizer", FakeRecognizer)
+
+    def _run(**overrides) -> dict:
+        task_kwargs = dict(
+            image="image", hero_names=("曹操",), rois=None,
+            template_name="hero_selection", threshold=0.8, recognize=True,
+        )
+        task_kwargs.update(overrides)
+        return OcrWorker()._execute(OcrTask(**task_kwargs))
+
+    FakeTemplateManager.matched = True
+    hit = _run()
+    FakeTemplateManager.matched = False
+    fallback = _run(fallback_on_template_miss=True)
+    rejected = _run()
+
+    assert [result["outcome"] for result in (hit, fallback, rejected)] == [
+        "matched", "matched", "healthy_no_match"]
+    assert all("probe" not in result for result in (hit, fallback, rejected))
+    assert "ocr_results" in hit and "ocr_results" in fallback
+    assert fallback["template_matched"] is False

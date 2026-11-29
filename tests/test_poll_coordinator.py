@@ -515,18 +515,61 @@ def _wait_poll_state(coordinator, task_names, all_rejected: bool) -> None:
         f"实际 {(coordinator._last_poll_task_names, coordinator._last_poll_all_rejected)}")
 
 
-def test_route_probe_rejection_clears_cooldown() -> None:
-    """探测拒识=用户已离开选将页：提前解除冷却并撤销选将页激活态。"""
+def _probe_result(outcome: PollOutcome) -> PollResult:
+    """hero_selection 的冷却期探测结果载荷。"""
+    return PollResult(4, PollOutcome.HEALTHY_NO_MATCH, task_results={
+        "hero_selection": PollTaskResult(outcome, probe=True),
+    })
+
+
+def test_route_probe_rejection_clears_cooldown_after_confirmation() -> None:
+    """探测拒识=疑似已离开选将页：连续两拍拒识才提前解除冷却并撤销选将页激活态。
+
+    首拍拒识可能只是弹窗/动画短暂遮住了模板区域——单拍即解除，下一拍重新命中
+    会走完整命中路由（自动切页、重启对局攻略跳转轮次）。
+    """
     router, ocr, switched, loaded, guide_matched = _make_router()
     router._selection_page_active = True
 
-    router._route_result(PollResult(4, PollOutcome.HEALTHY_NO_MATCH, task_results={
-        "hero_selection": PollTaskResult(PollOutcome.HEALTHY_NO_MATCH, probe=True),
-    }))
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
+
+    assert ocr.transitions == []                 # 首拍：冷却与激活态都保持
+    assert router._selection_page_active is True
+
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
 
     assert ocr.transitions == [("clear", "hero_selection")]
     assert router._selection_page_active is False
     assert switched == [] and loaded == [] and guide_matched == []
+
+
+def test_route_probe_hit_resets_rejection_streak() -> None:
+    """探测命中打断连续拒识：拒识—命中—拒识不解除冷却（用户仍在选将页）。"""
+    router, ocr, switched, loaded, guide_matched = _make_router()
+    router._selection_page_active = True
+
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
+    router._route_result(_probe_result(PollOutcome.MATCHED))
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
+
+    assert ocr.transitions == []
+    assert router._selection_page_active is True
+
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
+    assert ocr.transitions == [("clear", "hero_selection")]
+
+
+def test_route_full_speed_result_resets_rejection_streak() -> None:
+    """非探测结果（冷却已到期/被清后的全速识别）打断连续拒识：此后须重新数满两拍。"""
+    router, ocr, switched, loaded, guide_matched = _make_router()
+
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
+    router._route_result(PollResult(4, PollOutcome.HEALTHY_NO_MATCH, task_results={
+        "hero_selection": PollTaskResult(PollOutcome.HEALTHY_NO_MATCH),
+    }))
+    router._route_result(_probe_result(PollOutcome.HEALTHY_NO_MATCH))
+
+    assert ocr.transitions == []
 
 
 def test_route_probe_hit_keeps_cooldown_and_skips_match_routing() -> None:
@@ -535,9 +578,7 @@ def test_route_probe_hit_keeps_cooldown_and_skips_match_routing() -> None:
     router, ocr, switched, loaded, guide_matched = _make_router()
     router._selection_page_active = True
 
-    router._route_result(PollResult(4, PollOutcome.HEALTHY_NO_MATCH, task_results={
-        "hero_selection": PollTaskResult(PollOutcome.MATCHED, probe=True),
-    }))
+    router._route_result(_probe_result(PollOutcome.MATCHED))
 
     assert ocr.transitions == []
     assert switched == [] and loaded == [] and guide_matched == []
@@ -561,9 +602,13 @@ def test_probe_poll_submits_without_recognition() -> None:
     assert capture_service.submissions == [("hero_selection", False)]
 
 
-def test_probe_poll_rejection_counts_as_all_rejected() -> None:
-    """探测拒识结果计入全部拒识状态：下一拍若画面静止且任务集未变，
-    A1 整拍接管（同画面模板结论必然相同，探测也不重跑）。"""
+def test_probe_poll_rejection_is_rechecked_on_next_unchanged_frame() -> None:
+    """探测拒识的下一拍不参与帧静止跳过：画面未变也须复核探测。
+
+    回归：探测拒识同样计入「全部拒识」，下一拍画面静止时 A1 整拍跳过、不再提交
+    探测——去抖所需的第二次确认永远等不来，离开选将页后停在静止画面（如静态大厅）
+    时冷却只能等自然到期。
+    """
     from PIL import Image
     from PySide6.QtCore import Qt
 
@@ -574,23 +619,21 @@ def test_probe_poll_rejection_counts_as_all_rejected() -> None:
     coordinator = PollCoordinator(capture_service, ocr_service, lambda: [])
 
     # 无事件循环下跨线程 Qt 信号不投递；DirectConnection 让 poll 线程直调收集器，
-    # 两拍结果皆可观测（跳过拍回写的 _last_poll_* 与执行拍同值，不可作同步点）
+    # 两拍结果皆可观测（路由未执行，冷却不会被解除，探测任务持续在队）
     received: list[PollResult] = []
     coordinator._poll_result_received.connect(received.append, Qt.DirectConnection)
 
     coordinator._on_poll_tick()
     _wait_poll_state(coordinator, ("hero_selection",), all_rejected=True)
-
-    assert capture_service.submissions == [("hero_selection", False)]
-
-    # 第二拍同帧：A1 判定整拍可跳，不再提交探测（模板匹配也不跑）
     coordinator._on_poll_tick()
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline and len(received) < 2:
         time.sleep(0.01)
+
     assert len(received) == 2
-    assert received[1].frame_unchanged is True
-    assert capture_service.submissions == [("hero_selection", False)]  # 第二拍零新提交
+    assert received[1].frame_unchanged is True                 # 画面确实没变
+    assert "hero_selection" in received[1].task_results       # 但本拍被完整执行而非跳过
+    assert capture_service.submissions == [("hero_selection", False)] * 2
 
 
 def test_probe_hit_poll_keeps_idle_watch_counting() -> None:
@@ -646,3 +689,54 @@ def test_probe_hit_poll_outcome_stays_healthy_no_match(qapp) -> None:
     # 桩默认探测命中（matched + probe=True），顶层 outcome 不得因此变 MATCHED
     assert capture_service.submissions == [("hero_selection", False)]
     assert ocr_service.completed == [(8, "healthy_no_match", "")]
+
+
+def test_probe_debounce_across_poll_thread_and_routing(qapp) -> None:
+    """跨线程全链路：轮询线程的「这一拍跳不跳」与路由线程的「连续数了几拍」串起来。
+
+    ① 真正离开选将页、之后的画面静止：首拍探测拒识（待确认）→ 第二拍画面未变仍须
+       复核 → 连续两拍拒识，冷却解除 → 第三拍选将识别回到全速队。
+    ② 只是瞬时遮挡：拒识后下一拍命中 → 冷却保持，探测继续；再次单拍拒识也不解除。
+    """
+    from PIL import Image
+
+    class _CooldownAwareOcrService(_ReusePollOcrService):
+        """冷却解除后探测任务出队、回到全速队（镜像 OcrService 的任务集变化）。"""
+
+        def clear_task_cooldown(self, task_name: str) -> None:
+            super().clear_task_cooldown(task_name)
+            self.probe_tasks.remove(task_name)
+            self.due_tasks.append(task_name)
+
+    def _tick(coordinator: PollCoordinator) -> None:
+        coordinator._on_poll_tick()
+        _drain(coordinator, qapp)  # 等轮询线程跑完并泵事件，让排队结果回到路由线程
+
+    def _make(probe_rejects: bool):
+        capture = SimpleNamespace(connected=True)
+        ocr_service = _CooldownAwareOcrService([], probe_tasks=["hero_selection"])
+        capture_service = _StillCaptureService(capture, Image.new("RGB", (64, 36), (30, 30, 30)))
+        capture_service.probe_rejects = {"hero_selection"} if probe_rejects else set()
+        return PollCoordinator(capture_service, ocr_service, lambda: []), capture_service, ocr_service
+
+    # ① 真正离开选将页，之后的画面静止
+    coordinator, capture_service, ocr_service = _make(probe_rejects=True)
+    _tick(coordinator)
+    assert capture_service.submissions == [("hero_selection", False)]  # 首拍：待确认
+    assert ocr_service.cleared_cooldowns == []
+    _tick(coordinator)
+    assert capture_service.submissions == [("hero_selection", False)] * 2  # 同帧仍复核
+    assert ocr_service.cleared_cooldowns == ["hero_selection"]
+    _tick(coordinator)
+    assert capture_service.submissions[-1] == ("hero_selection", True)   # 回到全速识别
+
+    # ② 只是瞬时遮挡
+    coordinator, capture_service, ocr_service = _make(probe_rejects=True)
+    _tick(coordinator)
+    capture_service.probe_rejects = set()  # 遮挡消失，下一拍探测命中
+    _tick(coordinator)
+    assert ocr_service.cleared_cooldowns == []                            # 冷却保持
+    capture_service.probe_rejects = {"hero_selection"}  # 再次单拍拒识：仍不解除
+    _tick(coordinator)
+    assert ocr_service.cleared_cooldowns == []
+    assert capture_service.submissions == [("hero_selection", False)] * 3  # 全程都是探测

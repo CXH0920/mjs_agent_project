@@ -56,12 +56,15 @@ class SuggestController(QObject):
     """批量/单块 LLM 建议编排器。
 
     对外信号：
-    - result_ready(block, update, is_single)：逐块结果转发，进度计数已先行更新；
+    - result_ready(block, update, is_single)：当前轮逐块结果转发，进度计数已先行更新；
+    - stray_result_ready(block, update)：已取消那一轮 worker 的迟到结果，不计任何
+      计数，宿主按需落到块上；
     - finished(is_single)：worker 正常结束且 generator 已释放后发出
       （取消/关闭路径不发出，由调用方在取消时自行收尾）。
     """
 
     result_ready = Signal(object, object, bool)
+    stray_result_ready = Signal(object, object)
     finished = Signal(bool)
 
     def __init__(self, parent=None):
@@ -158,6 +161,14 @@ class SuggestController(QObject):
                 lambda gen=worker_generator: self._release_generator(gen))
 
     def _on_result_ready(self, block: PendingBlock, update) -> None:
+        # 只计入当前轮 worker 的结果（与 _on_worker_finished 同款来源校验）：取消后
+        # 僵尸线程的迟到结果若计入，新一轮的进度与失败数会虚增，还被以新一轮的
+        # is_single 转发（单块建议时回填编辑框、弹出并不属于它的失败框）。迟到结果
+        # 改经 stray_result_ready 原样转交——已完成的建议不浪费。无信号来源的
+        # 直接调用按当前轮处理
+        if self.sender() is not None and self.sender() is not self._worker:
+            self.stray_result_ready.emit(block, update)
+            return
         self._done += 1
         if update is None:
             self._failed.append(block)
