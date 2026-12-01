@@ -41,8 +41,8 @@ NEW_SECTION_NAMES = ("新增武将",)
 ADJUST_SECTION_NAMES = ("武将调整", "武将加强", "武将削弱", "武将修改")
 SECTION_HEADER_RE = re.compile(r"^【\s*([^】]+?)\s*】\s*$")
 CHANGE_RE = re.compile(r"^(.+?)[（(](增强|削弱|调整|加强|修改|新增)[）)]\s*$")
-# 新增武将章节内，独立成行的短名称（2-8 个中文/间隔号字符）视为新武将名
-NEW_HERO_LINE_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff·]{2,8}$")
+# 新增武将章节内独立成行的短名称（2-8 个中文/间隔号字符）视为新武将名，可带单个括号说明（如「刘裕（战令武将）」），捕获组 1 为裸名
+NEW_HERO_LINE_RE = re.compile(r"^([\u3400-\u4dbf\u4e00-\u9fff·]{2,8})(?:[（(][^（）()]*[）)])?\s*$")
 
 
 class AnnouncementFetchError(RuntimeError):
@@ -253,8 +253,9 @@ def classify_hero_related(
     adjust_section = _extract_section(lines, ADJUST_SECTION_NAMES)
 
     for line in new_section:
-        if NEW_HERO_LINE_RE.match(line):
-            add(line, "新增")
+        match = NEW_HERO_LINE_RE.match(line)
+        if match:
+            add(match.group(1), "新增")
     for line in adjust_section:
         match = CHANGE_RE.match(line)
         if match:
@@ -296,8 +297,9 @@ def _extract_new_hero_events(section_lines: list[str]) -> list[dict]:
     events: list[dict] = []
     current: dict | None = None
     for line in section_lines:
-        if NEW_HERO_LINE_RE.match(line):
-            current = {"hero": line, "change_type": "新增", "skills": []}
+        match = NEW_HERO_LINE_RE.match(line)
+        if match:
+            current = {"hero": match.group(1), "change_type": "新增", "skills": []}
             events.append(current)
             continue
         if current is None:

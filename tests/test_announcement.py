@@ -326,6 +326,33 @@ def test_classify_813_hero_announcement() -> None:
     assert by_name["马钧"]["change"] == "削弱"
 
 
+def test_classify_new_hero_with_parenthesized_note() -> None:
+    """新增武将行带获取渠道/生效时间后缀（赛季预告、停服更新预告的实际写法）仍解析出裸名。"""
+    html = """
+    <p>【新增武将】</p>
+    <p>刘裕（战令武将）</p>
+    <p>——7体力 3手牌上限 刘宋 传说</p>
+    <p>龙行虎步：当你每累计打出4张行动牌后，可以选择手牌上限+1或装备上限+1。</p>
+    <p>檀道济（大将军武将）</p>
+    <p>周处（10月15日05:00更新）</p>
+    <p>王羲之（战令武将，10月15日00:00新赛季更新）</p>
+    <p>嬴政（2月15日开启）</p>
+    <p>羊祜(大将军武将)</p>
+    <p>金日磾</p>
+    <p>（南山猛虎：其他角色与你的距离为1。）</p>
+    <p>【新增活动】</p>
+    <p>1.战令商店更新：本期新增武将为“王导”；</p>
+    """
+    related, matched = classify_hero_related("第11赛季将于11月15日开启！", html, HERO_NAMES)
+    assert related is True
+    # 括号说明全/半角、含时间、含逗号都剥掉；裸名行与整行括号的技能说明行各安其位
+    assert [item["name"] for item in matched] == [
+        "刘裕", "檀道济", "周处", "王羲之", "嬴政", "羊祜", "金日磾",
+    ]
+    assert {item["change"] for item in matched} == {"新增"}
+    assert {item["name"]: item["known"] for item in matched}["羊祜"] is True
+
+
 def test_classify_dungeon_adjustment_not_related() -> None:
     related, matched = classify_hero_related(
         "8月10日21：35在线更新通知,", ANNOUNCEMENT_810_DUNGEON, HERO_NAMES
@@ -625,6 +652,29 @@ def test_announcement_manager_mark_ready_when_new_heroes_landed(tmp_path) -> Non
     # 已落地百科现状 → 提升 ready
     assert manager.mark_ready_if_updated(empty_diff, {"东方朔", "贾诩"}) is True
     assert manager.list_all()[0].status is AnnouncementStatus.READY
+
+
+def test_announcement_manager_mark_ready_closes_pending_without_matched(tmp_path) -> None:
+    """有武将章节但没解析出任何武将的 pending 公告：无可等变更、无可消费对象，直接收口。
+
+    赛季预告把战令/大将军武将写成带括号说明的行，曾因 matched 为空卡在
+    pending：升不了 ready（无名字可匹配）、mark_applied 又只处理 ready，
+    横幅在全部更新完成后仍常驻「检测到武将相关公告」。
+    """
+    manager = AnnouncementManager(tmp_path / "announcements.json")
+    announcement = Announcement(
+        id=278,
+        title="第11赛季将于11月15日开启！",
+        url="https://mjs.ztgame.com/news/season11.html",
+        hero_related=True,
+        matched_heroes=[],
+    )
+    manager.merge_new([announcement.model_dump()])
+    assert manager.list_all()[0].status is AnnouncementStatus.PENDING
+
+    assert manager.mark_ready_if_updated({"added": [], "modified": [], "removed": []}) is True
+    assert manager.list_all()[0].status is AnnouncementStatus.APPLIED
+    assert manager.pending_count() == 0
 
 
 def test_announcement_manager_membership_promotion_ignores_adjust_only(tmp_path) -> None:

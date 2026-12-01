@@ -42,6 +42,25 @@ def test_extract_new_hero_events_collect_skill_names():
     ]
 
 
+def test_extract_new_hero_events_strip_parenthesized_note():
+    """新增武将行带括号说明时取裸名，登场技能仍归属该武将（此前整名被丢弃、登场事件漏采）。"""
+    html = """
+    <h1><strong>【新增武将】</strong></h1>
+    <h2>刘裕（战令武将）</h2>
+    <p>——7体力 3手牌上限 刘宋 传说</p>
+    <p>龙行虎步：当你每累计打出4张行动牌后，可以选择手牌上限+1或装备上限+1。</p>
+    <p>气吞万里：杀伤，你可以令目标的装备上限-1，直到下一轮结束。</p>
+    <h2>檀道济(大将军武将)</h2>
+    <p>——6体力 3手牌上限 刘宋 传说</p>
+    <p>伐罪吊民：当你打出伤害类战法牌时，你可以弃置1张牌。</p>
+    """
+    events = extract_hero_changes("第11赛季将于11月15日开启！", html)
+    assert [(e["hero"], e["change_type"], e["skills"]) for e in events] == [
+        ("刘裕", "新增", ["龙行虎步", "气吞万里"]),
+        ("檀道济", "新增", ["伐罪吊民"]),
+    ]
+
+
 def test_extract_adjust_events_with_before_after():
     events = extract_hero_changes("停服更新预告", ADJUST_HTML)
     by_hero = {e["hero"]: e for e in events}

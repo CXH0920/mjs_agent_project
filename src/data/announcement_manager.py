@@ -134,6 +134,8 @@ class AnnouncementManager(DataManager[Announcement]):
         current_names 为当前百科武将名全集：公告的新增武将已全部落地百科时
         也提升，兜底基线快照已包含目标武将导致 diff 检测不到的场景
         （如基线用已手动采集的本地数据初始化）。
+        有武将章节但一个名字都没解析出的 pending 公告没有可等的变更、也没有
+        可消费的对象，直接收口为 applied——否则永远停在待生效，横幅常驻。
         """
         changed_names: set[str] = set()
         for group in ("added", "modified", "removed"):
@@ -147,6 +149,10 @@ class AnnouncementManager(DataManager[Announcement]):
                 if announcement.status is not AnnouncementStatus.PENDING:
                     continue
                 matched = list(announcement.matched_heroes)
+                if not matched:
+                    announcement.status = AnnouncementStatus.APPLIED
+                    changed = True
+                    continue
                 matched_names = {change.name for change in matched}
                 if matched_names & changed_names:
                     announcement.status = AnnouncementStatus.READY
