@@ -36,13 +36,19 @@ ANNOUNCEMENT_PER_PAGE = 5
 # 公告；上限防御接口异常（如每页返回不同脏数据）导致的无尽翻页
 ANNOUNCEMENT_MAX_PAGES = 4
 
+# 常规武将名形态：2-10 个中文/间隔号字符（活动/联动限定武将如「《三国》刘备」
+# 不在官网百科中，靠形态与常规武将区分；新增与调整两章节共用同一口径）
+_HERO_NAME_PATTERN = r"[\u3400-\u4dbf\u4e00-\u9fff·]{2,10}"
+STANDARD_HERO_NAME_RE = re.compile(rf"^{_HERO_NAME_PATTERN}$")
 # 章节标题判定：只有这些章节内的武将才属于“武将相关”
 NEW_SECTION_NAMES = ("新增武将",)
 ADJUST_SECTION_NAMES = ("武将调整", "武将加强", "武将削弱", "武将修改")
 SECTION_HEADER_RE = re.compile(r"^【\s*([^】]+?)\s*】\s*$")
+# 调整章节块头匹配保持宽泛：即使遇到非标准名（如「《三国》曹操（增强）」）也要先
+# 识别为块边界关闭上一武将，再用 STANDARD_HERO_NAME_RE 决定是否收录，防技能串位
 CHANGE_RE = re.compile(r"^(.+?)[（(](增强|削弱|调整|加强|修改|新增)[）)]\s*$")
-# 新增武将章节内独立成行的短名称（2-8 个中文/间隔号字符）视为新武将名，可带单个括号说明（如「刘裕（战令武将）」），捕获组 1 为裸名
-NEW_HERO_LINE_RE = re.compile(r"^([\u3400-\u4dbf\u4e00-\u9fff·]{2,8})(?:[（(][^（）()]*[）)])?\s*$")
+# 新增武将章节内独立成行的短名称（2-10 个中文/间隔号字符）视为新武将名，可带单个括号说明（如「刘裕（战令武将）」），捕获组 1 为裸名
+NEW_HERO_LINE_RE = re.compile(rf"^({_HERO_NAME_PATTERN})(?:[（(][^（）()]*[）)])?\s*$")
 
 
 class AnnouncementFetchError(RuntimeError):
@@ -259,7 +265,9 @@ def classify_hero_related(
     for line in adjust_section:
         match = CHANGE_RE.match(line)
         if match:
-            add(match.group(1), match.group(2))
+            name = match.group(1).strip()
+            if STANDARD_HERO_NAME_RE.match(name):
+                add(name, match.group(2))
         elif line in known_names:
             add(line, "调整")
 
@@ -327,8 +335,14 @@ def _extract_adjust_events(section_lines: list[str]) -> list[dict]:
         match = CHANGE_RE.match(line)
         if match:
             flush_skill()
+            name = match.group(1).strip()
+            if not STANDARD_HERO_NAME_RE.match(name):
+                # 非标准块头（如活动武将「《三国》曹操」）同样关闭上一武将并跳过整块，
+                # 避免其后技能名与修改前后串位挂到前一名常规武将名下
+                current = None
+                continue
             current = {
-                "hero": match.group(1).strip(),
+                "hero": name,
                 "change_type": normalize_change_type(match.group(2)),
                 "skills": [],
             }

@@ -385,6 +385,66 @@ def test_classify_adjust_known_without_paren() -> None:
     assert matched[0]["known"] is True
 
 
+def test_classify_adjust_ignores_activity_heroes_and_respects_name_bounds() -> None:
+    """活动/联动前缀武将（如《三国》刘备/曹操）不入 matched_heroes；新增与调整统一 2-10 字纯中文/间隔号。"""
+    html = """
+    <h1><strong>【新增武将】</strong></h1>
+    <h2>爱新觉罗·努尔哈赤（战令武将）</h2>
+    <p>——4体力 4手牌上限 清 传说</p>
+    <h2>一二三四五六七八九十</h2>
+    <h2>一二三四五六七八九十一</h2>
+    <h1><strong>【武将调整】</strong></h1>
+    <h2>吕布（增强）</h2>
+    <p>无双飞将</p>
+    <h2>《三国》曹操（增强）</h2>
+    <p>刺客之流</p>
+    <p>《三国》刘备（削弱）</p>
+    <p>无敌二弟</p>
+    <h2>[活动]关羽（调整）</h2>
+    <h2>爱新觉罗·皇太极（增强）</h2>
+    <h2>甲乙丙丁戊己庚辛壬癸（削弱）</h2>
+    <h2>一二三四五六七八九十一（调整）</h2>
+    <h2>甲（增强）</h2>
+    """
+    related, matched = classify_hero_related("停服更新预告", html, HERO_NAMES)
+    assert related is True
+    assert [(item["name"], item["change"]) for item in matched] == [
+        ("爱新觉罗·努尔哈赤", "新增"),
+        ("一二三四五六七八九十", "新增"),
+        ("吕布", "增强"),
+        ("爱新觉罗·皇太极", "增强"),
+        ("甲乙丙丁戊己庚辛壬癸", "削弱"),
+    ]
+
+
+def test_classify_activity_only_adjustment_closes_via_mark_ready(tmp_path) -> None:
+    """调整章节全为活动武将时 matched 为空，合入后由 mark_ready_if_updated 自动收口为 APPLIED。"""
+    html = """
+    <h1><strong>【武将调整】</strong></h1>
+    <h2>《三国》曹操（增强）</h2>
+    <p>刺客之流</p>
+    <p>《三国》刘备（削弱）</p>
+    <p>无敌二弟</p>
+    """
+    related, matched = classify_hero_related("活动模式平衡性调整", html, HERO_NAMES)
+    assert related is True
+    assert matched == []
+
+    manager = AnnouncementManager(tmp_path / "announcements.json")
+    manager.merge_new([{
+        "id": 999,
+        "title": "活动模式平衡性调整",
+        "content": html,
+        "url": "https://mjs.ztgame.com/news/activity-only.html",
+        "publishdate": "2026-11-05 10:00:00",
+        "hero_related": related,
+        "matched_heroes": matched,
+    }])
+    assert manager.list_all()[0].status is AnnouncementStatus.PENDING
+    assert manager.mark_ready_if_updated({"added": [], "modified": [], "removed": []}, set()) is True
+    assert manager.list_all()[0].status is AnnouncementStatus.APPLIED
+
+
 # ============================================================
 # 内容哈希与 diff
 # ============================================================

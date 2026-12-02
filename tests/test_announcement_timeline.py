@@ -81,6 +81,74 @@ def test_extract_adjust_events_supports_halfwidth_colon():
     assert majun["skills"][0]["after"] == "装备区里的♣牌均视为装备牌。"
 
 
+def test_extract_adjust_events_skips_activity_heroes_without_bleeding_skills():
+    """活动/联动前缀武将整块跳过，且作为块边界关闭上一武将，技能绝不串位。"""
+    html = """
+    <h1><strong>【武将调整】</strong></h1>
+    <h2>吕布（增强）</h2>
+    <p><u>无双飞将</u></p>
+    <p>修改前：旧吕布描述。</p>
+    <p>修改后：新吕布描述。</p>
+    <h2>《三国》曹操（增强）</h2>
+    <p><u>刺客之流</u></p>
+    <p>修改前：旧活动曹操描述。</p>
+    <p>修改后：新活动曹操描述。</p>
+    <p>《三国》刘备（削弱）</p>
+    <p><u>无敌二弟</u></p>
+    <p>修改前：旧活动刘备描述。</p>
+    <p>修改后：新活动刘备描述。</p>
+    <h2>马钧（削弱）</h2>
+    <p><u>龙骨汲流</u></p>
+    <p>修改前：旧马钧描述。</p>
+    <p>修改后：新马钧描述。</p>
+    """
+    events = extract_hero_changes("11月5日05：00停服更新预告", html)
+    assert [e["hero"] for e in events] == ["吕布", "马钧"]
+    assert events[0]["skills"] == [{
+        "skill": "无双飞将",
+        "before": "旧吕布描述。",
+        "after": "新吕布描述。",
+    }]
+    assert events[1]["skills"] == [{
+        "skill": "龙骨汲流",
+        "before": "旧马钧描述。",
+        "after": "新马钧描述。",
+    }]
+
+
+def test_extract_events_allow_ten_char_names_and_skip_eleven_char_block():
+    """新增与调整统一放行 2-10 字纯中文/间隔号名，超 10 字整块跳过且不串位。"""
+    html = """
+    <h1><strong>【新增武将】</strong></h1>
+    <h2>一二三四五六七八九十一</h2>
+    <h2>爱新觉罗·努尔哈赤（战令武将）</h2>
+    <p>——6体力 4手牌上限 清 传说</p>
+    <p>八旗统帅：出牌阶段摸一张牌。</p>
+    <h1><strong>【武将调整】</strong></h1>
+    <h2>一二三四五六七八九十（增强）</h2>
+    <p><u>十字技能</u></p>
+    <p>修改前：旧描述。</p>
+    <p>修改后：新描述。</p>
+    <h2>一二三四五六七八九十一（削弱）</h2>
+    <p><u>越界调整</u></p>
+    <p>修改前：不应串入。</p>
+    <p>修改后：不应串入。</p>
+    <h2>甲（增强）</h2>
+    <p><u>单字技能</u></p>
+    <p>修改前：不应串入。</p>
+    <p>修改后：不应串入。</p>
+    """
+    events = extract_hero_changes("停服更新预告", html)
+    by_hero = {e["hero"]: e for e in events}
+    assert set(by_hero) == {"爱新觉罗·努尔哈赤", "一二三四五六七八九十"}
+    assert by_hero["爱新觉罗·努尔哈赤"]["skills"] == ["八旗统帅"]
+    assert by_hero["一二三四五六七八九十"]["skills"] == [{
+        "skill": "十字技能",
+        "before": "旧描述。",
+        "after": "新描述。",
+    }]
+
+
 def test_extract_summary_format_and_degraded_hero_level():
     """兼容 A 类"技能名：描述"摘要行；无法解析技能明细时保留 hero 级事件。"""
     html = """

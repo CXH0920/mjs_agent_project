@@ -781,7 +781,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 超过单页 5 条的公告靠翻页补回，known_keys 整页已知即停 + 上限防失控
     # 742 → 750：更新候选接入武将粒度消费——公告已消费武将过滤 +
     # 本地未收录候选补官网 id（所见即所得指定采集）
-    "scraper/official_source/announcement.py": 750,
+    # 750 → 764：新增与调整章节统一常规武将名形态（STANDARD_HERO_NAME_RE，2-10 字
+    # 中文/间隔号），调整块头非标准名（如活动武将「《三国》曹操/刘备」）关闭
+    # 上一武将并整块跳过，防技能串位
+    "scraper/official_source/announcement.py": 764,
     # 670 → 570：官方导入网关 official_import_gateway、图像保存调度
     # image_save_scheduler、OCR 协调器 ocr_task_coordinator 依次出仓（审计 G8）
     # 570 → 575：截图存盘失败补 warning 日志（修复批 2026-10-05，+1 行，留余量）
