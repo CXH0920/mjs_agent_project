@@ -1,7 +1,7 @@
 # 模块：RAG 知识库（语料 / 向量索引 / 混合检索 / 索引精化 / 元规则维护）
 
 > 对应目录：`src/rag/`、`src/business/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/ui/maintenance/`、`src/scripts/`（语料构建与维护脚本）
-> 代码基线：`e7e59b0`（2026-11-21）。历史基线：`1acaa76`（2026-11-20）、`a5fde97`（2026-11-18）。历史增量：commit `d1ff679`（2026-11-14）→ 2026-11-14 增量更新（含 `3c19e7e` RAG 索引编码器指纹双端校验）；`a63bc3c`（2026-10-23）→ 2026-10-23 增量更新（含 `2f4a529` RAG 域审查修复批——审计容错、建议线程并发收口、语料写前快照与用量补记；`3a8845f` 导入前备份与源结构校验加固并补规则确认服务测试；`25606a8` 放宽 rule_doc_panel.py 行数预算至 935；`9ccc2fc` 第二梯队审查修复批）
+> 代码基线：`99d0d78`（2026-12-01）。历史基线：`e7e59b0`（2026-11-21）、`1acaa76`（2026-11-20）、`a5fde97`（2026-11-18）。历史增量：commit `d1ff679`（2026-11-14）→ 2026-11-14 增量更新（含 `3c19e7e` RAG 索引编码器指纹双端校验）；`a63bc3c`（2026-10-23）→ 2026-10-23 增量更新（含 `2f4a529` RAG 域审查修复批——审计容错、建议线程并发收口、语料写前快照与用量补记；`3a8845f` 导入前备份与源结构校验加固并补规则确认服务测试；`25606a8` 放宽 rule_doc_panel.py 行数预算至 935；`9ccc2fc` 第二梯队审查修复批）
 > 职责：维护游戏规则的三层语料资产，构建本地向量索引，向 AI 生成注入检索到的规则依据，并提供一套人工维护工作台
 
 ---
@@ -268,7 +268,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 **③ Qt 线程编排层 `SuggestController`**
 
-持有 worker 引用链与 generator 善后，dialog 销毁不连带析构运行中的线程。三个关键防护：① `SuggestWorker` 的 `LIVE_WORKERS` 引用**在 `__init__` 即注入**（若等 `run()` 内才 add，`start()` 与 `run()` 执行之间的窗口里 GC 会析构 running QThread，Qt6 qFatal）；`finished` 信号经 `_retire()` 安全退场（`LIVE_WORKERS.discard` + `deleteLater`）；② `cancel_and_shutdown()` 不立即 close generator——worker 可能正处于 httpx 请求中，另一线程关闭 client 会破坏连接池（`RuntimeError: client has been closed`）——等 `worker.wait(1000)` 确认线程退出后才释放，仍在运行则转 `_zombies` 列表持续持有（防 QThread 在 `run()` 未结束时析构导致进程崩溃）；生成器释放挂到该 worker 自身的 `finished` 上延迟执行（闭包捕获本轮实例，不触碰此后新一轮的 `self._generator`）；③ `_on_worker_finished()` 用 `self.sender() is not self._worker` 拦截迟到 `finished`——取消后僵尸线程的迟到信号若不拦截，会清空新一轮的 worker 引用、关闭新生成器并误发 `finished`（提前"宣告完成"）。
+持有 worker 引用链与 generator 善后，dialog 销毁不连带析构运行中的线程。四个关键防护：① `SuggestWorker` 的 `LIVE_WORKERS` 引用**在 `__init__` 即注入**（若等 `run()` 内才 add，`start()` 与 `run()` 执行之间的窗口里 GC 会析构 running QThread，Qt6 qFatal）；`finished` 信号经 `_retire()` 安全退场（`LIVE_WORKERS.discard` + `deleteLater`）；② `cancel_and_shutdown()` 不立即 close generator——worker 可能正处于 httpx 请求中，另一线程关闭 client 会破坏连接池（`RuntimeError: client has been closed`）——等 `worker.wait(1000)` 确认线程退出后才释放，仍在运行则转 `_zombies` 列表持续持有（防 QThread 在 `run()` 未结束时析构导致进程崩溃）；生成器释放挂到该 worker 自身的 `finished` 上延迟执行（闭包捕获本轮实例，不触碰此后新一轮的 `self._generator`）；③ `_on_worker_finished()` 用 `self.sender() is not self._worker` 拦截迟到 `finished`——取消后僵尸线程的迟到信号若不拦截，会清空新一轮的 worker 引用、关闭新生成器并误发 `finished`（提前"宣告完成"）；④ `_on_result_ready()` 同款来源校验（a2eee24）——取消后僵尸线程的迟到**结果**若计入当前轮，新一轮的进度与失败数会虚增，还会被以新一轮的 `is_single` 转发（单块建议时回填编辑框、弹出不属于它的失败框）；迟到结果改经 `stray_result_ready(block, update)` 信号原样转交宿主（已完成的建议不浪费），无信号来源的直接调用按当前轮处理。
 
 `is_single` property（dc377e6）透出当前轮是否单块建议——宿主据此区分单块/批量渲染按钮反馈（单块运行中按钮文字「建议中…」，批量另开进度小窗），不再由对话框自记状态。
 
@@ -364,7 +364,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 | 接口 | 说明 |
 |------|------|
-| `task_states(root, with_counts=True)` | 10 个语料任务状态判定（源 mtime > 输出 mtime + 1 秒容差 → 「待重建」；缺源→「缺源」不算过期）；`with_counts=False` 跳过 JSON 解析，供毫秒级预检 |
+| `task_states(root, with_counts=True)` | 10 个语料任务状态判定（源 mtime > 输出 mtime + 1 秒容差 → 「待重建」；缺源→「缺源」不算过期）；`with_counts=False` 跳过 JSON 解析，供毫秒级预检。源/输出 mtime 均 `stat()` 一步取修改时间并以 `FileNotFoundError` 捕获判缺失（32cc939）——不用 exists 预判：两步之间文件被删会抛未捕获异常，冒泡到 Qt 槽中断整次刷新/胶囊菜单构建（本函数有多个 UI 入口） |
 | `index_state(root)` | 向量索引三态（最新/待同步/未构建）。**构建时间取段目录（`chroma/<uuid>/`）二进制文件 mtime**——`chroma.sqlite3` 的 mtime 会被查询路径的 `PersistentClient` 触碰，实测查询后即变，不能作判定信号；段文件 mtime 与构建台账精确吻合。容差 +1 秒与 `task_states` 同口径，防同秒写入抖动误报 |
 | `stale_summary(root=None)` | `CorpusStaleSummary` 欠账摘要（mtime-only 快照）：`stale_tasks`（「缺源」不入——首装缺源≠过期）、`index_status`、`corpus_built_at`（"%m-%d %H:%M"，从未构建如实标注）。毫秒级，采集完成回调与生成前预检直接现算 |
 | `rag_generation_enabled()` | UI 侧读 `RAG_ENABLED` 的隔离包装（`src/rag/config` import 有构建路径副作用，延迟导入隔离；经模块属性读取便于测试 monkeypatch） |
@@ -512,7 +512,8 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | `cancel_and_shutdown()` | 中止在途建议：置取消标志并等线程收尾，线程确认退出后才释放 generator（防 httpx 连接池被另一线程关闭破坏）；仍在运行则转僵尸列表持有，生成器释放挂到该 worker 自身 `finished` 延迟执行（闭包捕获本轮实例） |
 | `is_running` / `total` / `done` / `failed` / `current_worker` | 状态属性，供对话框渲染总览与按钮可用性 |
 | `is_single` | 只读 property（dc377e6）：当前轮是否单块建议，宿主区分单块/批量渲染按钮反馈 |
-| 信号 `result_ready(block, update, is_single)` | 逐块结果转发，进度计数已先行更新 |
+| 信号 `result_ready(block, update, is_single)` | **当前轮**逐块结果转发，进度计数已先行更新；非当前轮 worker 的迟到结果不进此信号（来源校验，a2eee24） |
+| 信号 `stray_result_ready(block, update)` | 已取消那一轮 worker 的迟到结果（a2eee24）：不计任何计数，宿主按需落到块上——已完成的建议不浪费，但不得进新一轮进度小窗或按单块回填编辑框 |
 | 信号 `finished(is_single)` | worker 正常结束且 generator 已释放后发出（取消/关闭路径不发） |
 | `SuggestWorker` | `QThread`，`parent=None` + `__init__` 即入 `LIVE_WORKERS`（防 `start()` 与 `run()` 窗口期 GC 析构 running QThread）+ `finished→_retire()` 安全退场（`discard` + `deleteLater`） |
 | `LIVE_WORKERS` | 模块级 `set`，持有运行中 worker 防 GC 析构 |
@@ -583,7 +584,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | `readonly_viewer_dialog.py` | `ReadonlyViewerDialog(title, subtitle, meta_text, body, *, note="", parent)`（6db5355 新增，96 行）：只读长文本查看器——元信息可选中复制、可选 ⚠ 警示行、只读 `QPlainTextEdit` 正文（408KB 级语料惰性布局，不走 2 万字符 Markdown 渲染上限）、查找框回车/「下一个」到尾回绕续找（`_find_next`），「无匹配」状态提示；供语料内容查看与执行历史弹窗共用 |
 | `suggest_progress_dialog.py` | `SuggestProgressDialog(total, parent)`（dc377e6 新增，79 行）：批量 LLM 建议非模态进度小窗——进度条「建议中 %v/%m」、状态行「失败 N · 最新完成：X」（失败块传 `latest_name=None` 只累计失败不冲掉成功记录）、去掉标题栏关闭按钮只留「取消」（`cancelled = Signal()` 交宿主善后，退出路径不绕开宿主）；宿主逐块结果回调经 `update_progress(done, total, failed, latest_name)` 喂数 |
 | `retrieval_diagnostic_dialog.py` | `RetrievalDiagnosticDialog`（880×560 只读抽屉，2081b5b 新增）：查询框（回车触发）+ `top_k` 下拉（5/8/12/20）+ 9 列候选去向表（排序开启、首列 Stretch）；`DROP_LABELS` 剔除原因中文映射；填充前 `setSortingEnabled(False)` 填完恢复（防逐 setItem 即时重排串行）；`closeEvent` 只摘引用 + `worker.wait(2000)`，不 deleteLater 运行中线程（`LIVE_WORKERS` 兜底） |
-| `index_refinement_dialog.py` | 清单/编辑构建与纯渲染拆入 `refinement_list_pane.py` / `refinement_editor_pane.py`（对话框以 ~20 个单行 property 桥保持既有测试锚点名）；`IndexRefinementDialog(corpus_dir, parent, *, focus_queries=None)`（bd0ee62 / c0ef7a8：`focus_queries` 定位搜索词列表），构造时 `resize(1160, 720)` 作为最小窗口，`_open_refinement()` 打开前再按主窗口尺寸 `resize`（否则工作台最小尺寸会把它撑到整屏）。顶部三档范围 `pending`/`curated`/`all`；行状态 `pending`/`suggested`/`modified`/`refined`/`generated`；字段状态 `empty`/`llm`/`manual`/`saved`。时效复核定位：`_apply_focus_query(query)` 自动切「全部」范围 + 回写范围按钮高亮 + 预填搜索词立即过滤（不等 250ms 防抖）；`_goto_next_focus()`「过期复核 i/N [下一条 ▸]」环形逐站导航（循环中重置手动改过的搜索词/范围，无导航目标整组隐藏）。建议进度小窗（dc377e6）：`_suggest_all` 先建小窗后启动（身份比对守卫防同步替身链路下已关闭小窗复活）、`_on_suggest_result` 逐块喂进度（丢弃守卫之前喂数，被丢弃块计数照走）、`_cancel_suggest` 取消后留在对话框恢复按钮（已返回建议保留在清单）、`reject` 先行关闭小窗；关闭善后三路径（任务结束/取消/宿主关闭）收口 `_close_suggest_progress()`；单块建议按钮「建议中…」文字与可用性统一收口 `_update_overview_buttons` |
+| `index_refinement_dialog.py` | 清单/编辑构建与纯渲染拆入 `refinement_list_pane.py` / `refinement_editor_pane.py`（对话框以 ~20 个单行 property 桥保持既有测试锚点名）；`IndexRefinementDialog(corpus_dir, parent, *, focus_queries=None)`（bd0ee62 / c0ef7a8：`focus_queries` 定位搜索词列表），构造时 `resize(1160, 720)` 作为最小窗口，`_open_refinement()` 打开前再按主窗口尺寸 `resize`（否则工作台最小尺寸会把它撑到整屏）。顶部三档范围 `pending`/`curated`/`all`；行状态 `pending`/`suggested`/`modified`/`refined`/`generated`；字段状态 `empty`/`llm`/`manual`/`saved`。时效复核定位：`_apply_focus_query(query)` 自动切「全部」范围 + 回写范围按钮高亮 + 预填搜索词立即过滤（不等 250ms 防抖）；`_goto_next_focus()`「过期复核 i/N [下一条 ▸]」环形逐站导航（循环中重置手动改过的搜索词/范围，无导航目标整组隐藏）。建议进度小窗（dc377e6）：`_suggest_all` 先建小窗后启动（身份比对守卫防同步替身链路下已关闭小窗复活）、`_on_suggest_result` 逐块喂进度（丢弃守卫之前喂数，被丢弃块计数照走）、`_cancel_suggest` 取消后留在对话框恢复按钮（已返回建议保留在清单）、`reject` 先行关闭小窗；关闭善后三路径（任务结束/取消/宿主关闭）收口 `_close_suggest_progress()`；单块建议按钮「建议中…」文字与可用性统一收口 `_update_overview_buttons`。范围按钮经 `_scope_buttons` dict 按名引用（195f212）——程序切范围（`_apply_focus_query`）回写高亮用 `self._scope_buttons["all"]`，不再依赖 `QButtonGroup.button(2)` 魔法索引。迟到结果隔离（a2eee24）：`stray_result_ready` 接 `_on_suggest_result(..., stray=True)`——已取消那轮的迟到建议照常落到块上，但不进新一轮进度小窗计数、不按单块回填编辑框或弹失败框 |
 | `rule_doc_panel.py` | `RuleDocPanel(root, parent=None, *, external_busy_check=None)`（宿主注入跨面板互斥检查，None 时仅自身 runner 互斥），四个子页签（文档状态 / 数据段差异 / 提案工作台 / 疑难登记）；信号 `data_changed` / `script_started` / `script_output(bytes)` / `script_finished(int)`；公共方法 `is_script_running()`（供宿主互斥检查）/ `set_scripts_enabled(enabled)`（宿主构建执行期间禁脚本入口） |
 | `card_points_panel.py` | `CardPointsPanel(repository, root)`，信号 `data_changed`；牌行 + `judge_rules` 判定规则增删改；「从 xlsx 导入」经 `ScriptRunner` 异步执行 |
 | `equip_attrs_panel.py` | `EquipAttrsPanel(repository)`，信号 `data_changed`；列 `("名称","细分类型","攻击范围","距离修正","备注")`，名称/备注只读 |
@@ -973,3 +974,14 @@ TASKS: list[dict] = [
 - **维护台双运行器互斥**（`f27dfe3`，P1-3，见「保存→重建闭环」与 §4.4）：`rag_maintenance_panel` 与内嵌 `rule_doc_panel` 共享底部日志与执行历史快照（单一 `_active_run`），并发会让快照归属错乱——入口双向拦截：宿主注入 `RuleDocPanel(external_busy_check=lambda: self._runner.is_running())`，`_run_script()` 检查自身 + 外部；`_run_module()` 忙守卫扩为 `_runner.is_running() or _rule_doc.is_script_running()`；元规则脚本 `script_started/finished` → `_set_busy(True/False)` 联动锁页面执行入口（`set_scripts_enabled` 管外壳「刷新状态」按钮，子页签按钮由入口拦截兜底）。`RuleDocPanel` 新增 `is_script_running()` / `set_scripts_enabled()` 公共方法
 - 架构棘轮：`rag_maintenance_panel.py` 645 → **652**（元规则脚本忙碌联动）、`rule_doc_panel.py` 337 → **356**（external_busy_check 入口拦截 + 两公共方法）；`src/rag/`、`src/scripts/`、`src/business/rag/` 本轮无代码变更
 - 回归测试：`test_rag_maintenance_panel` 扩展互斥用例（+64 行），`test_poll_coordinator` 补探测命中拍生产路径回归断言（`f27dfe3`，P1-4）
+
+## 本轮文档校准（2026-12-01）
+
+自基线 `e7e59b0`（2026-11-21）以来共 8 个代码提交（11-22 至 12-01，至 `99d0d78`），本模块受影响项：
+
+- **`suggest_controller.py` 迟到结果隔离**（`a2eee24`，见 §3.5 ③ 与 §4）：`_on_result_ready` 补与 `_on_worker_finished` 同款来源校验——取消后僵尸线程的迟到结果不计新一轮进度/失败数、不按新一轮 `is_single` 转发，改经新信号 `stray_result_ready(block, update)` 原样转交；`index_refinement_dialog.py` 接 `stray=True` 分支消费（照常落块、不进进度小窗/不回填编辑框/不弹失败框），见 §4.4
+- **`corpus_freshness.py` 两步检查缝隙消除**（`32cc939`，见 §3.10 / §4 接口表）：`task_states()` 源与输出 mtime 改 `stat()` 一步取 + `FileNotFoundError` 捕获判缺失，不再 `exists()` 预判——两步之间文件被删的未捕获异常会冒泡到 Qt 槽中断整次刷新/胶囊菜单构建
+- **`index_refinement_dialog.py` 范围按钮魔法索引解耦**（`195f212`，见 §4.4）：范围按钮收进 `_scope_buttons` dict 按名引用，程序切范围回写高亮不再依赖 `QButtonGroup.button(2)`
+- P2 审查清理（`1d96a85`）：`rag_maintenance_panel.py` 删除生产零调用的单数版 `_refinement_focus_query()`（已被逐站导航所用复数版 `_refinement_focus_queries` 取代，-6 行）并补 `_corpus_stale_suffix` 三分支直测，生产行为不变
+- 公告域消费粒度、技能拆分、公告解析等变更记录于 [`./module_data.md`](./module_data.md) / [`./module_scraper.md`](./module_scraper.md) / [`./module_ui.md`](./module_ui.md)
+- `src/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/scripts/` 语料构建链本轮无代码变更

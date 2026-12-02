@@ -2,7 +2,7 @@
 
 > 对应目录：`src/scraper/official_source/` + 根 CLI 入口
 > 职责：从官网解析武将数据、数据清洗与校验（**技能描述拆段纯文本标题等值判定**）、头像下载、**写入前守卫（全量五道规模守卫 + 增量损坏硬停）**、**爬虫合规（如实标识 / robots.txt 规则执行 / 自动化访问披露）**、**本地扩展字段保护**、**公告更新候选武将粒度过滤**
-> 文档日期：2026-11-21（基线 `e7e59b0`）
+> 文档日期：2026-12-01（基线 `99d0d78`）
 
 ---
 
@@ -167,13 +167,14 @@ def extract_js_array(js_text: str) -> str:
 | _(固定值)_ | `hero.last_updated` | 当日 `date.today().isoformat()` |
 | _(回填)_ | `hero.title` / `hero.difficulty` / `hero.mode_viability` | 官网不提供，`transform()` 不再输出；由 `carry_over_local_fields()` 从旧 `heroes.json` 按 id 回填（详见 3.10 节） |
 
-**技能拆分逻辑（`split_skill_desc`，4367444 重写为逐行混合式）：**
-判定不再依赖标签结构——按 `</p>` 切行、行内 `<br>`（含大写 `<BR>`，`_BR_SPLIT_RE` 大小写不敏感）切片，标题以**纯文本等值匹配词表** `SKILL_SECTION_TITLES`（`技能描述/技能详情/技能详解/结算详情/结算详解/技能典故/设计思路` 等）：`<b>` 包裹 / 漏包加粗 / 标题与正文同段以 `<br />` 换行（官网「萧思话·松石间意」事故形态——旧正则把整段判为非标题段，空描述且典故污染结算）均免疫：
+**技能拆分逻辑（`split_skill_desc`，4367444 重写为逐行混合式；5747bae 恢复同名标题覆盖语义）：**
+判定不再依赖标签结构——按 `</p>` 切行、行内 `<p>` 开标签与 `<br>`（含大写 `<P>`/`<BR>`，`_BLOCK_SPLIT_RE` 大小写不敏感，`<p>` 可带属性）切片，标题以**纯文本等值匹配词表** `SKILL_SECTION_TITLES`（`技能描述/技能详情/技能详解/结算详情/结算详解/技能典故/设计思路` 等）：`<b>` 包裹 / 漏包加粗 / 标题与正文同段以 `<br />` 换行（官网「萧思话·松石间意」事故形态——旧正则把整段判为非标题段，空描述且典故污染结算）/ 标题的 `<p>` 前夹游离文字（上一段漏写 `</p>`、闭合标签大写致切行失效——标题词粘进正文片而认不出标题）均免疫：
 - 行内无标题片时整行清洗（与历史行为逐字节一致——正文段内 `<br>` 切片不加空格拼接，`hero_content_hash` 纳入 description/settlement，文本差异会误报「武将资料更新」公告并使忽略名单失配）；首个标题前的正文攒入 `prelude`
 - 描述按「技能描述」→「技能详情」→「技能详解」顺序认领首个命中（官网标题措辞不统一）→ `description`
 - 保留「结算详情/结算详解/技能详解/技能详情」→ `settlement`（取第一个**未被描述认领**的命中，避免同一段文字两处重复）
 - 丢弃「技能典故」「设计思路」（lore 文本，对游戏策略无帮助）
 - **空正文标题段不参与认领**：「技能描述」标题下无正文时认领链继续落到「技能详情」，不再截断为空描述导致增量采集中止
+- **同名标题后者有正文才覆盖**（5747bae）：正文片先攒进 `current_parts`、攒到内容才写入 `sections`——同名标题再次出现时沿用历史语义「本次出现攒到正文才覆盖先前的」；无正文（如多敲了一个空标题段）不清空先前的内容，也不参与认领。切换标题或收尾时统一落盘
 - **prelude 兜底**：描述认领全落空时用首个标题前攒下的正文兜底（官网漏写首标题不再静默丢正文）
 - `transform()` 新增空描述告警：原文有正文但解析为空时带武将名/技能名打 warning（疑似官网新排版，日志直接可见，不必等 Pydantic 校验报错倒查）
 - 存量输出逐字节一致（实网对照 201 武将 499 技能仅 3 条差异且全部为修复：id=217 空描述、id=190/id=177 典故正文混入结算字段的存量污染）
@@ -207,10 +208,11 @@ python -m src.scraper.incremental --hero-id 52,114      # 按 ID 采集
 2. `load_existing_ids()` / `filter_by_names()` / `filter_by_ids()` 筛出目标子集；
 3. `run()` 分三种写入策略：
    - **增量（`append=True`）**：追加本地缺失的武将；
-   - **指定（`replace_ids`）**：先按 ID 删除旧数据再写入新数据（精确替换，覆盖已采集武将的陈旧数据）；
+   - **指定（`replace_ids`）**：**只替换新数据校验通过的武将**（78d98e2）——`replace_ids` 取自官网找得到的原始数据（早于校验），按它直接删旧会让解析/校验失败的武将连本地旧记录一起被删（它们只是没更新，不是下架）；现取 `replace_ids & validated_ids` 先删旧再写入，校验未通过者保留本地旧记录；
    - **皆否**：全量覆盖。
    替换与追加两种模式在合并前统一 `carry_over_local_fields(validated, existing)` 回填本地扩展字段（详见 3.10 节）。
 4. 写入模式最后统一 `snapshot_to_backups(output_path)` 写前快照再 `save_json_atomic`（b181e13）。
+5. **落盘回报行**（78d98e2）：保存后紧随输出 `[写入武将] id,id,id`（`flush=True`）——父进程 `HeroFetchService` 据此只消费实际写入的武将（见 [`./module_business.md`](./module_business.md) §3.1）；须紧随保存输出，其后的头像下载可能异常退出，届时已写入的数据不应被当作未更新。
 
 **空结果退出码全部改失败（b181e13 / 1d8334a）**：`run()` 清洗后 0 条不再打印"无新数据需要处理"以退出码 0 结束（会被 UI 读作完成），改为打印 `[中止] 目标武将清洗后 0 条（疑似官网结构变更）` 并 `sys.exit(1)`；校验全部失败同样 `sys.exit(1)`。`main()` 中"空目标"（筛选后 `target_raw` 为空，如所选武将已下架或 ID 无效）自 1d8334a 起也从退出码 0 改为 `sys.exit(1)`——父进程 QProcess 以退出码判定成败，0 会让"一条都没采"显示成成功，公告更新随后 `mark_applied` 把待更新武将静默丢弃。
 
@@ -452,7 +454,7 @@ def transform(raw: dict) -> dict | None:
 | `clean_html(html_text)` | `hero_fields.py`（经 `crawler.py` 重导出） | 去 HTML 标签、多轮实体解码（`&amp;lt;` 覆盖）、归一化空白；只剥「像标签」序列，保留 `<5` / `->` 等正文比较符 |
 | `carry_over_local_fields(new_heroes, existing)` | `hero_fields.py`（经 `crawler.py` 重导出） | 按 id 把旧数据里的 `LOCAL_EXTENSION_FIELDS` 回填到本次采集结果，返回同一列表（原地修改）；`existing` 为 None/空时原样返回 |
 | `LOCAL_EXTENSION_FIELDS` | `hero_fields.py` | 常量 `("title", "difficulty", "mode_viability")`：官网不提供、用户手工维护、采集不得覆盖的字段；与 `hero_content_hash` 排除口径一致 |
-| `split_skill_desc(raw_desc)` | `crawler.py` | 按段落标题拆分技能描述/结算；`<strong>` 可选，描述按 技能描述→技能详情→技能详解 认领，结算跳过已认领标题 |
+| `split_skill_desc(raw_desc)` | `crawler.py` | 按 `</p>` 切行、行内 `<p>`/`<br>` 切片后以纯文本等值匹配词表认标题（判定不依赖标签形式），描述按 技能描述→技能详情→技能详解 认领，结算取未被认领的命中，同名标题后者有正文才覆盖（见 §3.2） |
 | `transform(raw)` | `crawler.py` | 字段清洗与映射，返回 dict 或 None；不再输出本地扩展字段 |
 | `validate_heroes(heroes)` | `crawler.py` | Pydantic `Hero` 模型校验 |
 | `fetch_all_raw()` | `crawler.py` | 端到端：HTML → chunk → JS 文本 → 原始 list |
@@ -500,12 +502,12 @@ def transform(raw: dict) -> dict | None:
 
 ---
 
-## 七、代码规模（2026-11-21）
+## 七、代码规模（2026-12-01）
 
-- `src/scraper/official_source/` 共 8 文件 2406 行（`announcement.py` 748 / `crawler.py` 532 / `incremental.py` 340 / `hero_fields.py` 255 / `full.py` 220 / `adapter.py` 201 / `card_baike.py` 109 / `__init__.py` 1）
-- `tests/test_crawler.py` 共 73 个 `test_*` 函数（覆盖状态机解析、写入守卫、robots 规则执行、本地字段保护、HTML 清洗、增量健壮性）；`tests/test_announcement.py` 共 87 个（覆盖章节分类、候选构建、武将粒度消费、降级过滤等）
+- `src/scraper/official_source/` 共 8 文件 2417 行（`announcement.py` 750 / `crawler.py` 532 / `incremental.py` 347 / `hero_fields.py` 257 / `full.py` 220 / `adapter.py` 201 / `card_baike.py` 109 / `__init__.py` 1）
+- `tests/test_crawler.py` 共 79 个 `test_*` 函数（覆盖状态机解析、写入守卫、robots 规则执行、本地字段保护、HTML 清洗、增量健壮性、技能拆分同名标题语义）；`tests/test_announcement.py` 共 99 个（覆盖章节分类（含括号说明裸名）、候选构建、武将粒度消费、降级过滤等）
 - 测试模块数：194 文件（`tests/` 含 `test_*` 函数的 py 文件）
-- 测试用例数：2397 个 `test_*` 函数
+- 测试用例数：2431 个 `test_*` 函数
 
 ---
 
@@ -575,3 +577,13 @@ def transform(raw: dict) -> dict | None:
 ## 本轮文档校准（2026-11-21）
 
 自基线 `1acaa76`（2026-11-20）以来共 4 个提交（至 `e7e59b0`），爬虫域（`src/scraper/official_source/`）无代码变更——解析、清洗守卫、写入守卫与合规口径延续；测试规模口径刷新为 2397 个 `test_*` 函数。
+
+## 本轮文档校准（2026-12-01）
+
+自基线 `e7e59b0`（2026-11-21）以来共 8 个代码提交（11-22 至 12-01，至 `99d0d78`），本模块受影响项：
+
+- **技能描述拆分恢复「同名标题后者有正文才覆盖」语义**（`5747bae`，见 §3.2）：段边界切片改 `_BLOCK_SPLIT_RE`（`<p>` 开标签 + `<br>`，大小写不敏感、`<p>` 可带属性）——标题的 `<p>` 前夹游离文字（上一段漏写 `</p>`、闭合标签大写致切行失效）时标题词会粘进正文片而认不出标题，不按 `<p>` 切开则描述丢失；正文片攒进 `current_parts`、攒到内容才写 `sections`，同名标题再次出现时后者有正文才覆盖先前的、无正文不清空（恢复历史语义，修复 4367444 重写时误改为「后者总是覆盖」的回归）
+- **指定采集只替换校验通过的武将**（`78d98e2`，见 §3.3）：`run()` 替换模式改 `replace_ids & validated_ids` 先删旧再写入，解析/校验失败的武将保留本地旧记录（它们只是没更新，不是下架）；保存后输出 `[写入武将]` 回报行供父进程 `HeroFetchService` 按实际落盘武将消费公告（父进程侧见 [`./module_business.md`](./module_business.md)，消费侧见 [`./module_ui.md`](./module_ui.md)）
+- **新增武将行带括号说明解析为裸名**（`99d0d78`，见 §3.5）：`NEW_HERO_LINE_RE` 增加可选括号说明组（「刘裕（战令武将）」「周处（10月15日05:00更新）」等），捕获组 1 为裸名，`classify_hero_related` 与登场事件提取共用同一条正则；第九赛季公告起战令/大将军武将不再漏采
+- 公告空匹配收口（`99d0d78`）为 `src/data/announcement_manager.py` 变更，记录于 [`./module_data.md`](./module_data.md)
+- `announcement.py` 行数预算随括号说明组微调；`src/scraper/ai/` 子域本轮无代码变更

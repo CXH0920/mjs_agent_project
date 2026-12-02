@@ -3,7 +3,7 @@
 > 对应目录：`src/business/`
 > 职责：QProcess 子进程管理（看门狗 + 任务台账）、服务编排、截图与 OCR 调度、官方榜单图片导入与复核、推荐/对局摘要组装、公告检查与百科 diff（含武将粒度精确消费与基线合并式前移）、卡牌百科同步与忽略名单管理、备份恢复
 > 知识库相关服务（元规则维护、审计、索引精化、语料任务定义、语料新鲜度判定、分类建议）见 [`./module_rag.md`](./module_rag.md)
-> 文档日期：2026-11-21（代码基线 e7e59b0）
+> 文档日期：2026-12-01（代码基线 99d0d78）
 
 ---
 
@@ -167,6 +167,8 @@ AI 生成服务以子进程退出码作为成败来源：CLI 根据 `GenerationR
 `SynergyReloadWorker` 在后台解析已分批提交的 `synergies.json`；经 `SynergyFetchService.reload_from_disk()` 触发，完成后 `SynergyFetchService._on_reload_loaded()` 由主线程一次性把结果写回 `SynergyManager`（`replace_loaded_data`）并发 `reload_finished`，避免取消后同步解析 JSON 阻塞窗口事件循环。**相性重载双向互斥（1d8334a）**：`_is_busy()` 覆写把后台重载与抓取子进程纳入同一把互斥——只拦"抓取中重载"不够，重载线程读的是启动前旧快照，期间若启动生成子进程并分批提交，重载完成会用旧快照覆盖新数据（VUL-B3-002）；`_on_reload_loaded` 写回前比对文件 mtime（`_reload_stale`），期间文件已变则放弃写回并发 `reload_finished` 让调用方重触发；`reloading` 属性供 UI 区分拦截文案；`_on_reload_failed` 与 `_on_reload_loaded` 对称释放 worker 引用（deleteLater 销毁 C++ 对象后残留引用会让下次 `isRunning()` 抛 `RuntimeError`）。
 
 **空目标伪成功拦截（1d8334a）**：`HeroFetchService.fetch_specific()` 空列表直接拒绝并返回 False——子进程对空目标会打印"无目标武将"并以 0 退出，父进程据此上报成功，公告更新流程会把未采集的批次当成已完成并 `mark_applied`（VUL-B4-002）。宁可不发信号，也不发假的成功信号。
+
+**落盘回报行解析（78d98e2）**：指定采集的成败由退出码判定，但退出码只说明"流程跑完"，说明不了"哪些武将真的写进了 `heroes.json`"——官网找不到或校验未通过的武将被子进程静默跳过（只更新其余武将），父进程若按勾选集消费公告会吞掉它们的待更新提示。为此 `incremental.run()` 保存后紧随输出回报行 `[写入武将] id,id,id`（固定前缀、行首锚定——子进程日志与 print 共用 stdout，不能依赖它是最后一行；紧随保存是因为其后的头像下载可能异常退出，已写盘的数据不应被当作未更新），`HeroFetchService._on_stdout_line()` 以 `_WRITTEN_LINE_RE` 解析进 `written_hero_ids`，`requested_hero_ids` 记本轮请求集（两者均在 `_start_process` 每轮启动时清空——残留会让无关采集的完成事件算出假的「未更新」）。对外暴露 `unwritten_hero_ids` property（请求了但未落盘的武将；子进程未回报时无从判定，视为无）。消费侧按实际落盘武将收口，见 [`./module_ui.md`](./module_ui.md) §3.9。
 
 **RAG 双版本传参**：`GuideFetchService.fetch_all/incremental/specific` 与 `SynergyFetchService.fetch_pair/single/pairs_list` 均提供 `use_rag: bool = True` 参数（由 `BackendChooseDialog` 的「语料增强」单选传入，默认 RAG 增强）。`use_rag=False`（经典模式）时，子进程参数追加 `--no-rag`，AI CLI 侧将 `RAG_ENABLED=false`，生成链路不再注入 RAG 语料。进度行白名单（`fetch_utils.is_generation_progress_line`）同步放行 `[RAG]` 与 `[重试]` 前缀：前者展示 AI 侧的 RAG 降级提示（`[RAG] 语料不可用，本次已降级为经典模式（原因）`），后者由 `api_generator._call_api` 在 429 指数退避前输出，进度窗口据此显示重试轮次与等待秒数。
 
@@ -935,8 +937,8 @@ def _on_error(self, error: QProcess.ProcessError) -> None:
 
 | 指标 | 数量 |
 |------|------|
-| 测试模块数 | 194 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 198 个） |
-| 测试用例数 | 2397 个 `test_*` 函数 |
+| 测试模块数 | 194 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 197 个） |
+| 测试用例数 | 2431 个 `test_*` 函数 |
 
 > 注：grep 静态计数，未计入 `parametrize` 展开；实际收集项以 `pytest --collect-only -q` 为准。2026-10-11 基线为 145 文件 / 1626 函数；此后各轮（备份恢复、访问冷却、ScriptRunner 状态机、同名锚点迁移、维护台与零消费回归等）已计入上表。
 
@@ -1103,3 +1105,12 @@ def _on_error(self, error: QProcess.ProcessError) -> None:
 - **`freshness.py`（503 → 543 行）监测项禁用 denylist**（`e7e59b0`，见 §3.19）：新增 `DISABLED_ITEM_KEYS` 常量与 `load_disabled_items()` 解析函数（读 `DATA_FRESHNESS_DISABLED_ITEMS` 单键 denylist，缺失/空 = 全选，未知 key debug 忽略）；`compute_freshness_report` 增第 9 参 `disabled_items: frozenset[str] | None = None`（None 时现读 env），禁用项跳过 item 生成与建议产出；**fail-safe**——disabled 覆盖当前构建全部可判项（精简版 = heroes+rankings）时 `logger.warning` + 回全量，杜绝 `_aggregate` 空集。消费与写回见 `data_freshness_chip.py`（[`./module_ui.md`](./module_ui.md)）与 `config/env.py` 键登记（[`./module_config.md`](./module_config.md)）
 - 维护台双运行器互斥（`f27dfe3`，P1-3）为 `src/ui/maintenance/` 变更，记录于 [`./module_rag.md`](./module_rag.md)；降级模式 toast 分流（`6a9a35d`）为协调器变更，记录于 [`./module_ui.md`](./module_ui.md)
 - QProcess 终态契约、官方榜单导入编排、轮询串联、备份恢复、访问冷却等其余链路本轮无变更
+
+## 本轮文档校准（2026-12-01）
+
+自基线 `e7e59b0`（2026-11-21）以来共 8 个代码提交（11-22 至 12-01，至 `99d0d78`），本模块受影响项：
+
+- **`fetching/hero_fetch_service.py`（+39）落盘回报行解析**（`78d98e2`，见 §3.1 空目标伪成功拦截段之后）：解析子进程 `[写入武将] id,...` 回报行进 `written_hero_ids`，`requested_hero_ids` 记本轮请求集（`_start_process` 每轮清空防残留），新增 `unwritten_hero_ids` property——公告更新消费改按实际落盘武将收口，未写入/未回报武将不被吞掉提示
+- `business/rag/corpus_freshness.py`（32cc939：`task_states()` 源/输出 mtime 改 `stat()` 一步取 + `FileNotFoundError` 捕获，消除 exists→stat 两步缝隙）与 `business/rag/suggest_controller.py`（a2eee24：新增 `stray_result_ready` 迟到结果隔离信号）均为 `src/business/rag/` 变更，记录于 [`./module_rag.md`](./module_rag.md)
+- 公告/爬虫域（`announcement_manager.py` 空匹配收口、`incremental.py` 校验通过才替换 + 回报行、`hero_fields.py` 同名标题覆盖语义、`announcement.py` 括号说明裸名）记录于 [`./module_data.md`](./module_data.md) 与 [`./module_scraper.md`](./module_scraper.md)；协调器/确认框/芯片/轮询探测等 UI 变更记录于 [`./module_ui.md`](./module_ui.md)
+- QProcess 终态契约、官方榜单导入编排、轮询串联、备份恢复、访问冷却、新鲜度判定等其余链路本轮无变更

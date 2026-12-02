@@ -2,7 +2,7 @@
 
 > 对应目录：`src/ui/`
 > 职责：PySide6 桌面用户界面，包含主窗口、武将浏览器、推荐面板、对局攻略页面和各种对话框
-> 文档日期：2026-11-21（基线 e7e59b0）
+> 文档日期：2026-12-01（基线 99d0d78）
 
 ---
 
@@ -29,13 +29,13 @@ src/ui/
 │   ├── dialog_coordinator.py   # 主窗口对话框/采集入口编排（10 个对话框 + 3 个采集入口）
 │   ├── menu_builder.py         # 菜单动作创建与菜单栏装配（纯构建函数）
 │   ├── shell_widgets.py        # NavigationRail 左侧导航外壳组件
-│   ├── poll_coordinator.py     # 轮询后台编排、结果过滤、闲置暂停判定与状态提交（含帧静止整拍跳过、冷却期探测路由）
+│   ├── poll_coordinator.py     # 轮询后台编排、结果过滤、闲置暂停判定与状态提交（含帧静止整拍跳过、冷却期探测路由——连续 2 拍拒识才解除冷却）
 │   ├── frame_fingerprint.py    # 轮询闲置检测的整帧指纹（降采样灰度 + MAD 判等）
 │   ├── app_services.py         # 协作对象组合根（可无头构造，一次挂载 QObject 父子与窗口引用）
 │   ├── status_chips.py         # 模拟器 ADB / OCR 轮询两个常驻状态胶囊
 │   ├── data_freshness_chip.py  # 数据新鲜度常驻胶囊（四类数据健康度聚合，点击弹详情菜单；语料状态可点跳转行）
 │   ├── progress_reporter.py    # 状态栏全局消息文本与业务进度条（统一渲染出口）
-│   ├── announcement_update_coordinator.py # 公告管线与武将更新阶段机协调器（含横幅关闭状态指纹与武将粒度精确消费）
+│   ├── announcement_update_coordinator.py # 公告管线与武将更新阶段机协调器（含横幅关闭状态指纹与按实际落盘武将的精确消费）
 │   ├── disclaimer_dialog.py    # 免责声明对话框（637102b 合规化改造）
 │   ├── app_icon.py             # 应用图标加载、缓存与窗口图标维护
 │   ├── onboarding_dialog.py    # 首启向导：三段一页式体检（环境自检 → 模拟器连接 → 试识别）
@@ -198,7 +198,7 @@ self._capture_service.official_import_failed.connect(self._on_failed)
 
 轮询冷却期间的重复匹配不会重复抢占用户当前页面；截图为空、图像截断等可重试结果也不会重置选将页面状态。对局攻略任务在后台线程经 `_validate_match_guide_result()` 校验：只有 `MATCHED` 且已确认角色数 `>= MATCH_GUIDE_MIN_CONFIRMED_NAMES=3` 才视作命中，不足时降级为 `HEALTHY_NO_MATCH` 并写入 detail。
 
-**冷却期探测（d1ff679 新增）**：`hero_selection` 命中进入冷却后，轮询不再干等冷却到期——`OcrService.due_probe_tasks()` 返回冷却中的活跃任务，`PollCoordinator` 对其提交 `recognize=False` 的仅模板匹配探测（结果 `PollTaskResult.probe=True`，不执行 OCR、不计入 `has_match`——探测命中是冷却期常态，若计入会让 `PollResult.outcome=MATCHED`，闲置暂停计数被每拍清零而失效）。路由层对探测结果单列分支：命中（`MATCHED`）= 用户仍在选将页，只维持冷却，不重设冷却、不激活对局任务、不跳页、不灌推荐（探测每拍命中，走命中路由等于冷却失效）；拒识（`HEALTHY_NO_MATCH`）= 已离开选将页，调 `clear_task_cooldown("hero_selection")` 提前解除冷却并复位 `_selection_page_active`，下一拍恢复全速识别。
+**冷却期探测（d1ff679 新增；a2eee24 去抖）**：`hero_selection` 命中进入冷却后，轮询不再干等冷却到期——`OcrService.due_probe_tasks()` 返回冷却中的活跃任务，`PollCoordinator` 对其提交 `recognize=False` 的仅模板匹配探测（结果 `PollTaskResult.probe=True`，不执行 OCR、不计入 `has_match`——探测命中是冷却期常态，若计入会让 `PollResult.outcome=MATCHED`，闲置暂停计数被每拍清零而失效）。路由层对探测结果单列分支：命中（`MATCHED`）= 用户仍在选将页，只维持冷却，不重设冷却、不激活对局任务、不跳页、不灌推荐（探测每拍命中，走命中路由等于冷却失效）；拒识（`HEALTHY_NO_MATCH`）= 疑似已离开选将页，**连续 `PROBE_LEAVE_CONFIRM_TICKS = 2` 拍拒识**（a2eee24）才调 `clear_task_cooldown("hero_selection")` 提前解除冷却并复位 `_selection_page_active`，下一拍恢复全速识别——单拍拒识可能只是弹窗/动画短暂遮住了模板区域，据此解除后下一拍重新命中会走完整命中路由（自动切页、重启对局攻略跳转轮次）；取 2 = 真正离开时多等一拍（约一个轮询间隔）。连续拒识计数 `_probe_reject_count` 仅路由线程读写，探测命中或非探测结果即归零。
 
 ### 3.1.2 轮询闲置自动暂停（idle_paused）
 
@@ -208,7 +208,7 @@ self._capture_service.official_import_failed.connect(self._on_failed)
 
 ### 3.1.3 帧静止整拍跳过（9dea904 新增）
 
-每拍计算的整帧指纹除服务闲置暂停外，还服务**帧静止整拍跳过**——画面与上一拍一致（`frames_match` 判同）且上一拍同任务集（全速集 + 探测集合成 `poll_signature`）全部健康拒识时，同一帧对各任务的模板匹配结论必然相同，本拍整拍跳过（含 `match_guide` 兜底 OCR），直接回发 `HEALTHY_NO_MATCH`（detail「画面未变化，跳过识别」、`frame_unchanged=True`，同样计入闲置累计）。跳过状态（`_last_poll_task_names` / `_last_poll_all_rejected`）仅在持 `_poll_thread_lock` 的轮询线程读写（每拍串行）；任务集变化（冷却到期、探测拒识清冷却、任务激活/失活）与任何画面变化都会让条件失效、自然全速执行。`_reset_idle_watch()` 同步清空这两个字段，恢复、停启和异常路径回到干净状态。因此指纹计算不再受 `mumu_ocr_poll_idle_pause` 开关控制——闲置暂停关闭时也照常计算（实测约 7ms/拍）。
+每拍计算的整帧指纹除服务闲置暂停外，还服务**帧静止整拍跳过**——画面与上一拍一致（`frames_match` 判同）且上一拍同任务集（全速集 + 探测集合成 `poll_signature`）全部健康拒识时，同一帧对各任务的模板匹配结论必然相同，本拍整拍跳过（含 `match_guide` 兜底 OCR），直接回发 `HEALTHY_NO_MATCH`（detail「画面未变化，跳过识别」、`frame_unchanged=True`，同样计入闲置累计）。**例外（a2eee24）**：上一拍探测拒识、尚待本拍确认是否真离开了选将页时（`_last_probe_rejected=True`）不跳过——画面静止时确认拍永远等不来，去抖计数无法累积到 `PROBE_LEAVE_CONFIRM_TICKS`。跳过状态（`_last_poll_task_names` / `_last_poll_all_rejected` / `_last_probe_rejected`）仅在持 `_poll_thread_lock` 的轮询线程读写（每拍串行）；任务集变化（冷却到期、探测拒识清冷却、任务激活/失活）与任何画面变化都会让条件失效、自然全速执行。`_reset_idle_watch()` 同步清空这三个字段，恢复、停启和异常路径回到干净状态。因此指纹计算不再受 `mumu_ocr_poll_idle_pause` 开关控制——闲置暂停关闭时也照常计算（实测约 7ms/拍）。
 
 ### 3.1 主窗口信号拓扑
 
@@ -506,8 +506,9 @@ PeakSelectPanel
 - 菜单“数据 > 检查公告更新 / 公告记录”；工作区顶部 `NoticeBanner`：可更新公告显示“武将数据可更新 · 百科已更新，涉及：…”（success 色调），待生效公告显示“检测到武将相关公告 · 公告已发布，官网百科数据通常滞后半天到一天”（info 色调），纯 diff 变化显示“检测到百科数据变化”（warning 色调）。横幅武将标签由 `_announcement_names()` 汇总，**已消费武将不再展示**（e435cb0：跳过 `applied_heroes` 内名字，横幅只提示剩余待更新武将）。
 - `AnnouncementDialog` 展示公告列表（日期/标题/变更标签/未收录标记/状态）与全文、百科 diff 变更清单，非模态；`check_requested` / `update_requested` 两个信号分别驱动检查与更新入口。
 - “更新武将数据”先由 `AnnouncementService.collect_base_candidates()` 预判候选，无候选时状态栏提示；有候选则调用 `prepare_update_candidates()` 后台拉取官网数据并计算字段级差异，结果经 `update_candidates_prepared` 信号回到 `_on_hero_update_prepared()`。**官网获取失败降级提示（4ff8d68）**：payload 的 `official_ok` 字段（此前仅赋值未读取）激活为活信号——`False` 时弹框前状态栏说明“官网数据获取失败，以下候选基于上次检查结果”，并向确认框透传 `official_ok=False`。
-- `HeroUpdateConfirmDialog` 展示待更新武将（名称/类型/来源/字段级差异摘要），支持勾选、全选/清空；双击或按钮打开 `HeroDiffDetailDialog` 查看本地 vs 官网全文对比（Git 风格 diff，三页：差异对比/本地原文/官网原文）。**所见即所得勾选（e435cb0）**：勾选即采集目标——新增武将按官网 id 统一走指定采集（公告流程移除 `incremental` 阶段，副标题明确“未勾选武将下次检查仍会提示”）；`selected_candidates`（勾选候选全量）与 `selected_ids`（含新增武将的官网 id）一同输出；无采集目标的候选（官网不可用且本地未收录）**灰显禁勾**并标注原因（避免“可勾选却被静默丢弃”），`_select_all` 跳过禁勾项；与官网内容一致的候选默认不勾（`summary == ["本地与官网内容一致"]`），避免多余采集请求。**official_ok 降级提示条（4ff8d68）**：`official_ok=False` 时顶部 `NoticeBanner`（warning 色调）统一解释降级框中摘要缺失、忽略禁用、无采集目标候选禁勾三项异常。**全不勾+确定改为零消费（2448bc7；降级文案分流 6a9a35d）**：全不勾确认后**零消费**——公告与差异原样保留、下次检查仍会提示，不再"视为已查看"整批消费（与界面承诺一致）；toast 按 `official_ok` 分流——正常模式「百科尚未同步更新，下次检查仍会提示；若不再需要提示，选中相应条目点击『忽略此条差异』」（降级模式忽略入口已禁，候选无 `content_hash` 写入无法匹配压制，toast 不给不可达的忽略指引），降级模式「官网数据获取失败，本次未做更改，下次检查仍会提示」。忽略骨架与 `CardSyncDialog` 共用 `IgnoreableDiffListMixin`（`ignore_ui_optional=True`：无 `AnnouncementService` 时整组隐藏忽略入口；保留 content_hash 门控——官网获取失败的差异忽略后无法匹配压制，不提供忽略；三态 summary 文案；忽略后过滤 `_candidates` 维持基数）。
-- **武将粒度精确消费（e435cb0）**：修复“勾选武将级、消费批次级”粒度错配——确认框留个别武将不勾时，旧逻辑更新成功后整批公告/差异/基线仍被全量消费，跳过武将的差异永久丢失且重查公告无法找回。协调器新增勾选名单传递链：`_on_hero_update_prepared` 把 `dialog.selected_candidates` 存入 `_pending_consume`，`_pending_phases` 收敛为单阶段 `[("specific", selected_ids)]`；`_on_fetch_completed` 采集成功后按名单精确消费（完成回调只消费已发起阶段——在途标记由 `_phase_gate = BusyGate()` 闸门承载，76875dd 收口）——① `AnnouncementService.mark_applied(names, hero_ids)` 公告只记名单内武将（`applied_heroes` 消费记录，提及武将全部消费完才置 APPLIED，否则保持 READY 继续提示）；② `_filter_consumed_diff()` 从内存 diff 剔除已消费条目（id 优先、按名兜底，与忽略名单过滤同口径；`removed` 不在更新流程内保留）；③ 百科快照基线**合并式前移**（服务层 `_merge_snapshot_baseline()`，只前移已消费武将的哈希条目，跳过武将旧基线保留，下次检查 diff 仍会报告其差异）。任一阶段失败或采集忙中断整条流，不清名单不消费（横幅保留可重试）。
+- `HeroUpdateConfirmDialog` 展示待更新武将（名称/类型/来源/字段级差异摘要），支持勾选、全选/清空；双击或按钮打开 `HeroDiffDetailDialog` 查看本地 vs 官网全文对比（Git 风格 diff，三页：差异对比/本地原文/官网原文）。**所见即所得勾选（e435cb0）**：勾选即采集目标——新增武将按官网 id 统一走指定采集（公告流程移除 `incremental` 阶段，副标题明确”未勾选武将下次检查仍会提示”）；`selected_candidates`（勾选候选全量）与 `selected_ids`（含新增武将的官网 id）一同输出；无采集目标的候选（官网不可用且本地未收录）**灰显禁勾**并标注原因（避免”可勾选却被静默丢弃”），`_select_all` 跳过禁勾项；与官网内容一致的候选默认不勾（`summary == [“本地与官网内容一致”]`），避免多余采集请求。**official_ok 降级提示条（4ff8d68；文案补全文对比 a2eee24）**：`official_ok=False` 时顶部 `NoticeBanner`（warning 色调）统一解释降级框中摘要缺失、全文对比与忽略禁用、无采集目标候选禁勾等异常。**副标题忽略指引按可达性给出（a2eee24）**：仅当忽略入口存在且可用（注入了忽略服务且 `official_ok=True`）时副标题才追加「不再需要提示请使用『忽略此条差异』」。**全文对比入口门控（a2eee24）**：详情按钮初始禁用（选中首个候选前没有可比对象），`_on_selection_changed` 按候选是否含官网全文（`official_full`）启用——没有官网全文（降级模式或官网查无此武将）时对比只剩本地一侧，差异页会把本地内容整篇显示成「被删除」；禁用入口避免误读，`_show_detail` 对被禁用的入口双击也不绕过（`IgnoreableDiffListMixin` 统一守卫）。**全不勾+确定改为零消费（2448bc7；提示口径统一 a2eee24）**：全不勾确认后**零消费**——公告与差异原样保留、下次检查仍会提示，不再”视为已查看”整批消费（与界面承诺一致）；toast 统一基础文案「本次未更新任何武将，下次检查仍会提示。」（候选的出现恰因百科已更新——没更新的是本地，提示不得说成「百科尚未同步更新」）+ 降级模式前缀「官网数据获取失败，」+ 正常模式且存在含 `content_hash` 的候选时追加忽略指引（候选都没有 `content_hash` 时忽略入口对每条都是禁用的，不给不可达的指引）。忽略骨架与 `CardSyncDialog` 共用 `IgnoreableDiffListMixin`（`ignore_ui_optional=True`：无 `AnnouncementService` 时整组隐藏忽略入口；忽略按钮 `official_ok` + `content_hash` 双门控——无官网哈希的候选忽略后无法匹配压制，不提供忽略；四态 summary 文案，无官网全文时「官网数据暂不可用，无法比对差异」；忽略后过滤 `_candidates` 维持基数）。
+- **武将粒度精确消费（e435cb0；落盘粒度收口 78d98e2）**：修复“勾选武将级、消费批次级”粒度错配——确认框留个别武将不勾时，旧逻辑更新成功后整批公告/差异/基线仍被全量消费，跳过武将的差异永久丢失且重查公告无法找回。协调器新增勾选名单传递链：`_on_hero_update_prepared` 把 `dialog.selected_candidates` 存入 `_pending_consume`，`_pending_phases` 收敛为单阶段 `[("specific", selected_ids)]`；`_on_fetch_completed` 采集成功后**按子进程回报的实际落盘武将**精确消费（78d98e2；完成回调只消费已发起阶段——在途标记由 `_phase_gate = BusyGate()` 闸门承载，76875dd 收口）——`_split_written(candidates, written_hero_ids)` 按落盘 id 分出已更新候选（指定采集对校验未通过/官网未找到的武将只跳过不报错，按勾选集消费会吞掉这些武将的提示；**子进程未回报时一个也无法确认，全部不消费**，下次检查仍会提示）：① 已落盘候选经 `AnnouncementService.mark_applied(names, hero_ids)` 公告只记名单内武将（`applied_heroes` 消费记录，提及武将全部消费完才置 APPLIED，否则保持 READY 继续提示）；② `_filter_consumed_diff()` 从内存 diff 剔除已消费条目（id 优先、按名兜底，与忽略名单过滤同口径；`removed` 不在更新流程内保留）；③ 百科快照基线**合并式前移**（服务层 `_merge_snapshot_baseline()`，只前移已消费武将的哈希条目，跳过武将旧基线保留，下次检查 diff 仍会报告其差异）；④ 未落盘武将经日志 warning 与 toast 说明「『某某、某某』未能更新；它们和未勾选的武将下次检查仍会提示」。落盘 id 与未写入集合的产出链见 `HeroFetchService`（[`./module_business.md`](./module_business.md) §3.1）。任一阶段失败或采集忙中断整条流，不清名单不消费（横幅保留可重试）。
+- **检查失败不覆盖已知差异（4ed102b）**：`_on_check_finished` 仅在 `result.baike_ok=True` 时更新 `_last_diff`——百科没取到的检查（公告或百科拉取失败）的 diff 是空占位而非「没有差异」，按空覆盖会清空内存清单（对话框差异、更新候选随之消失），并让横幅指纹记下 0——下次成功检查的差异「变多」，用户已关闭的横幅会自己弹回来。
 - **横幅关闭与状态指纹（925aa25 新增）**：横幅右侧新增「×」按钮（`ROLE_GHOST`，tooltip「关闭横幅；出现新公告或差异变化时会再次提示」），点击经 `dismiss_banner()` 置 `_banner_dismissed` 并隐藏横幅。重弹判定内聚在 `_update_banner_fingerprint()`（`_refresh_banner` 三处调用点——检查完成/采集完成/更新预备——天然全覆盖）：指纹 = 已见公告 `stable_key` 集合 + 百科差异总量（added/modified/removed 之和）+ READY 公告数，先判后记；已关闭状态下任一条件满足即解除关闭——①出现从未见过的 READY/PENDING 公告、②diff 总量比上次记录增大、③READY 数比上次记录增多（pending→ready 升级走 `current_names` 兜底时 diff 可能不变，只有 READY 计数能捕捉）。判定只认"变多"：更新成功后 diff 归零、ready 被 `mark_applied` 消化属预期回落，不会把用户已关闭的横幅再顶出来；diff 5→3→5 的波动会因重新变多而重弹。指纹只取横幅实际展示的公告（READY/PENDING），无关非武将公告不触发重弹。
 - 状态栏 `_progress_bar`：公告检查/更新前置拉取用不确定动画（`_show_indeterminate_progress`），武将采集子进程用确定进度（`_on_fetch_progress` 解析 `[n/N]`），完成/失败 `_hide_progress()` 隐藏。
 
@@ -582,7 +583,7 @@ PeakSelectPanel
 - **刷新自足，无轮询定时器** — 双路驱动：①六路服务信号订阅（hero/guide/synergy 三类 `fetch_completed`，lambda 归一 `Signal(bool)` 与 `Signal(bool, str)` 签名差异；`ai_workflow.guides_changed` / `synergies_changed`；`announcement_service.check_finished`）；②`QFileSystemWatcher` 监听 `data/` 目录（`WATCH_DIR`），`directoryChanged` 触发 500ms 单发 `QTimer` 去抖，超时回调做 mtime 快照比对——仅 `WATCHED_FILE_NAMES` 10 个目标文件（核心 json 与五份榜单 csv）变化才刷新，覆盖终端 `pull_data` 同步的原子落盘。
 - **点击 / 键盘菜单** — 点击或 Space / Return / Enter / Down（`StrongFocus`）在芯片下方弹 `QMenu` 三组：内容年龄（四项 detail 禁用行 + 时间轴警示行）、数据源周期（`SOURCE_CYCLE_ROWS` 三条静态文案）、建议操作（可点动作与禁用建议行并存；非武将项黄/红档给禁用建议行）。
 - **语料状态可点跳转行（1acaa76，P0-2）** — 菜单末尾新增「语料状态」section（`_add_corpus_section()`）：有 `stale_summary().stale_tasks` 欠账**且**主窗口有维护页（`hasattr(window, "_rag_maintenance")`，精简版无维护页不显示——提示无操作出口不如不显示）时出现，文案「语料 N 项待重建（前 3 个任务名等→ 前往知识库维护）」，点击发 `rag_maintenance_requested = Signal()`。菜单打开时现算摘要（`stale_summary` mtime-only 毫秒级，无需随 `_refresh` 缓存）；维护是本地页内操作而非采集任务，无忙碌守卫；监测项开关取消 `corpus` 后整段静音（勾选状态本身即痕迹，不另出「已隐藏」提示）。
-- **监测项开关（e7e59b0）** — 菜单末尾「监测项」section（`_add_monitor_section()`）：5 个 checkable QAction（`_ITEM_LABELS` 武将/攻略/相性/官方榜单/语料欠账提醒，按显示序），**取消项完全退出判定与显示**——不参与胶囊颜色/headline 聚合、菜单不显示其清单行、其建议操作一并消失。可见性按构建形态裁剪（`_visible_item_keys()`）：武将/榜单恒见，攻略/相性仅完整版，语料仅完整版且有维护页；开关行常驻（禁用后判定 item 消失，但开关仍在才能重新勾回），可见性独立判定不随 `report.items` 派生。勾选态每次打开菜单现读 `load_disabled_items()`（菜单本就全量重建，UI 零缓存）。`_toggle_item(key)`：最后一项守卫（可见项仅剩一项启用时勾不掉 + toast「至少保留一项监测」，corpus 计入可见项计数——禁到只剩 corpus 时判定层 fail-safe 回全量兜底）→ 单键集合增删 → `save_env_file` 原子写回 `DATA_FRESHNESS_DISABLED_ITEMS` → 成功 `_refresh()` 立即更新胶囊；写失败（OSError）toast「保存失败，改动将不保留」，env 未变、重开菜单自然显示真实态（无 pending 态、无回滚）。QMenu triggered 后默认关闭，重开见新勾选态。
+- **监测项开关（e7e59b0；守卫口径与写回编码 78d98e2）** — 菜单末尾「监测项」section（`_add_monitor_section()`）：5 个 checkable QAction（`_ITEM_LABELS` 武将/攻略/相性/官方榜单/语料欠账提醒，按显示序），**取消项完全退出判定与显示**——不参与胶囊颜色/headline 聚合、菜单不显示其清单行、其建议操作一并消失。可见性按构建形态裁剪（`_visible_item_keys()`）：武将/榜单恒见，攻略/相性仅完整版，语料仅完整版且有维护页；开关行常驻（禁用后判定 item 消失，但开关仍在才能重新勾回），可见性独立判定不随 `report.items` 派生。勾选态每次打开菜单现读 `load_disabled_items()`（菜单本就全量重建，UI 零缓存）。`_toggle_item(key)`：最后一项守卫**只数参与判定的项**（78d98e2——`judgeable = visible - {"corpus"}`；corpus 仅静音提示，不计入「至少一项」也不受其限制，计入它会让四个可判项经菜单依次全关、判定层随即 fail-safe 回全量，菜单显示与实际监测不一致；四个可判项仅剩一项启用时勾不掉 + toast「至少保留一项监测」）→ 单键集合增删 → `save_env_file` 原子写回 `DATA_FRESHNESS_DISABLED_ITEMS` → 成功 `_refresh()` 立即更新胶囊；写失败 env 未变、重开菜单自然显示真实态（无 pending 态、无回滚）——OSError toast「保存失败，改动将不保留」，**config.env 非 UTF-8**（记事本「ANSI」保存后读不出旧内容，写侧为保留注释拒绝覆盖）`UnicodeDecodeError` 单独提示「保存失败：config.env 需为 UTF-8 编码，请另存为 UTF-8 后重试」（78d98e2）。QMenu triggered 后默认关闭，重开见新勾选态。
 - **建议动作路由与忙碌守卫** — 武将落后事件按模式能力路由：`SUGGEST_INCREMENTAL` → “增量获取武将数据（拉取新增武将）”、`SUGGEST_SPECIFIC` → “指定获取武将数据（替换模式，刷新过期武将）…”，混合批次两者并给。`_request_incremental()` / `_request_specific()` 先查 `hero_fetch_service.is_busy`，忙则 `show_toast` 拦截不发信号。
 - **接线** — 构造签名 `__init__(hero_fetch_service, guide_fetch_service, synergy_fetch_service, ai_workflow, announcement_service, parent=None)`；`main_window.py` 完成构造与三条信号 `fetch_incremental_requested` / `fetch_specific_requested` / `rag_maintenance_requested` 回接 `DialogCoordinator.request_fetch_incremental` / `request_fetch_specific` / `_goto_rag_maintenance`，动作不注册菜单栏。`_goto_rag_maintenance()`（主窗口新增，639 行预算）切 `QTabWidget` 到维护页——切页回调 `_on_workspace_page_changed` 会自动触发维护面板 `refresh()`，精简版无该页静默忽略。测试 `tests/test_data_freshness_chip.py`。
 
@@ -830,10 +831,10 @@ def update_recommendations(self, data: list[dict]) -> None:
 | 被调用方 | `src.main.py` | 应用入口创建 MainWindow 实例 |
 | 知识库维护 | [`./module_rag.md`](./module_rag.md) | 知识库维护工作台与索引精化对话框的依赖与被调用方 |
 
-## 七、代码规模（2026-11-21 基线）
+## 七、代码规模（2026-12-01 基线）
 
-- **测试模块数**：194 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 198 个）
-- **测试用例数**：2397 个 `test_*` 函数（2026-10-11 基线为 145 / 1626，2026-11-21 基线为 194 / 2375）
+- **测试模块数**：194 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 197 个）
+- **测试用例数**：2431 个 `test_*` 函数（2026-10-11 基线为 145 / 1626，2026-11-21 基线为 194 / 2375）
 - **`main_window.py` 行数预算**：639 行（1acaa76 随 `_goto_rag_maintenance` 语料欠账跳转桥接自 630 上调并附注理由）（`FILE_LINE_BUDGETS` 棘轮；审计 G1 切片 4.2a/4.2b 将对话框开启器与菜单构建拆出 `dialog_coordinator.py` / `menu_builder.py`，方法数 49 → 33，原 819 行预算已随拆分收缩；后续忙碌守卫、自动公告检查、数据新鲜度芯片接线、备份恢复/首启向导/相性刷新入口、横幅关闭按钮棘轮上调）
 
 ## 八、知识库维护界面（已迁出）
@@ -986,3 +987,17 @@ def update_recommendations(self, data: list[dict]) -> None:
 - **降级模式 toast 分流**（`6a9a35d`）：全不勾 toast 按 `official_ok` 分流文案——正常模式引导忽略名单入口（可达），降级模式只说明「官网数据获取失败，本次未做更改，下次检查仍会提示」（忽略入口在降级模式下已禁，不给不可达的指引）
 - **修正的失效描述**：§3.9 与上文 2026-11-20 校准节中「全取消 toast 引导使用忽略名单（已保留本地武将内容…）」为 `e435cb0/4ff8d68` 时的行为，已被 `2448bc7/6a9a35d` 取代——现行行为以本节与 §3.9 为准
 - `MainWindow` / 对话框体系其余链路无变更；维护台双运行器互斥（`f27dfe3`）记录于 [`./module_rag.md`](./module_rag.md)
+
+## 十六、本轮文档校准（2026-12-01）
+
+自基线 `e7e59b0`（2026-11-21）以来共 8 个代码提交（11-22 至 12-01，至 `99d0d78`），本模块受影响项：
+
+- **冷却期探测去抖**（`a2eee24`，见 §3.1.1）：连续 `PROBE_LEAVE_CONFIRM_TICKS = 2` 拍探测拒识才提前解除冷却——单拍拒识可能只是弹窗/动画短暂遮挡模板区域，据此解除后下一拍重新命中会走完整命中路由；`_probe_reject_count` 仅路由线程读写，探测命中或非探测结果即归零。配套**帧静止整拍跳过例外**（见 §3.1.3）：上一拍探测拒识尚待确认时（`_last_probe_rejected`）不跳过，否则画面静止时确认拍永远等不来；`_reset_idle_watch()` 同步清空该字段
+- **公告检查失败不覆盖已知差异**（`4ed102b`，见 §3.9）：`_on_check_finished` 仅 `baike_ok=True` 才更新 `_last_diff`——百科没取到的检查（公告或百科拉取失败）的 diff 是空占位而非「没有差异」，按空覆盖会清空内存清单并让横幅指纹记 0，下次成功检查的差异「变多」会把用户已关闭的横幅自己顶回来
+- **公告消费按实际落盘武将收口**（`78d98e2`，见 §3.9）：`_split_written()` 以 `HeroFetchService.written_hero_ids` 分出已更新候选（子进程未回报时全部不消费），未落盘武将经日志 warning 与 toast 说明；普通指定采集成功 toast 同样附「N 个所选武将未能更新」提示（落盘回报行产出链见 [`./module_business.md`](./module_business.md) §3.1）
+- **确认框提示口径统一**（`a2eee24`，见 §3.9）：全不勾 toast 基础文案「本次未更新任何武将，下次检查仍会提示。」按 `official_ok` 加前缀、按候选 `content_hash` 可达性加忽略指引；副标题忽略指引仅在忽略入口存在且可用时给出；详情按钮初始禁用、按选中候选是否含官网全文启用；忽略按钮 `official_ok` + `content_hash` 双门控；`_show_detail` 对被禁用入口双击不绕过（`ignoreable_diff_list.py` 统一守卫）
+- **监测项守卫只数可判项**（`78d98e2`，见 §3.14）：`_toggle_item` 最后一项守卫排除 corpus（仅静音提示，不计入「至少一项」也不受其限制）；监测项开关写回兼容非 UTF-8 `config.env`（`UnicodeDecodeError` 单独提示另存为 UTF-8）
+- **索引精化范围按钮魔法索引解耦**（`195f212`）与**批量建议迟到结果隔离消费**（`a2eee24`）记录于 [`./module_rag.md`](./module_rag.md) §4.4
+- 行数棘轮：`poll_coordinator.py` → 599（去抖状态）、`announcement_update_coordinator.py` → 499（`_split_written` 与检查失败守卫）、`index_refinement_dialog.py` → 908（stray 结果分支）；`main_window.py` 639 不变
+- 代码规模：194 文件 / 2431 个 `test_*` 函数（新增公告括号名/空匹配收口/落盘回报行/探测去抖/迟到结果隔离/确认框口径等用例）
+- 其余 UI 文件（主窗口拓扑、推荐面板、浏览器、对话框基类、首启向导、备份恢复）本轮无行为变更

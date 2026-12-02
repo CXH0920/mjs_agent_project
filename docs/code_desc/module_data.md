@@ -2,7 +2,7 @@
 
 > 对应目录：`src/data/`
 > 职责：定义项目核心数据模型，提供对 JSON 数据文件的增删改查和原子持久化操作；承载"数据出库 + 私有数据仓同步"合规口径（源数据不入版本库）
-> 文档日期：2026-11-21（基线 `e7e59b0`）
+> 文档日期：2026-12-01（基线 `99d0d78`）
 
 ---
 
@@ -798,3 +798,11 @@ class SpecialCardRepository(JsonRepository):
 
 - **`announcement_manager.py`（232 行，-4）「全不勾+确定」改为零消费**（`2448bc7`，见 §3.6）：`mark_applied(hero_names)` 的 `hero_names` 变更**必填参数**，删除 `None` 整批消费分支——全不勾时本层零写入，READY 公告与 `applied_heroes` 记录原样保留，下次检查仍会提示；按武将消费语义（并集去重排序、提及武将全部消费完才 APPLIED）不变
 - 新鲜度胶囊监测项开关（`e7e59b0`）不触及数据层；其余仓储/门面/时间轴/基元无代码变更
+
+## 本轮文档校准（2026-12-01）
+
+自基线 `e7e59b0`（2026-11-21）以来共 8 个代码提交（11-22 至 12-01，至 `99d0d78`），本模块受影响项：
+
+- **`announcement_manager.py`（237 行，+6）空匹配公告收口**（`99d0d78`，见 §三 状态推进）：`mark_ready_if_updated()` 对有武将章节但 `matched_heroes` 为空的 PENDING 公告直接置 APPLIED——此类公告没有可等的百科变更、也没有可消费的武将对象，此前永远停在 pending，导致武将数据全部更新完成后「检测到武将相关公告」横幅仍不关闭。配套 `announcement.py` 的 `NEW_HERO_LINE_RE` 带括号说明解析为裸名（记录于 [`./module_scraper.md`](./module_scraper.md)）
+- 指定采集按实际落盘武将消费公告（`78d98e2`）消费侧在协调器（[`./module_ui.md`](./module_ui.md)），本层 `mark_applied` 签名与语义无变更
+- 其余仓储/门面/时间轴/基元无代码变更

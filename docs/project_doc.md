@@ -1,9 +1,9 @@
 # 名将杀 Agent — 项目细节文档
 
-> 代码基线：2026-11-21（`e7e59b0`）
+> 代码基线：2026-12-01（`99d0d78`）
 > 项目路径：`G:\py_savepoint\test_project`  
 > 远程仓库：`gitee.com:chen-xianghao920/test_project.git`  
-> 文档日期：2026-11-21
+> 文档日期：2026-12-01
 > 事件归档：[PaddleOCR 优化事件归档](ocr_optimization_event.md)
 
 ---
@@ -35,14 +35,17 @@
 - [二十三、知识库维护台体验增强、公告武将粒度精确消费与语料欠账联动](#二十三知识库维护台体验增强公告武将粒度精确消费与语料欠账联动2026-11-20-基线新增)
 - [二十四、新鲜度胶囊监测项可配置](#二十四新鲜度胶囊监测项可配置2026-11-21-基线新增)
 - [二十五、公告全不勾零消费与维护台双运行器互斥](#二十五公告全不勾零消费与维护台双运行器互斥2026-11-21-基线新增)
+- [二十六、公告链路收口、技能拆分语义恢复与轮询探测去抖](#二十六公告链路收口技能拆分语义恢复与轮询探测去抖2026-12-01-基线新增)
 
 ---
 
-## 当前代码基线与业务不变量（2026-11-21）
+## 当前代码基线与业务不变量（2026-12-01）
 
 > 本节的粗体小节按提交时间倒序追加；2026-10-11（`2081b5b`）之前的描述对应历史基线，
 > **公告全不勾零消费与维护台双运行器互斥（2448bc7 / 6a9a35d / f27dfe3）** 及其后各小节为
-> 2026-10-12 至 11-21 新增，与后续各章冲突时以本节为准。
+> 2026-10-12 至 11-21 新增，**公告链路收口、技能拆分语义恢复与轮询探测去抖
+>（1d96a85 / 32cc939 / 195f212 / 78d98e2 / 5747bae / 4ed102b / a2eee24 / 99d0d78）** 为
+> 2026-11-22 至 12-01 新增，与后续各章冲突时以本节为准。
 
 本节优先于后续历史性描述，用于维护时快速确认当前代码的边界和主调用链。项目是 PySide6 桌面辅助工具：UI 负责交互与信号编排，`src/business/` 按 `fetching`、`emulator`、`recognition`、`analysis`、`maintenance`、`card_sync` 分隔 QProcess、ADB、OCR、分析和维护工作流（竞态守卫统一走 `recognition/session_guard.py` 三原语，连接域经 `emulator/capture_connection.py` 的 `CaptureConnectionManager` 承载，支持模拟器 ADB 与官方 PC 客户端双形态图像源），`src/scraper/` 负责官网与 AI 数据生成及卡牌百科手牌库抓取，`src/data/` 提供 JSON 持久化和内存模型（含 `card_sync_store` 卡牌快照与变更记录持久化），`src/business/freshness.py` 提供数据新鲜度判定核心，`src/business/rag/corpus_freshness.py` 提供语料新鲜度判定单一事实源（task_states / index_state / stale_summary，1acaa76）。
 
@@ -90,6 +93,8 @@ OCR 工作由一个 `OcrWorker` 串行队列执行。`OcrService` 管理轮询�
 **OCR 双套件引擎（B1，2026-10 切换）**：主引擎为 RapidOCR/PP-OCRv6-small（ONNX，随 rapidocr wheel 内置）；对未决识别槽位，`GeneralRecognizer` 调用 `engine_loader.get_recheck_ocr_engine()` 惰性加载复核引擎——与主引擎互为异构（主 v6 时复核 v4-mobile，v4 三件套经 `src/scripts/fetch_recheck_models.py` 从官方清单预取），在候选闭包内做二次确认。设备固定 CPU（GPU 已否决），det 参数显式 `limit_type=max/limit_side_len=960` 与生产画布同口径，ORT 线程钉为 `MUMU_OCR_CPU_THREADS`。配置参数 `MUMU_OCR_RECHECK_ENABLED`（默认 false）控制复核开关、`MUMU_OCR_PRIMARY_ENGINE`（默认 v6，可切 v4 作回滚档）控制主引擎。paddle/paddleocr 已全量退役。设计文档：`docs/design/ocr_engine_upgrade_eval.md`。
 
 **轮询闲置自动暂停（2026-09 新增）**：`frame_fingerprint.py` 对整帧降采样为 32×18 灰度指纹（576 字节），MAD 阈值 3.0 判定画面是否变化。`PollCoordinator` 在闲置暂停 5 分钟（`IDLE_PAUSE_MINUTES=5`）后自动暂停轮询，用户交互（点击导航、打开配置等）触发恢复。配置参数 `MUMU_OCR_POLL_IDLE_PAUSE`（默认 true）控制开关。阈值校准工具：`src/scripts/calibrate_idle_threshold.py`。
+
+**公告链路收口、技能拆分语义恢复与轮询探测去抖（2026-11-22 至 12-01 新增，1d96a85 / 32cc939 / 195f212 / 78d98e2 / 5747bae / 4ed102b / a2eee24 / 99d0d78）**：① **公告消费按实际落盘武将收口**（78d98e2）——指定采集子进程保存 `heroes.json` 后输出 `[写入武将] id,...` 回报行（父进程 `_WRITTEN_LINE_RE` 行首锚定解析——子进程日志与 print 共用 stdout，不能依赖它是最后一行；紧随保存输出，其后头像下载可能异常退出，已写盘数据不应被当作未更新），`HeroFetchService` 解析为 `written_hero_ids` 并维护 `requested_hero_ids`（`_start_process` 每轮启动清空，防残留让无关采集算出假「未更新」），协调器 `_split_written()` 只按实际写入的武将消费公告/差异/基线（未回报时全部不消费），未写入武将 toast + 日志说明；配套 `incremental.run()` 替换模式改 `replace_ids ∩ validated_ids` 只删校验通过者（解析/校验失败武将保留本地旧记录——只是没更新，不是下架）。② **公告解析与状态机收口**（99d0d78）——`NEW_HERO_LINE_RE` 新增可选括号说明组（「刘裕（战令武将）」形态取裸名，第九赛季公告战令/大将军武将不再漏采）；`mark_ready_if_updated()` 对有武将章节但 `matched_heroes` 为空的 PENDING 公告直接置 APPLIED（无可等变更与可消费对象，横幅不再常驻）。③ **检查失败不覆盖已知差异**（4ed102b）——`_on_check_finished()` 仅 `baike_ok=True` 才更新 `_last_diff`：百科没取到的检查 diff 是空占位，按空覆盖会清空内存清单并让横幅指纹记 0，下次成功检查差异「变多」会把已关闭横幅自己顶回来。④ **确认框提示口径统一**（a2eee24）——全不勾 toast 统一「本次未更新任何武将，下次检查仍会提示。」按 `official_ok` 加前缀、按候选 `content_hash` 可达性加忽略指引（候选出现恰因百科已更新，提示不得说成「百科尚未同步」）；副标题忽略指引仅在入口可用时出现；详情按钮初始禁用、按选中候选 `official_full` 启用（无官网全文时差异页只剩本地一侧会被误读为「官网删光了」，`_show_detail` 禁用入口双击不绕过）；忽略按钮 `official_ok` + `content_hash` 双门控。⑤ **技能拆分语义恢复**（5747bae）——`split_skill_desc` 正文改先攒 `current_parts`、攒到内容才写 `sections`（同名标题后者有正文才覆盖、无正文不清空），段边界切片 `_BR_SPLIT_RE` 扩为 `_BLOCK_SPLIT_RE`（`<p>` 开标签可带属性 + `<br>`，标题的 `<p>` 前夹游离文字时标题词不再粘进正文片）。⑥ **轮询探测去抖**（a2eee24）——冷却期探测拒识改连续 `PROBE_LEAVE_CONFIRM_TICKS = 2` 拍才解除冷却（单拍拒识可能只是弹窗/动画短暂遮挡），帧静止整拍跳过为确认拍让路（`_last_probe_rejected` 例外不跳过）。⑦ **维护台与判定健壮性**——`SuggestController.stray_result_ready` 迟到结果隔离（取消轮结果不计新一轮进度/不回填编辑框，a2eee24）；`corpus_freshness.task_states()` 源/输出 mtime 改 `stat()` 一步取 + `FileNotFoundError` 捕获（exists→stat 两步缝隙会撞 UI 入口，32cc939）；范围按钮魔法索引解耦 `_scope_buttons`（195f212）、单数版 `_refinement_focus_query` 死代码删除（1d96a85）；监测项守卫只数可判项（corpus 不计入「至少一项」）+ 非 UTF-8 config.env 写回单独提示（78d98e2）。详见第二十六章。
 
 **公告全不勾零消费与维护台双运行器互斥（2026-11-21 新增，2448bc7 / 6a9a35d / f27dfe3）**：① 武将更新确认框「全不勾+确定」改为**零消费**（2448bc7）——原「全取消视为已查看」整批消费与界面"未勾选武将下次检查仍会提示"的承诺矛盾（勾了武将说会再提示、什么都不勾反而全部吞掉），根治为：`AnnouncementService.mark_applied()` / `AnnouncementManager.mark_applied()` 签名收敛为 `hero_names` **必填**、整批消费分支删除（快照一律 `_merge_snapshot_baseline()` 合并式前移），全不勾时协调器不调 `mark_applied`、公告与差异原样保留、不刷新横幅/对话框，采集成功 toast 尾串追加「未勾选的武将下次检查仍会提示」；全不勾 toast 按 `official_ok` 分流文案（6a9a35d）——正常模式引导忽略名单入口（可达），降级模式只说明「官网数据获取失败，本次未做更改」（忽略入口在降级模式下已禁——候选无 `content_hash` 写入无法匹配压制，不给不可达的指引）。② 知识库维护台**双运行器互斥**（f27dfe3，P1-3）——`rag_maintenance_panel`（语料/索引构建运行器）与内嵌 `rule_doc_panel`（元规则脚本运行器）共享底部日志与执行历史快照（单一 `_active_run`），并发会让快照归属错乱：宿主构造注入 `RuleDocPanel(external_busy_check=lambda: self._runner.is_running())`，`_run_script()` 检查自身 + 外部任一在跑即拦截；`_run_module()` 忙守卫扩为 `_runner.is_running() or _rule_doc.is_script_running()`；元规则脚本 `script_started/finished` → `_set_busy(True/False)` 联动锁页面执行入口（`set_scripts_enabled` 管外壳「刷新状态」按钮，子页签按钮由入口拦截兜底）；新增公共方法 `is_script_running()` / `set_scripts_enabled()`。③ 并补探测命中拍生产路径回归断言（P1-4，`test_poll_coordinator`）。详见第二十五章。
 
@@ -3844,3 +3849,72 @@ Qt6 对 `FailedToStart` 只发 `errorOccurred`、**不发** `finished`。`Script
 | env 键元表 | 38 键 | 39 键（新增透传键 `DATA_FRESHNESS_DISABLED_ITEMS`） |
 | 测试文件 / `test_*` 函数 | 194 / 2375 | 194 / 2397（净增 22 例，无新增文件） |
 | 移除 | — | `mark_applied` 的 `hero_names=None` 整批消费分支（服务层 + 数据层） |
+
+## 二十六、公告链路收口、技能拆分语义恢复与轮询探测去抖（2026-12-01 基线新增）
+
+本节记录基线 `e7e59b0`（2026-11-21）→ `99d0d78`（2026-12-01）共 8 个代码提交（`1d96a85` / `195f212` / `32cc939` / `78d98e2` / `5747bae` / `4ed102b` / `a2eee24` / `99d0d78`；另有 1 个测试预算提交 `c721ba9` 与 2 个纯文档提交不入档）的增量，与前文冲突时以本节为准。
+
+### 26.1 指定采集按实际落盘武将消费公告（78d98e2）
+
+**问题**：指定采集对官网找不到或解析/校验未通过的武将只跳过不报错（退出码仍为 0），而 `replace_ids` 取自官网找得到的原始数据（早于校验）——按它直接删旧会让校验失败武将连本地旧记录一起被删（只是没更新，不是下架）；父进程若按勾选集消费公告，这些武将的待更新提示被静默吞掉。
+
+**修复三层**：
+- **子进程** `incremental.run()`：替换模式改 `replaced_ids = replace_ids & {h["id"] for h in validated}`，只删新数据校验通过的武将；保存后紧随输出 `[写入武将] id,...`（`flush=True`）——紧随保存是因为其后的头像下载可能异常退出，已写盘数据不应被当作未更新。
+- **父进程** `HeroFetchService`：`_on_stdout_line()` 以 `_WRITTEN_LINE_RE`（行首锚定——子进程日志与 print 共用 stdout，不能依赖它是最后一行）解析回报行进 `written_hero_ids`；`fetch_specific()` 在 `_start_process()` **之后**记录 `requested_hero_ids`（`_start_process` 被子类覆写为每轮启动先清空两集合——残留会让无关采集的完成事件算出假「未更新」）；新增 `unwritten_hero_ids` property（未回报 `written_hero_ids is None` 时无从判定，视为无）。
+- **消费侧** `AnnouncementUpdateCoordinator._split_written(candidates, written_hero_ids)`：按落盘 id 分出已更新候选——`landed` 经既有链路消费（`mark_applied` / `_filter_consumed_diff` / 基线合并式前移 / 横幅对话框刷新）；`written_hero_ids is None` 时 `landed=[]`、全部不消费（「无法确认哪些武将已更新，本次未标记为已处理」）；`missed` 非空时 logger.warning + toast「『某某、某某』未能更新；它们和未勾选的武将下次检查仍会提示」，采集成功 toast 时长 4000→6000ms。普通指定采集（非公告流程）成功 toast 同样附「其中 N 个所选武将未能更新（ID …），详见日志」。
+
+### 26.2 公告解析与状态机收口（99d0d78）
+
+- **带括号说明的新增武将行**：`NEW_HERO_LINE_RE` 增加可选括号说明组 `^(裸名)(?:[（(][^（）()]*[）)])?$`，捕获组 1 为裸名——「刘裕（战令武将）」「周处（10月15日05:00更新）」等行正常识别；`classify_hero_related()` 与 `extract_hero_changes()` 共用同一条正则。修复第九赛季公告解析期起战令/大将军武将全部漏采、公告 `matched_heroes` 为空、时间轴缺「新增」事件的问题。库内 34 条公告回归仅 2 条解析结果变化，`hero_related` 判定全部不变。
+- **空匹配公告收口**：`mark_ready_if_updated()` 对有武将章节但 `matched_heroes` 为空的 PENDING 公告直接置 APPLIED——此类公告没有可等的百科变更、也没有可消费的武将对象，此前永远停在 pending，武将数据全部更新完成后「检测到武将相关公告」横幅仍不关闭。
+- `announcement_manager.py` 231 → 237 行（+6）。
+
+### 26.3 检查失败不覆盖已知差异（4ed102b）
+
+`_on_check_finished()` 仅 `result.baike_ok=True` 时更新 `_last_diff`。百科没取到的检查（公告或百科拉取失败）的 diff 是空占位而非「没有差异」：按空覆盖会①清空内存清单（对话框差异、更新候选随之消失）；②让横幅指纹记下 0——下次成功检查的差异「变多」，用户已关闭的横幅自己弹回来。
+
+### 26.4 确认框提示口径统一（a2eee24）
+
+- **全不勾 toast**：统一基础文案「本次未更新任何武将，下次检查仍会提示。」——候选的出现恰因百科已更新（没更新的是本地），提示不得说成「百科尚未同步更新」；`official_ok=False` 时前缀「官网数据获取失败，」；`official_ok=True` 且存在含 `content_hash` 的候选时才追加忽略指引（候选都没有 `content_hash` 时忽略入口对每条都是禁用的，不给不可达的指引）。
+- **副标题**：「不再需要提示请使用『忽略此条差异』」仅在忽略入口存在且可用（注入忽略服务且 `official_ok`）时追加。
+- **全文对比门控**：详情按钮初始禁用（选中首个候选前没有可比对象）；`_on_selection_changed` 按选中候选是否含官网全文（`official_full`）启用——降级模式或官网查无此武将时对比只剩本地一侧，差异页会把本地内容整篇显示成「被删除」；`IgnoreableDiffListMixin._show_detail()` 对被禁用入口双击不绕过。
+- **忽略按钮**：`official_ok` + `content_hash` 双门控（降级模式提示条已声明忽略功能暂不可用）。
+- **summary 四态**：摘要列表 / 新增且未知「以官网公告为准」/ 无官网全文「官网数据暂不可用，无法比对差异」（新增）/ 其余「可点击查看全文对比核对」；降级横幅文案补「全文对比」。
+
+### 26.5 技能描述拆分恢复同名标题覆盖语义（5747bae）
+
+- **问题**：4367444 重写版对同名标题无条件清空当前段——「技能描述」标题重复出现且后者无正文时，先前正文被清掉、整段兜底把标题词混进描述，或把后续详情段正文顶成描述并丢失结算；结算丢失使该技能过不了校验，武将采不进来并触发写入守卫中止全量采集。
+- **修复**：正文片先攒在当前标题本次出现名下（`current_parts`），攒到内容才写入 `sections`——同名标题后者**有正文才覆盖**先前的，无正文不清空也不参与认领；切换标题或收尾时统一落盘。
+- **段边界切片扩展**：`_BR_SPLIT_RE` 扩为 `_BLOCK_SPLIT_RE`（`<p>` 开标签可带属性 + `<br>`，大小写不敏感）——标题的 `<p>` 前夹游离文字（上一段漏写 `</p>`、闭合标签写成大写 `</P>` 致切行失效）时标题词不再粘进正文片；`<pre>`/`<param>` 等以 p 开头的标签、实体编码的 `&lt;p&gt;`、注释中的 `<p>` 均不误切。
+- **核验**：规范排版与旧版逐字节一致（随机 5000 例零差异）；「旧版能处理 + 标题可重复」类随机排版不合规数从 234/5000 降至 0（另 8 个随机种子共 80 万例全部合规）。
+
+### 26.6 冷却期探测去抖与帧静止跳过例外（a2eee24）
+
+- **探测去抖**：探测拒识改连续 `PROBE_LEAVE_CONFIRM_TICKS = 2` 拍才提前解除冷却——单拍拒识可能只是弹窗/动画短暂遮住模板区域，据此解除后下一拍重新命中会走完整命中路由（自动切页、重启对局攻略跳转轮次）；`_probe_reject_count` 仅路由线程读写，探测命中或非探测结果即归零。
+- **帧静止跳过例外**：上一拍探测拒识、尚待本拍确认时（`_last_probe_rejected=True`）不整拍跳过——画面静止时确认拍永远等不来，去抖计数无法累积；`_last_probe_rejected` 与 `_last_poll_task_names` / `_last_poll_all_rejected` 同属帧静止跳过状态、同线程读写，`_reset_idle_watch()` 一并清空。
+
+### 26.7 维护台与判定健壮性（a2eee24 / 32cc939 / 195f212 / 1d96a85）
+
+- **批量建议迟到结果隔离**（a2eee24）：`SuggestController._on_result_ready()` 补来源校验（与 `_on_worker_finished` 同款 `sender()` 比对）——取消后僵尸线程的迟到结果不计新一轮 `_done`/`_failed`、不按新一轮 `is_single` 转发，改经新信号 `stray_result_ready(block, update)` 原样转交；`IndexRefinementDialog` 接 `stray=True` 分支消费（照常落块——已完成的建议不浪费，但不进新一轮进度小窗、不按单块建议回填编辑框或弹失败框）。
+- **语料新鲜度两步检查缝隙**（32cc939）：`corpus_freshness.task_states()` 源与输出 mtime 改 `stat()` 一步取 + `FileNotFoundError` 捕获判缺失——`exists()` 预判与 `stat()` 之间文件被删会抛未捕获异常，冒泡到 Qt 槽中断整次刷新/胶囊菜单构建（本函数有多个 UI 入口）。
+- **范围按钮解耦**（195f212）：`index_refinement_dialog` 范围按钮收进 `_scope_buttons` dict 按名引用，`_apply_focus_query()` 回写高亮不再依赖 `QButtonGroup.button(2)` 魔法索引。
+- **死代码清理**（1d96a85）：`rag_maintenance_panel` 删除生产零调用的单数版 `_refinement_focus_query()`（复数版 `_refinement_focus_queries` 为逐站导航在用）；补 `_corpus_stale_suffix` 三分支直测。
+
+### 26.8 监测项守卫口径与写回编码（78d98e2）
+
+- **守卫只数可判项**：`DataFreshnessChip._toggle_item()` 最后一项守卫改 `judgeable = visible - {"corpus"}`——corpus 仅静音提示，不计入「至少一项」也不受其限制；计入它会让四个可判项经菜单依次全关（判定层随即 fail-safe 回全量，菜单显示与实际监测不一致）。
+- **非 UTF-8 config.env**：写回遇 `UnicodeDecodeError`（记事本「ANSI」保存后读不出旧内容，写侧为保留注释拒绝覆盖）单独 toast「保存失败：config.env 需为 UTF-8 编码，请另存为 UTF-8 后重试」，与 OSError「保存失败，改动将不保留」分立。
+
+### 26.9 本轮基线数字口径（2026-11-21 → 2026-12-01）
+
+| 项 | 2026-11-21 | 2026-12-01 |
+|---|---|---|
+| 提交数 | 基线 | +8（`1d96a85` / `195f212` / `32cc939` / `78d98e2` / `5747bae` / `4ed102b` / `a2eee24` / `99d0d78`） |
+| `poll_coordinator.py` | — | 599 行 |
+| `announcement_update_coordinator.py` | 479 行 | 499 行 |
+| `index_refinement_dialog.py` | — | 908 行 |
+| `hero_fetch_service.py` | 96 行 | 129 行 |
+| `announcement_manager.py` | 231 行 | 237 行（+6，25.4 表中 2026-11-21 列 232 为当年台账口径，git 实测 231） |
+| `announcement.py` | 748 行 | 750 行 |
+| `hero_fields.py` / `incremental.py` | 255 / 340 行 | 257 / 347 行 |
+| 测试文件 / `test_*` 函数 | 194 / 2397 | 194 / 2431（净增 56 例，无新增文件） |
