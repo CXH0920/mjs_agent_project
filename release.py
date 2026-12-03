@@ -32,6 +32,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -49,19 +50,44 @@ INTERNAL = DIST / "mjs_agent" / "_internal"
 # OCR 模型加载需 ~15s，烟雾测试至少给 22s 才能覆盖加载阶段
 SMOKE_TIMEOUT_S = 22
 
-# 构建后由 exe 首次启动生成的运行时文件（不应出现在纯净交付物里；
+# 交付目录 dist/mjs_agent/ 顶层白名单：纯净交付物只应包含启动器与 _internal/，
+# 任何其他顶层文件/目录都视为运行时残留（防止新残留静默打进 zip）
+ALLOWED_DIST_TOP_LEVEL = {"mjs_agent.exe", "_internal"}
+
+# 构建后由 exe 首次启动或 -m 子进程生成的运行时文件（不应出现在纯净交付物里；
 # docs/ 是 _ensure_clean_runtime 部署元规则母本产生的目录）
-RUNTIME_ARTIFACTS = [
-    DIST / "mjs_agent" / "config.env",
-    DIST / "mjs_agent" / "data",
-    DIST / "mjs_agent" / "config",
-    DIST / "mjs_agent" / "images",
-    DIST / "mjs_agent" / "templates",
-    DIST / "mjs_agent" / "mjs.ico",
-    DIST / "mjs_agent" / "logs",
-    DIST / "mjs_agent" / "docs",
-    DIST / "mjs_agent" / "screenshots",
-]
+RUNTIME_ARTIFACT_NAMES = (
+    "config.env",
+    "data",
+    "config",
+    "images",
+    "templates",
+    "mjs.ico",
+    "logs",
+    "docs",
+    "screenshots",
+    "screenshot_data",
+    "debug.log",
+    "mjs_rapidocr_models",
+    ".rag_state.json",
+    ".rule_doc_snapshot.json",
+)
+RUNTIME_ARTIFACTS = [DIST / "mjs_agent" / name for name in RUNTIME_ARTIFACT_NAMES]
+
+# _internal/config 与 _internal/data 禁含的本机敏感/运行时状态文件（与 mjs_agent.spec 排除项同步）
+_FORBIDDEN_INTERNAL_CONFIG = (
+    "api_profiles.json",
+    ".disclaimer_state.json",
+    ".onboarding_state.json",
+)
+_FORBIDDEN_INTERNAL_DATA = (
+    "card_snapshot.json",
+    "card_changes.json",
+    "ocr_name_pending_stats.json",
+    "ocr_confusion_overrides.json",
+    "baike_ignore.json",
+    "official_import_pending.json",
+)
 
 # ANSI 颜色（Git Bash / 现代终端支持）
 _C = {"g": "\033[32m", "y": "\033[33m", "r": "\033[31m", "b": "\033[36m", "x": "\033[0m"}
@@ -126,7 +152,7 @@ def preflight(full: bool = False) -> str:
             "；".join(problems)))
     _ok("OCR 双套件模型（v6 内置 + v4 预取）已就位")
 
-    # RAG 编码器（S6b①）：ONNX 三件套缺失则自动导出（幂等；st 档显式回滚时跳过）
+    # RAG 编码器（S6b①）：ONNX 三件套缺失则自动导出（幂等）
     ensure_onnx_encoder()
 
     # 版本单一来源：项目根 VERSION 文件（main.py 运行时同源解析）；
@@ -176,25 +202,45 @@ def rebuild_rag_index_for_release() -> dict:
         cwd=HERE, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         _die("RAG 索引重建失败：\n" + (result.stderr or result.stdout)[-800:])
-    stored = verify_rag_index_consistency()
-    _ok(f"RAG 索引同源校验通过（{stored} 块 == 语料 {stored} 块）")
-    return {"index_blocks": stored}
+    stored, fingerprint = verify_rag_index_consistency()
+    _ok(f"RAG 索引同源校验通过（{stored} 块 == 语料 {stored} 块，指纹 {fingerprint}）")
+    return {"index_blocks": stored, "encoder_fingerprint": fingerprint}
 
 
-def verify_rag_index_consistency() -> int:
-    """只读断言「项目内索引块数 == 语料块数」（rebuild 的校验半程独立成函数，
-    --skip-build 路径同样执行——只校验不重建，语料已变则提示走完整发版）。
+def _read_chroma_fingerprint(sqlite_path: Path, collection: str = "mjs_rag_v1") -> str | None:
+    """只读查询 chroma.sqlite3 中集合记录的 encoder_fingerprint（零写盘、零 WAL 副作用）。"""
+    conn = sqlite3.connect(f"{sqlite_path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT m.str_value FROM collections c "
+            "JOIN collection_metadata m ON c.id = m.collection_id "
+            "WHERE c.name = ? AND m.key = 'encoder_fingerprint'",
+            (collection,),
+        ).fetchone()
+        return str(row[0]) if row and row[0] else None
+    finally:
+        conn.close()
 
-    返回索引块数（manifest 字段素材）。"""
+
+def verify_rag_index_consistency() -> tuple[int, str]:
+    """只读断言「项目内索引块数 == 语料块数」且「索引编码器指纹 == 当前编码器指纹」
+    （rebuild 的校验半程独立成函数，--skip-build 路径同样执行——只校验不重建，
+    语料或编码器已变则提示走完整发版）。
+
+    返回 (索引块数, 编码器指纹)（manifest 字段素材）。"""
     from src.rag import config
+    from src.rag.embedder import encoder_fingerprint
     from src.rag.indexer import load_all_blocks
 
     corpus_blocks = len(load_all_blocks())
+    expected_fp = encoder_fingerprint()
     import chromadb
 
     client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
     try:
-        stored = client.get_collection("mjs_rag_v1").count()
+        coll = client.get_collection("mjs_rag_v1")
+        stored = coll.count()
+        stored_fp = (coll.metadata or {}).get("encoder_fingerprint")
     finally:
         # 释放 sqlite 句柄（chromadb 1.x 公开 close()）：Windows 下句柄滞留会
         # 持有 data/rag_index 文件锁直到进程退出，构建期复制该目录前应已放手
@@ -202,7 +248,13 @@ def verify_rag_index_consistency() -> int:
     if stored != corpus_blocks:
         _die(f"索引与语料不同源：索引 {stored} 块 != 语料 {corpus_blocks} 块"
              "（--skip-build 不重建索引，语料变动后请走完整发版流程）")
-    return stored
+    if not stored_fp:
+        _die("索引 mjs_rag_v1 缺少编码器指纹（旧版本构建），"
+             "运行期检索会拒绝服务；请走完整发版或运行 python -m src.rag.indexer 重建")
+    if stored_fp != expected_fp:
+        _die(f"索引与当前编码器指纹不匹配：索引 {stored_fp} != 当前 {expected_fp}"
+             "（--skip-build 不重建索引，请走完整发版流程）")
+    return stored, stored_fp
 
 
 def _read_version_file() -> str:
@@ -295,7 +347,12 @@ def verify_rag_artifacts() -> str:
             _die(f"包内 {name} 哈希与侧车不符（构建中文件被改动？）")
         if name == "model.onnx":
             model_sha = actual
-    _ok(f"RAG 产物校验通过（onnx sha256 前 12 位 {model_sha[:12]}）")
+    expected_fp = f"onnx:{model_sha[:12]}"
+    bundled_fp = _read_chroma_fingerprint(expected["chroma.sqlite3"])
+    if bundled_fp != expected_fp:
+        _die(f"包内索引编码器指纹不匹配：包内索引 {bundled_fp!r} != 包内模型 {expected_fp!r}"
+             "（疑似旧索引残留，请去掉 --skip-build 重新构建）")
+    _ok(f"RAG 产物校验通过（onnx sha256 前 12 位 {model_sha[:12]}，包内索引指纹一致）")
     return model_sha[:12]
 
 
@@ -313,9 +370,13 @@ def eval_gate(skip: bool = False) -> None:
         _warn("已跳过包内 eval 门禁（--skip-eval-gate，人工确认已知未命中）")
         return
     _info("RAG 检索门禁：包内 eval_rule_faqs --limit 3…")
+    dist_root = DIST / "mjs_agent"
+    logs_existed = (dist_root / "logs").exists()
     staged_roots = []
-    for rel in ("data/rag_evals", "data/rag_models/onnx", "data/rag_index"):
-        staged = DIST / "mjs_agent" / Path(rel)
+    # rag_corpus 一并 stage：eval_rule_faqs 会读 len(retriever.blocks) 触发
+    # load_all_blocks()，不 stage 会刷 12 条缺语料告警且 corpus_blocks=0
+    for rel in ("data/rag_evals", "data/rag_models/onnx", "data/rag_index", "data/rag_corpus"):
+        staged = dist_root / Path(rel)
         source = INTERNAL / rel
         if not staged.exists() and source.is_dir():
             staged.parent.mkdir(parents=True, exist_ok=True)
@@ -325,7 +386,7 @@ def eval_gate(skip: bool = False) -> None:
         result = subprocess.run(
             [str(EXE), "-m", "src.scripts.eval_rule_faqs", "--limit", "3",
              "--no-record"],
-            cwd=DIST / "mjs_agent", capture_output=True, timeout=600,
+            cwd=dist_root, capture_output=True, timeout=600,
             text=True, encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired:
         _die("包内 eval 门禁超时（600s）：疑似索引损坏或模型加载挂起，"
@@ -335,10 +396,14 @@ def eval_gate(skip: bool = False) -> None:
             shutil.rmtree(staged, ignore_errors=True)
             if staged.exists():
                 _warn(f"staged 数据清理失败，{staged} 残留（会污染后续 zip，请手动删除）")
-            try:  # 撤掉因此变空的父目录（rag_models），避免残留空壳
-                staged.parent.rmdir()
-            except OSError:
-                pass
+            # 撤掉因此变空的父目录（rag_models / data），避免 --no-smoke 时残留空壳进 zip
+            for ancestor in (staged.parent, dist_root / "data"):
+                try:
+                    ancestor.rmdir()
+                except OSError:
+                    pass
+        if not logs_existed and (dist_root / "logs").exists():
+            shutil.rmtree(dist_root / "logs", ignore_errors=True)
     output = result.stdout or ""
     if result.returncode != 0:
         _die("包内 eval 门禁未通过（退出码 "
@@ -349,44 +414,58 @@ def eval_gate(skip: bool = False) -> None:
         (line.strip() for line in output.splitlines() if "命中率" in line), ""))
 
 
+def _assert_dist_top_level_clean(root: Path) -> None:
+    """确认交付目录顶层仅含启动器与 _internal/，拦截未知运行时残留打进 zip。"""
+    if not root.is_dir():
+        return
+    unexpected = sorted(p.name for p in root.iterdir() if p.name not in ALLOWED_DIST_TOP_LEVEL)
+    if unexpected:
+        _die("交付目录顶层存在未清理的运行时残留："
+             + "、".join(unexpected)
+             + "（请检查 RUNTIME_ARTIFACTS 或手动删除后重试）")
+
+
 # ── 纯净度校验 ─────────────────────────────────────────────────
-def purity_check() -> None:
-    """确认交付物不含用户资料（config.env / api_profiles / edge_profile / logs / api key）。"""
-    _info("纯净度校验（构建产物不应含用户资料）…")
-    root = DIST / "mjs_agent"
-    problems: list[str] = []
+def purity_check(root: Path | None = None) -> None:
+    """确认交付物不含用户资料与本机运行时状态（config.env / api_profiles / 状态点文件 / logs / api key）。"""
+    _info("纯净度校验（构建产物不应含用户资料与本机状态）…")
+    root = root or (DIST / "mjs_agent")
+    internal = root / "_internal"
 
-    for name in ("config.env",):
-        if (root / name).exists():
-            problems.append(f"发现 {name}（应由首次启动生成）")
-    if (root / "data" / "edge_profile").exists():
-        problems.append("发现 data/edge_profile（应由首次启动生成）")
-    if (root / "logs").exists():
-        problems.append("发现 logs/（应由首次启动生成）")
+    extra_top = (
+        sorted(p.name for p in root.iterdir() if p.name not in ALLOWED_DIST_TOP_LEVEL)
+        if root.is_dir() else []
+    )
+    if extra_top:
+        _warn("纯净度问题（将自动清理运行时残留）：" + "、".join(extra_top))
+        clean_runtime_artifacts(root)
+        _assert_dist_top_level_clean(root)
 
-    if problems:
-        _warn("纯净度问题（将自动清理运行时残留）：" + "；".join(problems))
-        clean_runtime_artifacts()
+    # _internal/config 禁含敏感档案与本机弹窗状态/原子写临时文件：
+    # 出现 = spec 的 config excludes 未生效，直接终止发版（删文件会掩盖 spec 配置错误）
+    internal_cfg = internal / "config"
+    for forbidden in _FORBIDDEN_INTERNAL_CONFIG:
+        if (internal_cfg / forbidden).exists():
+            _die(f"在 _internal/config/ 发现 {forbidden}（敏感档案或本机运行时状态），"
+                 "spec 的 config excludes 未生效，请检查后重新构建")
+    if internal_cfg.is_dir():
+        tmp_files = sorted(p.name for p in internal_cfg.glob("*.tmp"))
+        if tmp_files:
+            _die(f"在 _internal/config/ 发现原子写残留临时文件：{'、'.join(tmp_files)}，"
+                 "spec 的 config excludes 未生效，请检查后重新构建")
 
-    # api_profiles.json 是含真实 Key 的本机 API 档案（.gitignore 敏感文件）：
-    # - _internal/ 下出现 = spec 误收集（构建泄漏），直接终止发版（删文件掩盖 spec 配置错误）
-    # - exe 根下出现 = 运行时残留（migrate_legacy_api_config 生成），由 clean 清理
-    if (INTERNAL / "config" / "api_profiles.json").exists():
-        _die("在 _internal/config/ 发现 api_profiles.json（含真实 API Key 的敏感档案），"
-             "spec 的 config excludes 未生效，请检查后重新构建")
-
-    # 卡牌百科同步基线/变更记录是运行时状态文件（spec DATA_NAMES 排除）：
-    # _internal/data 下出现 = spec 排除未生效；过期基线会被首启部署到运行时
-    # data/，首次「检查卡牌百科更新」对快照之后的每张卡全量误报
-    for stale in ("card_snapshot.json", "card_changes.json"):
-        if (INTERNAL / "data" / stale).exists():
-            _die(f"在 _internal/data/ 发现 {stale}（卡牌百科同步运行时产物），"
-                 "spec 的 data 排除未生效，请检查后重新构建")
+    # _internal/data 禁含开发机运行时产物与用户个人数据（spec DATA_NAMES 排除）：
+    # _ensure_clean_runtime 首启会将其部署到用户 data/，直接污染新用户初始状态
+    internal_data = internal / "data"
+    for stale in _FORBIDDEN_INTERNAL_DATA:
+        if (internal_data / stale).exists():
+            _die(f"在 _internal/data/ 发现 {stale}（本机运行时产物/用户个人数据），"
+                 "spec 的 DATA_NAMES 排除未生效，请检查后重新构建")
 
     # api key 残留扫描（sk- 开头 20+ 位）；扫整个交付目录，覆盖 exe 根的
     # config.env / config/ 与 _internal 全部文本文件
     _scan_apikey(root)
-    _ok("纯净度通过：无 config.env / api_profiles / edge_profile / logs / api key")
+    _ok("纯净度通过：顶层纯净，无敏感档案/本机状态文件/api key")
 
 
 def _scan_apikey(root: Path) -> None:
@@ -423,13 +502,38 @@ def _scan_apikey(root: Path) -> None:
              + "\n  ".join(scan_errors[:10]))
 
 
-def clean_runtime_artifacts() -> None:
+def clean_runtime_artifacts(root: Path | None = None) -> None:
     """删除 exe 首次启动产生的运行时文件，恢复纯净交付物。"""
-    for p in RUNTIME_ARTIFACTS:
+    targets = RUNTIME_ARTIFACTS if root is None else [root / name for name in RUNTIME_ARTIFACT_NAMES]
+    for p in targets:
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
         elif p.is_file():
             p.unlink(missing_ok=True)
+
+
+def _stage_smoke_disclaimer(dist_root: Path) -> Path:
+    """为烟雾测试预置当前版本的免责声明已接受状态，避免模态框阻塞非交互启动。
+
+    main.py 中 DisclaimerDialog.exec() 先于 MainWindow() 与 MJS_ONBOARDING_FORCE=1
+    执行；纯净交付物下无状态文件，不预置会阻塞主线程等待人工点击。测试结束由
+    finally 的 clean_runtime_artifacts() 连同 config/ 一并清理，不给生产代码留后门。
+    """
+    from src.config.disclaimer_state import DISCLAIMER_VERSION
+
+    state_file = dist_root / "config" / ".disclaimer_state.json"
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    state_file.write_text(
+        json.dumps(
+            {
+                "disclaimer_version": DISCLAIMER_VERSION,
+                "accepted_at": datetime.now().isoformat(timespec="seconds"),
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return state_file
 
 
 # ── 烟雾启动测试 ───────────────────────────────────────────────
@@ -449,36 +553,40 @@ def smoke_test() -> None:
                       Path(tempfile.gettempdir()) / "mjs_ocr_models"):
         if _temp_ocr.is_dir():
             shutil.rmtree(_temp_ocr, ignore_errors=True)
+    dist_root = DIST / "mjs_agent"
     env = {**os.environ, "MJS_ONBOARDING_FORCE": "1"}
+    proc = None
     try:
-        proc = subprocess.Popen([str(EXE)], cwd=str(EXE.parent), env=env,
-                                creationflags=subprocess.DETACHED_PROCESS)
-    except OSError as e:
-        _die(f"无法启动 exe：{e}")
-    time.sleep(SMOKE_TIMEOUT_S)
+        _stage_smoke_disclaimer(dist_root)
+        try:
+            proc = subprocess.Popen([str(EXE)], cwd=str(EXE.parent), env=env,
+                                    creationflags=subprocess.DETACHED_PROCESS)
+        except OSError as e:
+            _die(f"无法启动 exe：{e}")
+        time.sleep(SMOKE_TIMEOUT_S)
 
-    # 判活用 Popen 句柄精确判断：早期 os.startfile 方案无句柄，只能 tasklist 按
-    # 镜像名匹配，会被机器上无关同名进程顶替成假阳性
-    alive = proc.poll() is None
+        # 判活用 Popen 句柄精确判断：早期 os.startfile 方案无句柄，只能 tasklist 按
+        # 镜像名匹配，会被机器上无关同名进程顶替成假阳性
+        alive = proc.poll() is None
 
-    # 双击模式无 stdout 捕获，改读 logs 判断致命错误
-    log_text = ""
-    logs_dir = DIST / "mjs_agent" / "logs"
-    if logs_dir.is_dir():
-        for p in logs_dir.rglob("*.log"):
-            try:
-                log_text += p.read_text(encoding="utf-8", errors="ignore")
-            except OSError:
-                pass
-    fatal = any(k in log_text for k in ("No module named", "ModuleNotFoundError",
-                                       "Traceback (most recent call last)",
-                                       "模型加载失败"))
-    # 清理 exe 进程树（无论是否存活）：按 PID 定点 taskkill，/T 连带子进程
-    # （体检阶段可能拉起 adb 等）；不再 /IM 按镜像名全杀，避免误杀并行实例
-    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                   capture_output=True, text=True, errors="replace")
+        # 双击模式无 stdout 捕获，改读 logs 判断致命错误
+        log_text = ""
+        logs_dir = dist_root / "logs"
+        if logs_dir.is_dir():
+            for p in logs_dir.rglob("*.log"):
+                try:
+                    log_text += p.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    pass
+        fatal = any(k in log_text for k in ("No module named", "ModuleNotFoundError",
+                                           "Traceback (most recent call last)",
+                                           "模型加载失败"))
+        # 清理 exe 进程树（无论是否存活）：按 PID 定点 taskkill，/T 连带子进程
+        # （体检阶段可能拉起 adb 等）；不再 /IM 按镜像名全杀，避免误杀并行实例
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       capture_output=True, text=True, errors="replace")
+        proc = None
 
-    try:
         if not alive:
             _warn("exe 未保持运行（疑似一闪而过）")
             if log_text:
@@ -494,10 +602,14 @@ def smoke_test() -> None:
             _die("烟雾测试失败：首启向导构造埋点未出现（MJS_ONBOARDING_FORCE 通道未生效）")
         _ok("烟雾启动通过：GUI 保持运行，无致命错误，首启向导已构造")
     finally:
+        if proc is not None and proc.poll() is None:
+            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                           capture_output=True, text=True, errors="replace")
         # 烟雾测试会产生 config.env/logs 等运行时文件——成败路径都清理，
         # 失败残留会被误当交付物打进手动 zip
         _info("清理烟雾测试产生的运行时文件…")
-        clean_runtime_artifacts()
+        clean_runtime_artifacts(dist_root)
+        _assert_dist_top_level_clean(dist_root)
         _ok("已恢复纯净交付物")
 
 
@@ -507,10 +619,11 @@ def make_zip(version: str) -> Path:
     import zipfile
 
     _info("打包 zip 分发包…")
+    src_root = DIST / "mjs_agent"
+    _assert_dist_top_level_clean(src_root)
     zip_path = DIST / f"mjs_agent-{version}.zip"
     if zip_path.exists():
         zip_path.unlink()
-    src_root = DIST / "mjs_agent"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
         for p in src_root.rglob("*"):
             if p.is_file():
@@ -606,9 +719,11 @@ def main() -> None:
         if dist_is_full != args.full:
             _die(f"--skip-build 的 dist 是{'完整版' if dist_is_full else '精简版'}，"
                  f"与 {'--full' if args.full else '无 --full'} 参数不符，请用匹配的参数重跑")
-        # skip-build 不重建索引，但同源断言不豁免：语料已变则此包索引过期
-        rag_info["index_blocks"] = verify_rag_index_consistency()
-        _ok(f"RAG 索引同源校验通过（--skip-build 只读校验，{rag_info['index_blocks']} 块）")
+        # skip-build 不重建索引，但同源断言不豁免：语料或编码器已变则此包索引过期
+        stored, fingerprint = verify_rag_index_consistency()
+        rag_info["index_blocks"] = stored
+        rag_info["encoder_fingerprint"] = fingerprint
+        _ok(f"RAG 索引同源校验通过（--skip-build 只读校验，{stored} 块，指纹 {fingerprint}）")
 
     purity_check()
 

@@ -110,12 +110,14 @@ for pkg in ("onnxruntime", "rapidocr", "omegaconf", "colorlog"):
     hiddenimports += h
 
 # -m 子进程入口模块（QProcess 用 sys.executable -m <module> 跑，PyInstaller 不跟踪
-# -m 字符串，需显式声明；browser_generator 是 batch 的 lazy import，保险加上）
+# -m 字符串，需显式声明；browser_generator 是 batch 的 lazy import，保险加上；
+# windows_capture 在 pc_client.py 函数内延迟导入，显式声明确保原生 .pyd 必被收集）
 hiddenimports += [
     "src.scraper.ai_batch",
     "src.scraper.official",
     "src.scraper.incremental",
     "src.scraper.ai.browser_generator",
+    "windows_capture",
 ]
 # 维护页 -m 脚本（src.scripts 包，PyInstaller 不跟踪 -m 字符串，需显式收集全部子模块）
 hiddenimports += collect_submodules("src.scripts")
@@ -147,6 +149,10 @@ DATA_NAMES = ("edge_profile", "char_info_cache.json", "backups", "archive",
               # 卡牌官网同步运行时产物（首启用本地 cards.json 初始化基线，打包过期
               # 快照会被 _ensure_clean_runtime 部署到运行时 data/，首查全量误报）
               "card_snapshot.json", "card_changes.json",
+              # 用户本机运行数据（OCR 错法统计/人工白名单、百科 diff 忽略名单、官方榜单
+              # 未完成复核会话；.gitignore 标注为运行时产物，入包会被首启部署直接生效）
+              "ocr_name_pending_stats.json", "ocr_confusion_overrides.json",
+              "baike_ignore.json", "official_import_pending.json",
               "eval_review.md", "_skills_dump.txt", "_syn_review.md")
 
 
@@ -170,10 +176,16 @@ _meta_rule_doc = HERE / "docs" / "元规则整理-完整版.md"
 if _meta_rule_doc.is_file():
     datas.append((str(_meta_rule_doc), "docs"))
 
-# config：排除用户层敏感/个人配置（ocr_rois.json 用户 ROI、api_profiles.json 含真实
-# API Key 的多供应商档案，运行时从 PROJECT_ROOT/config 读、缺失时返回空档案），
-# 保留静态 default/faction_colors/model_pricing
-datas += _collect_dir(HERE / "config", "config", excludes=["ocr_rois.json", "api_profiles.json"])
+# config：排除用户层敏感/个人配置与本机运行时状态（ocr_rois.json 用户 ROI、
+# api_profiles.json 含真实 API Key、.disclaimer_state/.onboarding_state 本机弹窗状态、
+# *.tmp 原子写残留），保留静态 default/faction_colors/model_pricing
+datas += _collect_dir(
+    HERE / "config", "config",
+    excludes=[
+        "ocr_rois.json", "api_profiles.json",
+        ".disclaimer_state.json", ".onboarding_state.json", "*.tmp",
+    ],
+)
 # templates / images
 datas += _collect_dir(HERE / "templates", "templates")
 datas += _collect_dir(HERE / "images", "images")
