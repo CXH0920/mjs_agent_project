@@ -47,6 +47,9 @@ SECTION_HEADER_RE = re.compile(r"^【\s*([^】]+?)\s*】\s*$")
 # 调整章节块头匹配保持宽泛：即使遇到非标准名（如「《三国》曹操（增强）」）也要先
 # 识别为块边界关闭上一武将，再用 STANDARD_HERO_NAME_RE 决定是否收录，防技能串位
 CHANGE_RE = re.compile(r"^(.+?)[（(](增强|削弱|调整|加强|修改|新增)[）)]\s*$")
+# 官方在【武将调整】章节内夹带羁绊变更时固定以「（羁绊调整）」等括号标注：
+# 羁绊不属于单武将技能，遇此行须先关闭上一武将并跳过后续修改前后，防覆写上一技能
+BOND_ADJUST_RE = re.compile(r"^.+?[（(]羁绊(?:调整|增强|削弱|加强|修改|新增)[）)]\s*$")
 # 新增武将章节内独立成行的短名称（2-10 个中文/间隔号字符）视为新武将名，可带单个括号说明（如「刘裕（战令武将）」），捕获组 1 为裸名
 NEW_HERO_LINE_RE = re.compile(rf"^({_HERO_NAME_PATTERN})(?:[（(][^（）()]*[）)])?\s*$")
 
@@ -279,8 +282,9 @@ def classify_hero_related(
 # 武将变更事件提取（供时间轴 data/mjs_adjustments.json 持久化）
 # ============================================================
 
-# 调整章节内的技能名行：整行短名称（无冒号），其后通常跟 修改前/修改后
-SKILL_NAME_LINE_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff·]{2,10}$")
+# 调整章节内的技能名行：整行短名称（1-10 字，首字须为汉字以排除孤立间隔号，
+# 兼容单字技能名如司马懿「忍」），其后通常跟 修改前/修改后
+SKILL_NAME_LINE_RE = re.compile(r"^[\u3400-\u4dbf\u4e00-\u9fff][\u3400-\u4dbf\u4e00-\u9fff·]{0,9}$")
 
 
 def extract_hero_changes(title: str, content_html: str | None) -> list[dict]:
@@ -347,6 +351,10 @@ def _extract_adjust_events(section_lines: list[str]) -> list[dict]:
                 "skills": [],
             }
             events.append(current)
+            continue
+        if BOND_ADJUST_RE.match(line):
+            flush_skill()
+            current = None
             continue
         if current is None:
             continue

@@ -186,7 +186,7 @@ def stamp_guide_block(block: dict, prev_as_of: str | None = None,
     dates = "、".join(e["date"] for e in changes)
     mentioned = []
     for event in changes:
-        for name in _event_skill_names(event):
+        for name in event_skill_names(event):
             if name in text and name not in mentioned:
                 mentioned.append(name)
     if mentioned:
@@ -200,10 +200,12 @@ def stamp_guide_block(block: dict, prev_as_of: str | None = None,
     return block
 
 
-def _event_skill_names(event: dict) -> list[str]:
+def event_skill_names(event: dict) -> list[str]:
+    """提取事件中所有非空有效技能名（忽略 skill 为 None 或空串的 hero 级条目）。"""
     names = []
     for entry in event.get("skills") or []:
-        name = str(entry.get("skill") if isinstance(entry, dict) else entry or "").strip()
+        raw = entry.get("skill") if isinstance(entry, dict) else entry
+        name = str(raw or "").strip()
         if name:
             names.append(name)
     return names

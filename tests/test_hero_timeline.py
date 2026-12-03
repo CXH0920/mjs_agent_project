@@ -9,6 +9,7 @@ from src.data.hero_timeline import (
     CORPUS_BASE_DATE,
     append_announcement_events,
     changes_after,
+    event_skill_names,
     hero_last_change,
     load_timeline,
     normalize_change_type,
@@ -214,3 +215,32 @@ def test_stamp_guide_block_preserves_as_of_when_text_unchanged():
     stamp_guide_block(block, prev_as_of="2026-08-20", prev_md5=_md5("法正攻略初版内容。"),
                       timeline=FIXTURE_TIMELINE)
     assert block["as_of"] == CORPUS_BASE_DATE
+
+
+def test_event_skill_names_skips_none_and_blank_entries():
+    """skill 为 None 或空串的 hero 级条目不得被转成字面量 'None'。"""
+    event = {
+        "date": "2026-09-05",
+        "hero": "庞统",
+        "change_type": "重做",
+        "skills": [
+            {"skill": None, "change": "体力上限改为4"},
+            {"skill": "", "before": "a", "after": "b"},
+            {"skill": "  "},
+            {"skill": "铁索连舟", "change": "调整"},
+            "连环",
+            None,
+        ],
+    }
+    assert event_skill_names(event) == ["铁索连舟", "连环"]
+
+    block = {"block_id": "guide_庞统_1", "hero": "庞统", "text": "None 不应被误判为技能名"}
+    stamp_guide_block(
+        block,
+        timeline={"events": [{
+            "date": "2026-09-05", "hero": "庞统", "change_type": "调整",
+            "skills": [{"skill": None, "change": "属性调整"}], "source": "init",
+        }]},
+    )
+    assert block["is_current"] == "true"
+    assert "staleness_hint" in block

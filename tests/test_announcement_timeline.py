@@ -149,6 +149,65 @@ def test_extract_events_allow_ten_char_names_and_skip_eleven_char_block():
     }]
 
 
+def test_extract_adjust_events_stops_before_bond_adjustment_without_overwriting_skill():
+    """（羁绊调整）块头关闭上一武将并跳过羁绊前后描述，绝不覆写上一技能。"""
+    html = """
+    <h1><strong>【武将调整】</strong></h1>
+    <h2>祝融夫人（增强）</h2>
+    <p><u>赤黎飞刃</u></p>
+    <p>修改前：旧赤黎飞刃描述。</p>
+    <p>修改后：新赤黎飞刃描述。</p>
+    <h2><u>南中伉俪（羁绊调整）</u></h2>
+    <p>修改前：旧羁绊描述。</p>
+    <p>修改后：新羁绊描述。</p>
+    <h2>吕布（增强）</h2>
+    <p><u>无双飞将</u></p>
+    <p>修改前：旧无双飞将。</p>
+    <p>修改后：新无双飞将。</p>
+    <p>飞将羁绊(羁绊增强)</p>
+    <p>修改前：旧飞将羁绊。</p>
+    <p>修改后：新飞将羁绊。</p>
+    """
+    events = extract_hero_changes("11月5日05：00停服更新预告", html)
+    assert [(e["hero"], e["change_type"]) for e in events] == [
+        ("祝融夫人", "增强"),
+        ("吕布", "增强"),
+    ]
+    assert events[0]["skills"] == [{
+        "skill": "赤黎飞刃",
+        "before": "旧赤黎飞刃描述。",
+        "after": "新赤黎飞刃描述。",
+    }]
+    assert events[1]["skills"] == [{
+        "skill": "无双飞将",
+        "before": "旧无双飞将。",
+        "after": "新无双飞将。",
+    }]
+
+
+def test_extract_adjust_events_recognizes_single_char_skill_and_ignores_bond_block():
+    """单字技能名（如司马懿「忍」）正常识别且不被后续羁绊调整覆盖；孤立间隔号不误当技能名。"""
+    html = """
+    <h1><strong>【武将调整】</strong></h1>
+    <h2>司马懿（增强）</h2>
+    <p>·</p>
+    <p><u>忍</u></p>
+    <p>修改前：限定，每受到2点伤害摸1牌。</p>
+    <p>修改后：回合结束弃1牌回1体力。</p>
+    <p><u>卧龙冢虎（羁绊调整）</u></p>
+    <p>修改前：奇门遁甲旧羁绊。</p>
+    <p>修改后：奇门遁甲新羁绊。</p>
+    """
+    events = extract_hero_changes("11月26日05：00停服更新预告", html)
+    assert len(events) == 1
+    assert events[0]["hero"] == "司马懿"
+    assert events[0]["skills"] == [{
+        "skill": "忍",
+        "before": "限定，每受到2点伤害摸1牌。",
+        "after": "回合结束弃1牌回1体力。",
+    }]
+
+
 def test_extract_summary_format_and_degraded_hero_level():
     """兼容 A 类"技能名：描述"摘要行；无法解析技能明细时保留 hero 级事件。"""
     html = """

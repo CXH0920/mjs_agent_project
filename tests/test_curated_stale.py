@@ -121,3 +121,25 @@ def test_audit_summary_caps_examples_for_long_lists(tmp_path: Path) -> None:
     stale = next(i for i in issues if i.kind == "curated_stale")
     assert stale.message.startswith("5 个技能块的精化早于该技能最近调整：")
     assert " 等 5 个" in stale.message  # 只列前 2 例，其余折叠为计数
+
+
+def test_blank_and_none_skill_entries_fall_back_to_hero_level(tmp_path: Path) -> None:
+    """skills 列表非空但无有效技能名（空串或 None）时，非新增变更仍退回 hero 级兜底。"""
+    timeline = {"events": [
+        {"date": "2026-11-25", "hero": "司马懿", "change_type": "增强",
+         "skills": [{"skill": "", "before": "旧", "after": "新"}], "source": "announcement"},
+        {"date": "2026-11-20", "hero": "庞统", "change_type": "重做",
+         "skills": [{"skill": None, "change": "体力上限改为4"}], "source": "init"},
+        {"date": "2026-11-21", "hero": "苏武", "change_type": "新增",
+         "skills": [{"skill": None}], "source": "init"},
+    ]}
+    root = _make_root(tmp_path, timeline, [
+        _block("司马懿", "忍", "2026-09-10"),
+        _block("庞统", "铁索连舟", "2026-09-10"),
+        _block("苏武", "汉使北牧", "2026-09-10"),
+    ])
+    hits = collect_stale_curated(root)
+    assert [(h["level"], h["hero"], h["skill"], h["changed_at"]) for h in hits] == [
+        ("hero", "司马懿", "忍", "2026-11-25"),
+        ("hero", "庞统", "铁索连舟", "2026-11-20"),
+    ]

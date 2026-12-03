@@ -217,7 +217,7 @@ def collect_stale_curated(root: Path) -> list[dict]:
     timeline_path = root / "data" / "mjs_adjustments.json"
     if not timeline_path.exists():
         return []
-    from src.data.hero_timeline import load_timeline  # noqa: PLC0415
+    from src.data.hero_timeline import event_skill_names, load_timeline  # noqa: PLC0415
     timeline = load_timeline(timeline_path)
     skill_index: dict[tuple[str, str], str] = {}
     hero_level_index: dict[str, str] = {}
@@ -226,13 +226,11 @@ def collect_stale_curated(root: Path) -> list[dict]:
         hero = str(event.get("hero") or "")
         if not date or not hero:
             continue
-        skills = event.get("skills") or []
-        if skills:
-            for entry in skills:
-                name = str(entry.get("skill") if isinstance(entry, dict) else entry or "").strip()
-                if name:
-                    key = (hero, name)
-                    skill_index[key] = max(date, skill_index.get(key, ""))
+        names = event_skill_names(event)
+        if names:
+            for name in names:
+                key = (hero, name)
+                skill_index[key] = max(date, skill_index.get(key, ""))
         elif event.get("change_type") != "新增":
             hero_level_index[hero] = max(date, hero_level_index.get(hero, ""))
     corpus_path = root / CORPUS_DIR / "武将RAG语料.json"
