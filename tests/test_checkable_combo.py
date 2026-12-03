@@ -36,6 +36,18 @@ def _popup_search(combo: CheckableComboBox) -> QLineEdit:
     return combo._popup.findChildren(QLineEdit)[0]
 
 
+def _close_popup_and_flush(combo: CheckableComboBox) -> None:
+    """关闭弹层并立即释放。
+
+    弹层经 deleteLater 释放，须在 combo 仍被引用时冲刷：否则待删除的弹层会带进后续
+    用例的事件循环，无父下拉框届时可能在其子弹层析构途中被回收（弹层子控件的信号
+    连接持有捕获 self 的闭包），父对象先于子对象析构完毕即访问冲突——全量并行时
+    新鲜度去抖用例的 qWait 曾因此必崩。
+    """
+    combo.closePopup()
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 def test_set_items_default_all_keeps_filter_semantics() -> None:
     """#53：势力筛选默认全选，单选/归类场景显式传 False 避免误全选。"""
     _app()
@@ -154,7 +166,7 @@ def test_popup_select_all_and_invert_apply_to_visible_scope() -> None:
     search.setText("")
     _popup_buttons(combo)["反选"].click()
     assert combo.checked_values() == {"蜀", "群"}
-    combo.closePopup()
+    _close_popup_and_flush(combo)
 
 
 def test_popup_item_check_state_syncs_selection() -> None:
@@ -171,4 +183,4 @@ def test_popup_item_check_state_syncs_selection() -> None:
     faction_list.item(0).setCheckState(Qt.CheckState.Unchecked)
 
     assert combo.checked_values() == set()
-    combo.closePopup()
+    _close_popup_and_flush(combo)

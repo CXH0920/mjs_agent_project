@@ -20,6 +20,7 @@ from src.business.emulator.capture_service import CaptureService
 from src.business.fetching.guide_fetch_service import GuideFetchService
 from src.business.fetching.hero_fetch_service import HeroFetchService
 from src.business.fetching.synergy_fetch_service import SynergyFetchService
+from src.business.official_api_import_service import OfficialApiImportService
 from src.business.recognition.ocr_service import OcrService
 from src.config.env import get_emulator_config
 from src.data.announcement_manager import AnnouncementManager
@@ -105,6 +106,9 @@ class AppServices:
         # 卡牌点数表仓库：打开卡牌同步对话框时惰性加载，供候选摘要的点数提醒
         self.card_points_repository = CardPointsRepository()
 
+        # 官网榜单接口导入（独立于 OCR 图片导入链路，对话框经 DialogCoordinator 注入）
+        self.official_api_import_service = OfficialApiImportService()
+
         # 官方榜单读取 provider：榜 CSV 的加载入口由组合根统一持有，
         # UI（巅峰选将/对局攻略）经构造注入消费，不再自带 data 层 import
         self.win_rates_provider = load_win_rates
@@ -123,6 +127,7 @@ class AppServices:
             self.poll,
             self.announcement_service,
             self.card_sync_service,
+            self.official_api_import_service,
         ):
             qobject.setParent(parent)
         # AiGenerationWorkflow 缓存窗口引用作弹窗归属（组合根无头构造时为 None）

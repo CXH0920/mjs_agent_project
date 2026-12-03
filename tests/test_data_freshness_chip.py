@@ -180,7 +180,7 @@ def test_menu_advice_rows_for_stale_non_hero_items(qapp, monkeypatch, tmp_path) 
     chip, _ = _make_chip(monkeypatch, tmp_path, report, {"n": 0})
     texts = _menu_texts(chip._build_menu(chip._report))
     assert "攻略落后或未生成：建议在资料库重新生成攻略" in texts
-    assert "榜单过期或缺失：建议通过 OCR 导入最新榜单" in texts
+    assert "榜单过期或缺失：建议通过「官方数据导入」更新最新榜单" in texts
     assert "相性落后或未生成：建议在资料库重新生成相性" not in texts
 
 

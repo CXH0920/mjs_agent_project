@@ -196,9 +196,11 @@ class DialogCoordinator:
         show_toast(w, f"实战配队已导入 {count} 条，相性板块与选将推荐已更新。", duration=4000)
 
     def open_official_data_import(self) -> None:
-        """打开官方 2v2、巅峰赛与武将放逐榜单导入窗口。"""
+        """打开官方 2v2、巅峰赛与武将放逐榜单导入窗口（图片识别 / 官网接口）。"""
         w = self._window
-        dialog = OfficialDataImportDialog(w._capture_service, w)
+        dialog = OfficialDataImportDialog(
+            w._capture_service, w._services.official_api_import_service, w,
+        )
         dialog.recommendation_indexes_stale.connect(
             w._recommendation.mark_recommendation_indexes_stale
         )

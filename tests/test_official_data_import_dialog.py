@@ -33,7 +33,7 @@ def test_dialog_submits_ordered_pages_to_capture_service(monkeypatch) -> None:
             })
 
     service = FakeCaptureService()
-    dialog = OfficialDataImportDialog(service)
+    dialog = OfficialDataImportDialog(service, _FakeApiImportService())
     for path in ("page1.jpg", "page2.jpg"):
         item = QListWidgetItem(path)
         item.setData(Qt.ItemDataRole.UserRole, path)
@@ -72,6 +72,32 @@ class _FakeCaptureService(QObject):
         })
 
 
+class _FakeApiImportService(QObject):
+    progress = Signal(str)
+    completed = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.busy = False
+        self.started = 0
+
+    @property
+    def is_busy(self) -> bool:
+        return self.busy
+
+    def import_latest(self) -> bool:
+        if self.busy:
+            return False
+        self.busy = True
+        self.started += 1
+        return True
+
+
+def _make_dialog(api=None, capture=None) -> OfficialDataImportDialog:
+    return OfficialDataImportDialog(capture or _FakeCaptureService(), api or _FakeApiImportService())
+
+
 def test_failed_import_offers_review_when_pending_session_exists(monkeypatch) -> None:
     _app()
     from src.ui.data_admin import official_data_import_dialog as dialog_module
@@ -91,7 +117,7 @@ def test_failed_import_offers_review_when_pending_session_exists(monkeypatch) ->
         lambda self, session: opened.append(session),
     )
 
-    dialog = OfficialDataImportDialog(_FakeCaptureService())
+    dialog = _make_dialog()
     dialog._on_failed("导入失败")
 
     assert opened == [pending]
@@ -110,7 +136,7 @@ def test_failed_import_without_pending_does_not_ask_review(monkeypatch) -> None:
         lambda *_args, **_kwargs: questions.append(1) or QMessageBox.StandardButton.No,
     )
 
-    dialog = OfficialDataImportDialog(_FakeCaptureService())
+    dialog = _make_dialog()
     dialog._on_failed("导入失败")
 
     assert questions == []
@@ -120,13 +146,13 @@ def test_completed_toast_distinguishes_peak_from_2v2_stale_hint() -> None:
     """巅峰赛导入完成的提示不带推荐指数待重建文案，2v2 导入保留。"""
     _app()
 
-    peak_dialog = OfficialDataImportDialog(_FakeCaptureService())
+    peak_dialog = _make_dialog()
     peak_dialog._on_completed([{"name": "peak", "pages": 1, "records": 170, "reviews": 0}])
     peak_text = peak_dialog._shared_toast_overlay.text()
     assert "巅峰赛数据：1 张图片，已导入 170 条" in peak_text
     assert "推荐指数" not in peak_text
 
-    v2_dialog = OfficialDataImportDialog(_FakeCaptureService())
+    v2_dialog = _make_dialog()
     v2_dialog._on_completed([{"name": "2v2", "pages": 2, "records": 340, "reviews": 4}])
     v2_text = v2_dialog._shared_toast_overlay.text()
     assert "2v2数据：2 张图片，已导入 340 条" in v2_text
@@ -136,7 +162,7 @@ def test_completed_toast_distinguishes_peak_from_2v2_stale_hint() -> None:
 def test_reject_blocked_with_notice_while_task_running(monkeypatch) -> None:
     """任务运行中 Esc/X 被拦截并明确提示，任务完成后放行关闭。"""
     _app()
-    dialog = OfficialDataImportDialog(_FakeCaptureService())
+    dialog = _make_dialog()
     dialog._task = OfficialImportTask({"exile": ("a.png",)})
     notices: list = []
     monkeypatch.setattr(
@@ -153,3 +179,134 @@ def test_reject_blocked_with_notice_while_task_running(monkeypatch) -> None:
     dialog._task.completed.set()
     dialog.reject()
     assert rejected == [True], "任务完成后正常放行关闭"
+
+
+_API_SUMMARY = {
+    "period_ranges": ["2026-11-19 ~ 2026-12-02"],
+    "counts": {
+        "2v2": {"胜率榜": 201, "出场榜": 201},
+        "peak": {"胜率榜": 201, "出场榜": 201},
+        "exile": {"武将放逐率": 201},
+    },
+}
+
+
+def test_api_tab_import_runs_in_background_and_toasts_summary() -> None:
+    """默认停在图片导入；官网页一键导入三板块，完成 Toast 带数据期并标记指数待重建。"""
+    _app()
+    api = _FakeApiImportService()
+    dialog = _make_dialog(api)
+    stale_signals: list[bool] = []
+    dialog.recommendation_indexes_stale.connect(lambda: stale_signals.append(True))
+    assert dialog._mode_tabs.currentIndex() == 0
+    assert [dialog._mode_tabs.tabText(index) for index in range(dialog._mode_tabs.count())] == [
+        "图片导入", "官网接口导入",
+    ]
+    dialog._mode_tabs.setCurrentIndex(dialog._API_TAB_INDEX)
+
+    dialog._start_import()
+
+    assert api.started == 1
+    assert not dialog._mode_tabs.isEnabled()
+    assert not dialog._footer.accept_button.isEnabled()
+    assert dialog._footer.accept_button.text() == "正在从官网获取..."
+    assert dialog._progress_label.text() == "正在从官网获取..."
+    api.progress.emit("正在校验武将名称...")
+    assert dialog._progress_label.text() == "正在校验武将名称..."
+
+    api.busy = False
+    api.completed.emit(_API_SUMMARY)
+
+    assert stale_signals == [True]
+    assert dialog._shared_toast_overlay.text().splitlines() == [
+        "官网数据导入完成（数据期 2026-11-19 ~ 2026-12-02）",
+        "2v2数据：胜率榜 201 条、出场榜 201 条",
+        "巅峰赛数据：胜率榜 201 条、出场榜 201 条",
+        "武将放逐数据：201 条",
+        "推荐指数已标记为待重建，请在选将推荐页面确认后重建。",
+    ]
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+
+def test_api_import_failure_restores_controls_and_keeps_dialog_open(monkeypatch) -> None:
+    _app()
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message),
+    )
+    api = _FakeApiImportService()
+    dialog = _make_dialog(api)
+    finished: list[int] = []
+    dialog.finished.connect(finished.append)
+    dialog._mode_tabs.setCurrentIndex(dialog._API_TAB_INDEX)
+    dialog._start_import()
+
+    api.busy = False
+    api.failed.emit("官网榜单名称校验失败：2v2胜率排行.csv 存在未确认武将：5:新武将")
+
+    assert warnings == ["官网榜单名称校验失败：2v2胜率排行.csv 存在未确认武将：5:新武将"]
+    assert dialog._mode_tabs.isEnabled()
+    assert dialog._footer.accept_button.isEnabled()
+    assert dialog._footer.accept_button.text() == "导入"
+    assert dialog._progress_label.isHidden()
+    assert dialog._progress_bar.isHidden()
+    assert finished == []
+
+
+def test_api_import_refused_while_busy_restores_controls(monkeypatch) -> None:
+    """服务层忙碌（如上一轮线程未退出）拒绝启动时，同样恢复控件并提示。"""
+    _app()
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message),
+    )
+    api = _FakeApiImportService()
+    api.busy = True
+    dialog = _make_dialog(api)
+    dialog._mode_tabs.setCurrentIndex(dialog._API_TAB_INDEX)
+
+    dialog._start_import()
+
+    assert api.started == 0
+    assert warnings == ["已有官网榜单导入任务正在执行，请稍后再试"]
+    assert dialog._mode_tabs.isEnabled()
+    assert dialog._footer.accept_button.text() == "导入"
+
+
+def test_image_import_disables_mode_switch_until_failure(monkeypatch) -> None:
+    _app()
+    from src.ui.data_admin import official_data_import_dialog as dialog_module
+
+    monkeypatch.setattr(dialog_module, "load_pending_session", lambda: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_args, **_kwargs: None)
+    dialog = _make_dialog()
+    item = QListWidgetItem("a.png")
+    item.setData(Qt.ItemDataRole.UserRole, "a.png")
+    dialog._paths["exile"].addItem(item)
+
+    dialog._start_import()
+    assert not dialog._mode_tabs.isEnabled()
+
+    dialog._on_failed("导入失败")
+    assert dialog._mode_tabs.isEnabled()
+
+
+def test_reject_blocked_while_api_import_running(monkeypatch) -> None:
+    _app()
+    api = _FakeApiImportService()
+    api.busy = True
+    dialog = _make_dialog(api)
+    notices: list = []
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda *args, **kwargs: notices.append(args)
+    )
+    rejected: list[bool] = []
+    dialog.rejected.connect(lambda: rejected.append(True))
+
+    dialog.reject()
+    assert notices, "官网导入进行中关闭应给出明确提示而非静默吞掉"
+    assert rejected == []
+
+    api.busy = False
+    dialog.reject()
+    assert rejected == [True]

@@ -95,6 +95,14 @@
     "total_strokes": "5",
     "wubi": "YGD"
   },
+  "之": {
+    "cangjie": "INO",
+    "four_corner": "3030",
+    "pinyin": "zhi",
+    "radical": "丶",
+    "total_strokes": "3",
+    "wubi": "PPPP"
+  },
   "乐": {
     "cangjie": "HVD",
     "four_corner": "7290",
@@ -318,6 +326,22 @@
     "radical": "二",
     "total_strokes": "4",
     "wubi": "FQB"
+  },
+  "充": {
+    "cangjie": "YIHU",
+    "four_corner": "0021",
+    "pinyin": "chong",
+    "radical": "亠",
+    "total_strokes": "6",
+    "wubi": "YCQB"
+  },
+  "兆": {
+    "cangjie": "LMUO",
+    "four_corner": "3211",
+    "pinyin": "zhao",
+    "radical": "儿",
+    "total_strokes": "6",
+    "wubi": "IQV"
   },
   "光": {
     "cangjie": "FMU",
@@ -767,6 +791,14 @@
     "total_strokes": "15",
     "wubi": "FULJ"
   },
+  "处": {
+    "cangjie": "HEY",
+    "four_corner": "2340",
+    "pinyin": "chu",
+    "radical": "夂",
+    "total_strokes": "5",
+    "wubi": "THI"
+  },
   "备": {
     "cangjie": "HEW",
     "four_corner": "2760",
@@ -806,6 +838,14 @@
     "radical": "大",
     "total_strokes": "4",
     "wubi": "FWI"
+  },
+  "套": {
+    "cangjie": "KSMI",
+    "four_corner": "4073",
+    "pinyin": "tao",
+    "radical": "大",
+    "total_strokes": "10",
+    "wubi": "DDU"
   },
   "奢": {
     "cangjie": "KJKA",
@@ -902,6 +942,14 @@
     "radical": "女",
     "total_strokes": "11",
     "wubi": "MMVF"
+  },
+  "婵": {
+    "cangjie": "VCWJ",
+    "four_corner": "4845",
+    "pinyin": "chan",
+    "radical": "女",
+    "total_strokes": "11",
+    "wubi": "VUJF"
   },
   "媛": {
     "cangjie": "VBME",
@@ -1111,6 +1159,22 @@
     "total_strokes": "3",
     "wubi": "MMMM"
   },
+  "峤": {
+    "cangjie": "UHKL",
+    "four_corner": "2272",
+    "pinyin": "jiao",
+    "radical": "山",
+    "total_strokes": "9",
+    "wubi": "MTDJ"
+  },
+  "崇": {
+    "cangjie": "UJMF",
+    "four_corner": "2290",
+    "pinyin": "chong",
+    "radical": "山",
+    "total_strokes": "11",
+    "wubi": "MPFI"
+  },
   "工": {
     "cangjie": "MLM",
     "four_corner": "1010",
@@ -1190,6 +1254,14 @@
     "radical": "广",
     "total_strokes": "8",
     "wubi": "YDXV"
+  },
+  "庾": {
+    "cangjie": "IHXO",
+    "four_corner": "0023",
+    "pinyin": "yu",
+    "radical": "广",
+    "total_strokes": "11",
+    "wubi": "YVWI"
   },
   "廉": {
     "cangjie": "ITXC",
@@ -1399,6 +1471,14 @@
     "total_strokes": "6",
     "wubi": "CAT"
   },
+  "成": {
+    "cangjie": "IHS",
+    "four_corner": "5320",
+    "pinyin": "cheng",
+    "radical": "戈",
+    "total_strokes": "6",
+    "wubi": "DNNT"
+  },
   "戒": {
     "cangjie": "IT",
     "four_corner": "5340",
@@ -1422,6 +1502,14 @@
     "radical": "戈",
     "total_strokes": "12",
     "wubi": "FJAT"
+  },
+  "所": {
+    "cangjie": "HSHML",
+    "four_corner": "7222",
+    "pinyin": "suo",
+    "radical": "户",
+    "total_strokes": "8",
+    "wubi": "RNRH"
   },
   "手": {
     "cangjie": "Q",
@@ -1495,6 +1583,14 @@
     "total_strokes": "16",
     "wubi": "RKKS"
   },
+  "收": {
+    "cangjie": "VLOK",
+    "four_corner": "2874",
+    "pinyin": "shou",
+    "radical": "攵",
+    "total_strokes": "6",
+    "wubi": "NHTY"
+  },
   "攸": {
     "cangjie": "OLOK",
     "four_corner": "2824",
@@ -1526,6 +1622,14 @@
     "radical": "斤",
     "total_strokes": "12",
     "wubi": "ADWR"
+  },
+  "新": {
+    "cangjie": "YDHML",
+    "four_corner": "0292",
+    "pinyin": "xin",
+    "radical": "斤",
+    "total_strokes": "13",
+    "wubi": "USRH"
   },
   "方": {
     "cangjie": "YHS",
@@ -1599,6 +1703,14 @@
     "total_strokes": "9",
     "wubi": "JVKG"
   },
+  "是": {
+    "cangjie": "AMYO",
+    "four_corner": "6080",
+    "pinyin": "shi",
+    "radical": "日",
+    "total_strokes": "9",
+    "wubi": "JGHU"
+  },
   "昱": {
     "cangjie": "AYT",
     "four_corner": "6010",
@@ -1614,6 +1726,14 @@
     "radical": "日",
     "total_strokes": "10",
     "wubi": "JIQB"
+  },
+  "晋": {
+    "cangjie": "MCA",
+    "four_corner": "1060",
+    "pinyin": "jin",
+    "radical": "日",
+    "total_strokes": "10",
+    "wubi": "GOGJ"
   },
   "暴": {
     "cangjie": "ATCE",
@@ -1759,6 +1879,14 @@
     "total_strokes": "15",
     "wubi": "SQQD"
   },
+  "檀": {
+    "cangjie": "DYWM",
+    "four_corner": "4091",
+    "pinyin": "tan",
+    "radical": "木",
+    "total_strokes": "17",
+    "wubi": "SYLG"
+  },
   "歇": {
     "cangjie": "AVNO",
     "four_corner": "6778",
@@ -1823,6 +1951,14 @@
     "total_strokes": "10",
     "wubi": "DWIU"
   },
+  "济": {
+    "cangjie": "EYKL",
+    "four_corner": "3012",
+    "pinyin": "ji",
+    "radical": "氵",
+    "total_strokes": "9",
+    "wubi": "IYJH"
+  },
   "浚": {
     "cangjie": "EICE",
     "four_corner": "3314",
@@ -1886,6 +2022,14 @@
     "radical": "氵",
     "total_strokes": "11",
     "wubi": "ILRH"
+  },
+  "温": {
+    "cangjie": "EABT",
+    "four_corner": "3611",
+    "pinyin": "wen",
+    "radical": "氵",
+    "total_strokes": "12",
+    "wubi": "IJLG"
   },
   "港": {
     "cangjie": "ETCU",
@@ -1991,6 +2135,14 @@
     "total_strokes": "4",
     "wubi": "WQU"
   },
+  "牛": {
+    "cangjie": "HQ",
+    "four_corner": "2500",
+    "pinyin": "niu",
+    "radical": "牛",
+    "total_strokes": "4",
+    "wubi": "RHK"
+  },
   "牧": {
     "cangjie": "HQOK",
     "four_corner": "2854",
@@ -2055,6 +2207,14 @@
     "total_strokes": "9",
     "wubi": "GDXN"
   },
+  "珠": {
+    "cangjie": "MGHJD",
+    "four_corner": "1519",
+    "pinyin": "zhu",
+    "radical": "王",
+    "total_strokes": "10",
+    "wubi": "GRIY"
+  },
   "瑜": {
     "cangjie": "MGOMN",
     "four_corner": "1812",
@@ -2062,6 +2222,14 @@
     "radical": "王",
     "total_strokes": "13",
     "wubi": "GWGJ"
+  },
+  "璞": {
+    "cangjie": "MGTCO",
+    "four_corner": "1213",
+    "pinyin": "pu",
+    "radical": "王",
+    "total_strokes": "16",
+    "wubi": "GOGY"
   },
   "瓒": {
     "cangjie": "MGHUO",
@@ -2183,6 +2351,14 @@
     "total_strokes": "9",
     "wubi": "SHG"
   },
+  "盼": {
+    "cangjie": "BUCSH",
+    "four_corner": "6802",
+    "pinyin": "pan",
+    "radical": "目",
+    "total_strokes": "9",
+    "wubi": "HWVN"
+  },
   "眜": {
     "cangjie": "BUDJ",
     "four_corner": "",
@@ -2198,6 +2374,22 @@
     "radical": "目",
     "total_strokes": "14",
     "wubi": "HPGH"
+  },
+  "矩": {
+    "cangjie": "OKSS",
+    "four_corner": "8141",
+    "pinyin": "ju",
+    "radical": "矢",
+    "total_strokes": "9",
+    "wubi": "TDAN"
+  },
+  "石": {
+    "cangjie": "MR",
+    "four_corner": "1060",
+    "pinyin": "shi",
+    "radical": "石",
+    "total_strokes": "5",
+    "wubi": "DGTG"
   },
   "碑": {
     "cangjie": "MRHHJ",
@@ -2270,6 +2462,14 @@
     "radical": "禾",
     "total_strokes": "5",
     "wubi": "TTTT"
+  },
+  "秀": {
+    "cangjie": "HDNHS",
+    "four_corner": "2022",
+    "pinyin": "xiu",
+    "radical": "禾",
+    "total_strokes": "7",
+    "wubi": "TEB"
   },
   "种": {
     "cangjie": "HDL",
@@ -2351,6 +2551,14 @@
     "total_strokes": "12",
     "wubi": "XXIY"
   },
+  "繚": {
+    "cangjie": "VFKCF",
+    "four_corner": "2499",
+    "pinyin": "liao",
+    "radical": "糹",
+    "total_strokes": "18",
+    "wubi": "XDUI"
+  },
   "练": {
     "cangjie": "VMKVC",
     "four_corner": "2519",
@@ -2382,6 +2590,14 @@
     "radical": "纟",
     "total_strokes": "9",
     "wubi": "XYCQ"
+  },
+  "绦": {
+    "cangjie": "VMHED",
+    "four_corner": "2719",
+    "pinyin": "tao",
+    "radical": "纟",
+    "total_strokes": "10",
+    "wubi": "XTSY"
   },
   "维": {
     "cangjie": "VMOG",
@@ -2422,6 +2638,22 @@
     "radical": "羊",
     "total_strokes": "6",
     "wubi": "UDJ"
+  },
+  "羋": {
+    "cangjie": "LMYQ",
+    "four_corner": "1150",
+    "pinyin": "mi",
+    "radical": "难检字",
+    "total_strokes": "8",
+    "wubi": "GKGH"
+  },
+  "羲": {
+    "cangjie": "TGHDS",
+    "four_corner": "8025",
+    "pinyin": "xi",
+    "radical": "羊",
+    "total_strokes": "16",
+    "wubi": "UGTT"
   },
   "羸": {
     "cangjie": "YRBTN",
@@ -2582,6 +2814,14 @@
     "radical": "艹",
     "total_strokes": "7",
     "wubi": "ALWU"
+  },
+  "苞": {
+    "cangjie": "TPRU",
+    "four_corner": "4471",
+    "pinyin": "bao",
+    "radical": "艹",
+    "total_strokes": "8",
+    "wubi": "AQNB"
   },
   "苟": {
     "cangjie": "TPR",
@@ -2775,6 +3015,14 @@
     "total_strokes": "10",
     "wubi": "PUMG"
   },
+  "裕": {
+    "cangjie": "LCOR",
+    "four_corner": "3826",
+    "pinyin": "yu",
+    "radical": "衤",
+    "total_strokes": "12",
+    "wubi": "PUWK"
+  },
   "褚": {
     "cangjie": "LJKA",
     "four_corner": "3426",
@@ -2919,6 +3167,14 @@
     "total_strokes": "10",
     "wubi": "SMU"
   },
+  "赛": {
+    "cangjie": "JTCO",
+    "four_corner": "3080",
+    "pinyin": "sai",
+    "radical": "贝",
+    "total_strokes": "14",
+    "wubi": "PFJM"
+  },
   "赢": {
     "cangjie": "YNBO",
     "four_corner": "0021",
@@ -3038,6 +3294,14 @@
     "radical": "辶",
     "total_strokes": "12",
     "wubi": "UEPI"
+  },
+  "道": {
+    "cangjie": "YTHU",
+    "four_corner": "3830",
+    "pinyin": "dao",
+    "radical": "辶",
+    "total_strokes": "12",
+    "wubi": "UTHP"
   },
   "邀": {
     "cangjie": "YHSK",
@@ -3247,6 +3511,14 @@
     "total_strokes": "10",
     "wubi": "BQRM"
   },
+  "隆": {
+    "cangjie": "NLHEM",
+    "four_corner": "7721",
+    "pinyin": "long",
+    "radical": "阝",
+    "total_strokes": "11",
+    "wubi": "BTGG"
+  },
   "隐": {
     "cangjie": "NLNSP",
     "four_corner": "7723",
@@ -3349,6 +3621,14 @@
     "pinyin": "ding",
     "radical": "頁",
     "total_strokes": "11",
+    "wubi": "SDMY"
+  },
+  "顶": {
+    "cangjie": "MNMBO",
+    "four_corner": "1128",
+    "pinyin": "ding",
+    "radical": "页",
+    "total_strokes": "8",
     "wubi": "SDMY"
   },
   "项": {

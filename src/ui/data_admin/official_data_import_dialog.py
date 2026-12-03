@@ -18,9 +18,12 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QTabWidget,
     QVBoxLayout,
+    QWidget,
 )
 from src.business.emulator.capture_service import CaptureService
+from src.business.official_api_import_service import OfficialApiImportService
 from src.business.recognition.ocr_worker import OfficialImportTask
 from src.business.recognition.official_data_import_service import load_pending_session
 from src.ui.data_admin.official_import_review_dialog import OfficialImportReviewDialog
@@ -28,34 +31,51 @@ from src.ui.shared.widgets import DialogFooter, PageHeader, show_toast
 
 
 class OfficialDataImportDialog(QDialog):
-    """按显示顺序选择官方榜单图片（2v2/巅峰赛/武将放逐）并执行导入。"""
+    """按来源切换图片识别与官网接口，导入 2v2/巅峰赛/武将放逐官方榜单。"""
 
     recommendation_indexes_stale = Signal()
     _BOARD_DISPLAY_NAMES = {"2v2": "2v2数据", "peak": "巅峰赛数据", "exile": "武将放逐数据"}
+    _API_TAB_INDEX = 1
 
-    def __init__(self, capture_service: CaptureService, parent=None) -> None:
+    def __init__(
+        self,
+        capture_service: CaptureService,
+        api_import_service: OfficialApiImportService,
+        parent=None,
+    ) -> None:
         super().__init__(parent)
         self._capture_service = capture_service
+        self._api_import_service = api_import_service
         self._task: OfficialImportTask | None = None
         self._capture_service.official_import_progress.connect(self._on_progress_changed)
         self._capture_service.official_import_completed.connect(self._on_completed)
         self._capture_service.official_import_failed.connect(self._on_failed)
         self.finished.connect(self._disconnect_capture_signals)
+        # 官网导入服务为应用级共享对象，信号随对话框建立与销毁连接
+        self._api_import_service.progress.connect(self._on_api_progress)
+        self._api_import_service.completed.connect(self._on_api_completed)
+        self._api_import_service.failed.connect(self._on_api_failed)
+        self.finished.connect(self._disconnect_api_signals)
         self.setWindowTitle("官方数据导入")
         self.setMinimumWidth(560)
         self._path_controls = []
         layout = QVBoxLayout(self)
         layout.addWidget(PageHeader(
             "官方数据导入",
-            "按榜单显示顺序添加图片，可分别导入或同时导入 2v2、巅峰赛与武将放逐数据。",
+            "从官方榜单图片或官网接口导入 2v2、巅峰赛与武将放逐数据。",
         ))
+        self._mode_tabs = QTabWidget()
         form = QFormLayout()
         self._paths = {
             "2v2": self._create_path_list(form, "2v2数据导入"),
             "peak": self._create_path_list(form, "巅峰赛数据导入"),
             "exile": self._create_path_list(form, "武将放逐数据导入"),
         }
-        layout.addLayout(form)
+        image_page = QWidget()
+        image_page.setLayout(form)
+        self._mode_tabs.addTab(image_page, "图片导入")
+        self._mode_tabs.addTab(self._create_api_page(), "官网接口导入")
+        layout.addWidget(self._mode_tabs)
         self._progress_label = QLabel()
         self._progress_label.hide()
         layout.addWidget(self._progress_label)
@@ -91,6 +111,22 @@ class OfficialDataImportDialog(QDialog):
         form.addRow(label, container)
         self._path_controls.append(path_list)
         return path_list
+
+    @staticmethod
+    def _create_api_page() -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        note = QLabel(
+            "数据来源：官网「武将胜率」专题页（mjs.ztgame.com/act/wjsl/）\n"
+            "将获取最新一期的以下榜单并覆盖本地数据（需联网）：\n"
+            "· 2v2（楚汉争霸）：胜率榜、出场榜\n"
+            "· 巅峰赛（巅峰楚汉）：胜率榜、出场榜\n"
+            "· 武将放逐"
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        layout.addStretch()
+        return page
 
     @staticmethod
     def _natural_path_key(path: str) -> list[tuple[int, str | int]]:
@@ -141,6 +177,9 @@ class OfficialDataImportDialog(QDialog):
         path_list.setCurrentRow(target)
 
     def _start_import(self) -> None:
+        if self._mode_tabs.currentIndex() == self._API_TAB_INDEX:
+            self._start_api_import()
+            return
         paths = {
             key: selected
             for key, widget in self._paths.items()
@@ -149,6 +188,7 @@ class OfficialDataImportDialog(QDialog):
         if not paths:
             QMessageBox.warning(self, "未选择图片", "请至少选择一种官方榜单图片")
             return
+        self._mode_tabs.setEnabled(False)
         for control in self._path_controls:
             control.setEnabled(False)
         self._footer.set_busy(True, "正在识别...")
@@ -186,8 +226,48 @@ class OfficialDataImportDialog(QDialog):
         show_toast(self.parentWidget() or self, "\n".join(lines), duration=3000)
         self.accept()
 
+    def _start_api_import(self) -> None:
+        self._mode_tabs.setEnabled(False)
+        self._footer.set_busy(True, "正在从官网获取...")
+        self._progress_label.setText("正在从官网获取...")
+        self._progress_label.show()
+        self._progress_bar.setRange(0, 0)
+        self._progress_bar.show()
+        if not self._api_import_service.import_latest():
+            self._on_api_failed("已有官网榜单导入任务正在执行，请稍后再试")
+
+    def _on_api_progress(self, status: str) -> None:
+        self._progress_label.setText(status)
+
+    def _on_api_completed(self, summary: dict) -> None:
+        self.recommendation_indexes_stale.emit()
+        show_toast(self.parentWidget() or self, self._format_api_summary(summary), duration=4000)
+        self.accept()
+
+    @classmethod
+    def _format_api_summary(cls, summary: dict) -> str:
+        lines = [f"官网数据导入完成（数据期 {'、'.join(summary['period_ranges'])}）"]
+        for key, boards in summary["counts"].items():
+            # 单榜板块（武将放逐）不重复榜单标题
+            parts = (
+                [f"{count} 条" for count in boards.values()]
+                if len(boards) == 1
+                else [f"{title} {count} 条" for title, count in boards.items()]
+            )
+            lines.append(f"{cls._BOARD_DISPLAY_NAMES[key]}：{'、'.join(parts)}")
+        lines.append("推荐指数已标记为待重建，请在选将推荐页面确认后重建。")
+        return "\n".join(lines)
+
+    def _on_api_failed(self, message: str) -> None:
+        self._mode_tabs.setEnabled(True)
+        self._footer.set_busy(False)
+        self._progress_label.hide()
+        self._progress_bar.hide()
+        QMessageBox.warning(self, "导入失败", message)
+
     def _on_failed(self, message: str) -> None:
         self._task = None
+        self._mode_tabs.setEnabled(True)
         for control in self._path_controls:
             control.setEnabled(True)
         self._footer.set_busy(False)
@@ -217,12 +297,18 @@ class OfficialDataImportDialog(QDialog):
         self._capture_service.official_import_completed.disconnect(self._on_completed)
         self._capture_service.official_import_failed.disconnect(self._on_failed)
 
+    def _disconnect_api_signals(self) -> None:
+        self._api_import_service.progress.disconnect(self._on_api_progress)
+        self._api_import_service.completed.disconnect(self._on_api_completed)
+        self._api_import_service.failed.disconnect(self._on_api_failed)
+
     def reject(self) -> None:
-        if self._task and not self._task.completed.is_set():
-            # OCR 识别中无安全中止通路：拦截关闭时给明确反馈，避免被当成死机
+        image_running = self._task is not None and not self._task.completed.is_set()
+        if image_running or self._api_import_service.is_busy:
+            # 识别/拉取中无安全中止通路：拦截关闭时给明确反馈，避免被当成死机
             QMessageBox.information(
                 self, "任务进行中",
-                "官方榜单导入仍在识别中，暂时无法关闭窗口；任务结束（或失败）后即可关闭。",
+                "官方榜单导入仍在进行中，暂时无法关闭窗口；任务结束（或失败）后即可关闭。",
             )
             return
         super().reject()

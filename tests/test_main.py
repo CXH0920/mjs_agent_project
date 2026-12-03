@@ -57,13 +57,14 @@ def test_official_import_temporarily_stops_and_restores_polling(monkeypatch) -> 
     class Dialog:
         recommendation_indexes_stale = Signal()
 
-        def __init__(self, capture_service, parent) -> None:
-            calls.append((capture_service, parent))
+        def __init__(self, capture_service, api_import_service, parent) -> None:
+            calls.append((capture_service, api_import_service, parent))
 
         def exec(self) -> None:
             calls.append("exec")
 
     capture_service = object()
+    api_import_service = object()
     ocr_service = SimpleNamespace(
         poll_state="running",
         stop_poll=lambda: calls.append("stop"),
@@ -73,6 +74,7 @@ def test_official_import_temporarily_stops_and_restores_polling(monkeypatch) -> 
     )
     window = MainWindow.__new__(MainWindow)
     window._capture_service = capture_service
+    window._services = SimpleNamespace(official_api_import_service=api_import_service)
     window._ocr_service = ocr_service
     window._poll_coordinator = coordinator
     window._recommendation = SimpleNamespace(
@@ -83,6 +85,7 @@ def test_official_import_temporarily_stops_and_restores_polling(monkeypatch) -> 
 
     window._dialogs.open_official_data_import()
 
+    assert calls[0] == (capture_service, api_import_service, window)
     assert calls[-3:] == ["stop", "exec", "sync"]
 
 
@@ -97,7 +100,7 @@ def test_official_import_preserves_paused_poll_state(monkeypatch) -> None:
     class Dialog:
         recommendation_indexes_stale = Signal()
 
-        def __init__(self, capture_service, parent) -> None:
+        def __init__(self, capture_service, api_import_service, parent) -> None:
             pass
 
         def exec(self) -> None:
@@ -105,6 +108,7 @@ def test_official_import_preserves_paused_poll_state(monkeypatch) -> None:
 
     window = MainWindow.__new__(MainWindow)
     window._capture_service = object()
+    window._services = SimpleNamespace(official_api_import_service=object())
     window._ocr_service = SimpleNamespace(
         poll_state="paused",
         stop_poll=lambda: calls.append("stop"),

@@ -306,3 +306,9 @@ irg_path = Options().work_dir / "Unihan_IRGSources.txt"
 - 校验失败时除 `*_待复核.csv` 与行截图外，须将完整批次写入 `data/official_import_pending.json`，正式 CSV 与推荐指数状态不变。
 - 导入对话框失败后可打开“待复核修正”：逐行展示截图与候选，仅允许选择词表内武将，全部确认后才写入正式 CSV 并标记推荐指数待重建。
 - 自动校正行仍进入待复核，原因须标注校正路径（词表校正/混淆字对/跨榜单一致性）。
+### 官网接口导入（2026-12-03 补充）
+
+- 同一对话框另提供官网接口来源：`hero_ranking.fetch_latest_hero_rankings()` 经 `crawler.fetch()`（如实 UA、robots 校验、重试）串行请求 `modes` → `periods` → `rankings`；板块按名称匹配（楚汉争霸 / 巅峰楚汉 / 武将放逐），不写死 `mode_id`；期数取 `default_period_id`（官网默认展示的最新一期）。
+- 条目契约：`rank` 为正整数且榜内唯一，`general_name` 非空，胜率榜 `rate` 为 0~1 小数；`dynasty` / `image_url` 不使用。接口错误、缺板块、缺榜、条目不符任一发生即整批中止，不写文件。
+- 产出与图片导入同一组 CSV，文件名与列头取 `LAYOUTS`（不另抄一份），胜率格式化为 `xx.xx%`。名称门禁复用 `validate_output_names`，但不经过待复核与人工修正流程：名称未命中词表时整批阻止并提示先同步武将数据。
+- 先全量校验再落盘；写盘与联动按 2v2 / 巅峰赛 / 放逐三组进行，每组落盘后调用 `notify_official_outputs_written`（该函数以“本次输出不含巅峰赛胜率榜”判定是否标记待重建，五份合并成一次调用会漏标）；写盘中途失败时明示已更新与未更新文件，重试即可补齐。

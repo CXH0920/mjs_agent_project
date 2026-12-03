@@ -41,6 +41,14 @@ class _CaptureService(QObject):
     official_import_failed = Signal(str)
 
 
+class _ApiImportService(QObject):
+    progress = Signal(str)
+    completed = Signal(object)
+    failed = Signal(str)
+
+    is_busy = False
+
+
 class _EmulatorCaptureService(QObject):
     connection_changed = Signal(str, str)
 
@@ -148,7 +156,7 @@ def test_representative_dialog_shells_keep_header_and_footer_visible(tmp_path) -
         HeroEditDialog(Hero(id=1, name="超长测试武将名称", faction="测试势力")),
         CardAnnotationEditDialog(card_service, "8"),
         GuideDetailDialog("曹操", guide, hero_manager),
-        OfficialDataImportDialog(_CaptureService()),
+        OfficialDataImportDialog(_CaptureService(), _ApiImportService()),
     ]
 
     for dialog in dialogs:
