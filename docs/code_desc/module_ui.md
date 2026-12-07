@@ -2,7 +2,7 @@
 
 > 对应目录：`src/ui/`
 > 职责：PySide6 桌面用户界面，包含主窗口、武将浏览器、推荐面板、对局攻略页面和各种对话框
-> 文档日期：2026-12-01（基线 99d0d78）
+> 文档日期：2026-12-07（基线 a5eca65）
 
 ---
 
@@ -159,11 +159,13 @@ G1 样式止血（2026-08）删除被 token 层覆盖的旧样式层，并把三
 
 胜率 CSV 读取位于 `src/data/win_rate_repository.py`；推荐指数快照由 `src/data/recommendation_index_repository.py` 根据三份官方榜单生成。页面只依赖共享模块的公开名称，不再从 `recommendation_panel.py` 导入私有函数或复用其内部缓存。
 
-`OfficialDataImportDialog` 由“数据 > 官方数据导入”打开，包含“2v2数据导入”和“武将放逐数据导入”两个可独立选择的有序图片列表。确认后通过 `CaptureService` 把整批任务提交到唯一 `OcrWorker`，再调用 `OfficialDataImportService`：服务按两种样图各自的表头和列比例切分榜单，再依据 OpenCV 检测到的横线或分页行锚点确定实际数据行数，逐单元格 OCR。2v2 图片左表覆盖 `data/2v2胜率排行.csv`（`排名,武将,胜率`），右表独立覆盖 `data/2v2出场排行.csv`（`排名,武将`）；放逐榜左右表合并覆盖 `data/武将放逐.csv`。名称可靠性由业务层保证：完整词表候选优先，单字才逐字补识别；同首字无法唯一确认时由业务层按需使用繁体模型，仍不能确认才进入待复核。任一异常行仍保留期望排名，并写入对应的 `*_待复核.csv` 与 `screenshot_data/official_import/` 行截图。
+`OfficialDataImportDialog` 由“数据 > 官方数据导入”打开，双页签提供图片识别与官网接口两种来源（见 §2.1）。图片导入页包含“2v2数据导入 / 巅峰赛数据导入 / 武将放逐数据导入”三个可独立选择的有序图片列表，确认后通过 `CaptureService` 把整批任务提交到唯一 `OcrWorker`，再调用 `OfficialDataImportService`：服务按各样图的表头和列比例切分榜单，再依据 OpenCV 检测到的横线或分页行锚点确定实际数据行数，逐单元格 OCR。2v2 图片左表覆盖 `data/2v2胜率排行.csv`（`排名,武将,胜率`），右表独立覆盖 `data/2v2出场排行.csv`（`排名,武将`）；放逐榜左右表合并覆盖 `data/武将放逐.csv`。名称可靠性由业务层保证：完整词表候选优先，单字才逐字补识别；同首字无法唯一确认时由业务层按需使用繁体模型，仍不能确认才进入待复核。任一异常行仍保留期望排名，并写入对应的 `*_待复核.csv` 与 `screenshot_data/official_import/` 行截图。
 
 ### 2.1 官方数据导入对话框
 
-`OfficialDataImportDialog` 是“数据 > 官方数据导入”的唯一入口。两个有序列表均使用图片过滤器；用户可以只选择其中一种，也可以同时选择，并可调整分页顺序。点击“导入”后通过 `CaptureService.submit_official_import()` 提交整批任务，`DialogFooter` 在任务期间进入 busy 状态，避免重复提交或关闭。弹窗会先显示等待 OCR 队列和准备阶段的不定进度，检测到表格行后切换为当前榜单的精确 OCR 进度；进度总量包含胜率数字模板准备和逐行识别。成功导入后使用 Toast 汇总结果，将推荐指数快照持久化标记为“待重建”，并通知推荐页面更新按钮状态；不会自动重建。失败时恢复底栏和路径控件。弹窗结束时主动断开 `CaptureService` 信号，避免带主窗口 parent 的旧弹窗在后续导入中重复接收通知。
+`OfficialDataImportDialog` 是“数据 > 官方数据导入”的唯一入口。自 `8d8bd62` 起对话框内以 `QTabWidget` 双页签切换两种来源：**「图片导入」页**（默认页，原链路不变）与**「官网接口导入」页**（一键导入三板块，说明文案标注数据来源官网武将胜率专题页与各板块榜单清单）。
+
+**图片导入页**：2v2 / 巅峰赛 / 武将放逐三个有序图片列表均使用图片过滤器；用户可以只选择其中一种，也可以同时选择，并可调整分页顺序。点击“导入”后通过 `CaptureService.submit_official_import()` 提交整批任务，`DialogFooter` 在任务期间进入 busy 状态（页签同步禁用），避免重复提交或关闭。弹窗会先显示等待 OCR 队列和准备阶段的不定进度，检测到表格行后切换为当前榜单的精确 OCR 进度；进度总量包含胜率数字模板准备和逐行识别。成功导入后使用 Toast 汇总结果，将推荐指数快照持久化标记为“待重建”，并通知推荐页面更新按钮状态；不会自动重建。失败时恢复底栏、路径控件与页签。弹窗结束时主动断开 `CaptureService` 信号，避免带主窗口 parent 的旧弹窗在后续导入中重复接收通知。
 
 ```python
 paths = {key: self._list_paths(widget) for key, widget in self._paths.items()}
@@ -173,17 +175,21 @@ self._capture_service.official_import_completed.connect(self._on_completed)
 self._capture_service.official_import_failed.connect(self._on_failed)
 ```
 
+**官网接口导入页**：一键对三板块执行官网榜单导入。对话框经构造注入应用级共享的 `OfficialApiImportService`（组合根 `AppServices` 持有，`DialogCoordinator.open_official_data_import()` 传入），并随对话框建立/销毁连接其 `progress` / `completed` / `failed` 信号（`finished` → `_disconnect_api_signals`）。点击“导入”后 `_start_api_import()` 禁用页签并显示不定进度（“正在从官网获取...”）；服务在后台线程完成拉取 → 名称门禁 → 写盘联动，本页仅消费信号。完成 Toast 显示数据期（`period_ranges`）与各板块各榜条数，并提示「推荐指数已标记为待重建」；失败弹 `QMessageBox` 展示可操作原因（接口结构异常 / 名称校验失败带同步指引 / 写盘冲突明示已更新与未更新文件），页签恢复可用、停留本页可直接重试；`reject()` 关闭拦截扩展为 `image_running or api_import_service.is_busy`——两种导入运行中均不允许关窗。
+
 **公共交互接口：**
 
 | 方法/状态 | 输入 | 结果 |
 |---|---|---|
 | `_choose_file(path_input)` | 图片路径 | 回填对应文件框 |
-| `_start_import()` | 已选择的 2v2 和/或放逐路径 | 启动后台导入；无路径时弹出提示 |
-| `_on_progress_changed(status, current, total)` | 工作线程进度 | 更新准备状态或当前文件的进度条 |
-| `_on_completed(summaries)` | 服务摘要列表 | 显示导入条数与复核条数后关闭 |
-| `_on_failed(message)` | 错误文本 | 恢复按钮并显示失败原因 |
+| `_start_import()` | 当前页签 | 按页签分流：官网页走 `_start_api_import()`；图片页校验非空后走 `submit_official_import`，无路径时弹出提示 |
+| `_on_progress_changed(status, current, total)` | 图片导入工作线程进度 | 更新准备状态或当前文件的进度条 |
+| `_on_api_progress(status)` | 官网导入进度文本 | 更新进度标签（拉取 → 校验 → 写盘三阶段） |
+| `_on_completed(summaries)` | 图片导入服务摘要列表 | 显示导入条数与复核条数后关闭 |
+| `_on_api_completed(summary)` | 官网导入摘要 dict | 发 `recommendation_indexes_stale`、Toast 显示数据期与各榜条数后关闭 |
+| `_on_failed(message)` / `_on_api_failed(message)` | 错误文本 | 恢复按钮/页签并显示失败原因（官网失败不关窗可重试） |
 
-对话框依赖 `src.business.recognition.official_data_import_service`，由 `DialogCoordinator.open_official_data_import()` 创建（`MainWindow._dialogs`）；它不直接读取图片、不直接写 CSV。
+对话框依赖 `src.business.recognition.official_data_import_service` 与 `src.business.official_api_import_service`，由 `DialogCoordinator.open_official_data_import()` 创建（`MainWindow._dialogs`）；它不直接读取图片、不直接写 CSV、不直接访问官网。
 
 ---
 
@@ -831,10 +837,10 @@ def update_recommendations(self, data: list[dict]) -> None:
 | 被调用方 | `src.main.py` | 应用入口创建 MainWindow 实例 |
 | 知识库维护 | [`./module_rag.md`](./module_rag.md) | 知识库维护工作台与索引精化对话框的依赖与被调用方 |
 
-## 七、代码规模（2026-12-01 基线）
+## 七、代码规模（2026-12-07 基线）
 
-- **测试模块数**：194 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 197 个）
-- **测试用例数**：2431 个 `test_*` 函数（2026-10-11 基线为 145 / 1626，2026-11-21 基线为 194 / 2375）
+- **测试模块数**：196 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 200 个）
+- **测试用例数**：2469 个 `test_*` 函数（2026-10-11 基线为 145 / 1626，2026-11-21 基线为 194 / 2375，2026-12-01 基线为 194 / 2431）
 - **`main_window.py` 行数预算**：639 行（1acaa76 随 `_goto_rag_maintenance` 语料欠账跳转桥接自 630 上调并附注理由）（`FILE_LINE_BUDGETS` 棘轮；审计 G1 切片 4.2a/4.2b 将对话框开启器与菜单构建拆出 `dialog_coordinator.py` / `menu_builder.py`，方法数 49 → 33，原 819 行预算已随拆分收缩；后续忙碌守卫、自动公告检查、数据新鲜度芯片接线、备份恢复/首启向导/相性刷新入口、横幅关闭按钮棘轮上调）
 
 ## 八、知识库维护界面（已迁出）
@@ -1001,3 +1007,13 @@ def update_recommendations(self, data: list[dict]) -> None:
 - 行数棘轮：`poll_coordinator.py` → 599（去抖状态）、`announcement_update_coordinator.py` → 499（`_split_written` 与检查失败守卫）、`index_refinement_dialog.py` → 908（stray 结果分支）；`main_window.py` 639 不变
 - 代码规模：194 文件 / 2431 个 `test_*` 函数（新增公告括号名/空匹配收口/落盘回报行/探测去抖/迟到结果隔离/确认框口径等用例）
 - 其余 UI 文件（主窗口拓扑、推荐面板、浏览器、对话框基类、首启向导、备份恢复）本轮无行为变更
+
+## 十七、本轮文档校准（2026-12-07）
+
+自基线 `99d0d78`（2026-12-01）以来共 4 个代码提交（12-02 至 12-03，至 `a5eca65`），本模块受影响项：
+
+- **官方数据导入对话框双页签**（`8d8bd62`，见 §2.1）：`OfficialDataImportDialog` 改为「图片导入 / 官网接口导入」双页签（`QTabWidget`，`_API_TAB_INDEX = 1`），默认停在图片导入、原图片链路不变；`_start_import()` 按页签分流——官网页走 `_start_api_import()`（禁用页签 + 不定进度「正在从官网获取...」），图片页维持原路径；新增 `_on_api_progress` / `_on_api_completed` / `_on_api_failed` 三槽消费 `OfficialApiImportService` 信号，完成 Toast `_format_api_summary` 显示数据期与各板块各榜条数（单榜板块不重复榜单标题），失败弹可操作原因并停留本页可直接重试；忙碌时禁用页签切换，`reject()` 关闭拦截扩展为 `image_running or api_import_service.is_busy`；信号随对话框建立/销毁连接（`finished → _disconnect_api_signals`，应用级共享服务不随对话框析构）
+- **组合根接线**（`8d8bd62`）：`AppServices` 新增 `official_api_import_service = OfficialApiImportService()`（应用级共享单例）并纳入 `setParent` 清单；`DialogCoordinator.open_official_data_import()` 构造对话框时注入该服务（`OfficialDataImportDialog(capture_service, api_import_service, parent)`）
+- **数据新鲜度芯片建议文案**（`8d8bd62`）：榜单过期建议由「建议通过 OCR 导入」改为「建议通过「官方数据导入」更新最新榜单」（`_ADVICE_ROWS["rankings"]`，不再只指 OCR 图片路径）
+- 公告解析加固（`ac7ef30` / `4a614a1`，`announcement.py` 正则与 `audit_service` 分流）记录于 [`./module_scraper.md`](./module_scraper.md) / [`./module_rag.md`](./module_rag.md)；`char_info_cache.json` 重建记录于 [`./module_data.md`](./module_data.md)
+- 测试同步：`test_official_data_import_dialog` 扩展 5 例（双页签分流 / 忙碌拦截 / API 完成 Toast / 失败恢复），`test_main` / `test_dialog_shell` 构造参数接线同步

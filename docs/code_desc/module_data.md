@@ -2,7 +2,7 @@
 
 > 对应目录：`src/data/`
 > 职责：定义项目核心数据模型，提供对 JSON 数据文件的增删改查和原子持久化操作；承载"数据出库 + 私有数据仓同步"合规口径（源数据不入版本库）
-> 文档日期：2026-12-01（基线 `99d0d78`）
+> 文档日期：2026-12-07（基线 `a5eca65`）
 
 ---
 
@@ -46,7 +46,7 @@ src/data/
 ├── win_rate_repository.py        # 2v2 胜率 CSV 读取（运行时可写根 PROJECT_ROOT/data）
 ├── recommendation_index_repository.py # 武将推荐指数计算、快照写入与读取 / stale 状态自愈校验 / 官方导入落盘跨仓储联动
 ├── corpus_fields.py              # 语料索引字段契约（CARD_FIELDS / HERO_FIELDS / fields_for，精化服务与构建合并共用单一来源）
-└── char_info_cache.json          # 武将名词表字形基线缓存（OCR 辅助，CI 覆盖率断言；437 字）
+└── char_info_cache.json          # 武将名词表字形基线缓存（OCR 辅助，CI 覆盖率断言；472 字）
 ```
 
 四个维护仓库（`card_points` / `equip_attrs` / `hero_classification` / `special_cards`）由 RAG 语料构建脚本（`build_cardpts.py` / `build_equip_attr.py` / `build_classification_corpus.py` / `build_special_corpus.py`）读取生成向量库语料，是**唯一的人工维护源**，不再从 xlsx 归档读取。2026-09 起（241e965），`hero_classification_repository.py` 在爬虫更新 `heroes.json` 后，归类/专属牌名单随刷新入口同步加载，无需手动重建语料。`card_catalog.py` 独立承担卡牌基础与追加信息仓储，其 `CardRepository` 只读加载 `data/cards.json`；`CardFieldSchemaRepository` 与 `CardAnnotationRepository` 分别维护 `card_field_schema.json` 与 `card_annotations.json`。`CardViewModel` 将基础卡牌与追加字段合并为可展示视图，`CardFieldDefinition` 支持字段归档（`archived`）与旧记录迁移（`EffectEntry.migrate_legacy_fields` 将 `effective_from` 映射为 `created_at/updated_at`）。基础文件从不提供保存入口。
@@ -597,6 +597,7 @@ class SpecialCardRepository(JsonRepository):
 | `changes_after(hero, as_of, timeline=None)` | 该武将 `as_of` 之后的全部变更事件，按日期升序 |
 | `stamp_hero_block(block, hero, timeline=None)` | 武将语料块版本戳（恒 `is_current="true"`，附 `last_change_date`） |
 | `stamp_guide_block(block, prev_as_of, prev_md5, timeline=None)` | 攻略语料块版本戳：写 `content_md5/as_of`，按硬证据（提及变更技能）/软提示分级 |
+| `event_skill_names(event)` | 提取事件中所有非空有效技能名（忽略 `skill` 为 None 或空串的 hero 级条目）；原私有 `_event_skill_names`（4a614a1 修复三元表达式优先级缺陷——`skill=None` 时原先绕过 `or ""` 被转为字面量 `"None"`）公开为公共函数，供 `stamp_guide_block` 与 `audit_service.collect_stale_curated` 跨模块复用 |
 | 常量 | `DEFAULT_TIMELINE_FILE` / `CORPUS_BASE_DATE` / `VALID_CHANGE_TYPES` |
 
 ### 巅峰赛 / 2v2 胜率 / 推荐指数（模块级函数）
@@ -692,6 +693,7 @@ class SpecialCardRepository(JsonRepository):
 
 **char_info_cache.json**
 - 424 → 437 字（6b21d75）：运行时动态补齐的识别条目回填进随包基线；`src/ocr/character_feature_repository.py` 注释登记该文件为随包只读基线（frozen 下 `BUNDLE_ROOT/src/data/char_info_cache.json`，不在 `_ensure_clean_runtime` 部署清单），`save()` 在 frozen 下无 UI/`-m` 触发链属理论债——将来维护页若接入须先解决写入根，勿简单换根（详见该文件注释）
+- 437 → 472 字（8d8bd62）：随官网接口导入提交一并重建——补齐王羲之、檀道济、刘裕等 11 名武将名所需的 16 字，并折入本机 OCR 运行期动态补齐的 19 个常见误读字，修复字库覆盖测试在当前武将名单下失败
 
 **pull_data 编码修复**（2945f29）
 - `_git()` 显式 `encoding="utf-8", errors="replace"`：中文 Windows 控制台无 `PYTHONUTF8` 时 git 输出（恒 UTF-8）按 GBK 解码致读取线程 `UnicodeDecodeError`（git 本身已成功但输出丢失）；回归测试 `test_pull_data.py::test_git_output_decoded_as_utf8`（详见 3.14 节）
@@ -806,3 +808,11 @@ class SpecialCardRepository(JsonRepository):
 - **`announcement_manager.py`（237 行，+6）空匹配公告收口**（`99d0d78`，见 §三 状态推进）：`mark_ready_if_updated()` 对有武将章节但 `matched_heroes` 为空的 PENDING 公告直接置 APPLIED——此类公告没有可等的百科变更、也没有可消费的武将对象，此前永远停在 pending，导致武将数据全部更新完成后「检测到武将相关公告」横幅仍不关闭。配套 `announcement.py` 的 `NEW_HERO_LINE_RE` 带括号说明解析为裸名（记录于 [`./module_scraper.md`](./module_scraper.md)）
 - 指定采集按实际落盘武将消费公告（`78d98e2`）消费侧在协调器（[`./module_ui.md`](./module_ui.md)），本层 `mark_applied` 签名与语义无变更
 - 其余仓储/门面/时间轴/基元无代码变更
+
+## 本轮文档校准（2026-12-07）
+
+自基线 `99d0d78`（2026-12-01）以来共 4 个代码提交（12-02 至 12-03，至 `a5eca65`），本模块受影响项：
+
+- **`hero_timeline.py`（8d8bd62 内 +4 / 4a614a1 调整）`event_skill_names()` 公开**（`4a614a1`，见 §六 函数表）：原私有 `_event_skill_names` 公开为公共函数并修复三元表达式优先级缺陷——`entry={"skill": None}` 时原先绕过 `or ""` 被转为字面量 `"None"`（`stamp_guide_block` 据此防误命中 "None" 的用例同步补充）；`stamp_guide_block` 内部调用同步改名。消费方：`audit_service.collect_stale_curated`（RAG 域，记录于 [`./module_rag.md`](./module_rag.md)）改按其非空有效技能名列表分流兜底
+- **`char_info_cache.json` 437 → 472 字**（`8d8bd62`，见 §char_info_cache 段）：补齐王羲之、檀道济、刘裕等 11 名武将名所需 16 字并折入运行期动态补齐的 19 个常见误读字，修复字库覆盖测试在当前武将名单下失败
+- `data/char_info_cache.json` 为官网接口导入提交中唯一的数据文件变更；其余仓储/门面/基元/公告管理器本轮无代码变更

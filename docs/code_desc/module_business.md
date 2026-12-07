@@ -1,9 +1,9 @@
 # 模块：业务服务层
 
 > 对应目录：`src/business/`
-> 职责：QProcess 子进程管理（看门狗 + 任务台账）、服务编排、截图与 OCR 调度、官方榜单图片导入与复核、推荐/对局摘要组装、公告检查与百科 diff（含武将粒度精确消费与基线合并式前移）、卡牌百科同步与忽略名单管理、备份恢复
+> 职责：QProcess 子进程管理（看门狗 + 任务台账）、服务编排、截图与 OCR 调度、官方榜单图片导入与复核、**官网榜单接口导入编排（OfficialApiImportService）**、推荐/对局摘要组装、公告检查与百科 diff（含武将粒度精确消费与基线合并式前移）、卡牌百科同步与忽略名单管理、备份恢复
 > 知识库相关服务（元规则维护、审计、索引精化、语料任务定义、语料新鲜度判定、分类建议）见 [`./module_rag.md`](./module_rag.md)
-> 文档日期：2026-12-01（代码基线 99d0d78）
+> 文档日期：2026-12-07（代码基线 a5eca65）
 
 ---
 
@@ -39,6 +39,7 @@ src/business/
 ├── __init__.py
 ├── card_catalog.py                    # 卡牌图鉴：跨仓储视图、取值校验、追加写编排
 ├── card_sync.py                       # 卡牌百科同步服务（CardSyncService）
+├── official_api_import_service.py     # 官网榜单接口导入编排（OfficialApiImportService：拉取→名称门禁→写盘联动，8d8bd62 新增）
 ├── ai_cost.py                         # AI 成本估算业务层入口
 ├── freshness.py                       # 数据新鲜度判定核心（武将/攻略/相性/榜单四项，无 Qt 依赖；损坏留底 + 阈值可配置）
 ├── fetching/
@@ -767,6 +768,32 @@ check_now() -> bool
 
 巅峰赛禁选建议（`peak_ban_advice.py`）与推荐服务（`recommendation_service.py`）均从本模块导入，详见 [`./module_peak_combos.md`](./module_peak_combos.md) 与 3.13。
 
+### 3.24 官网榜单接口导入服务（official_api_import_service.py，8d8bd62 新增）
+
+`OfficialApiImportService(QObject)` 是官方数据导入「官网接口导入」页签的编排服务，与图片导入（`OfficialDataImportService`，§3.5）产出**同一组正式榜单 CSV**（文件名与列头复用 `official_board_parser.LAYOUTS`），下游（推荐指数、胜率缓存）零感知。
+
+**编排链**（`_do_import` 同步执行，任一门禁不过不留任何改动）：
+
+```
+import_latest() -> threading.Thread(_run_import, daemon=True)
+  -> fetch_latest_hero_rankings()                # hero_ranking 三段拉取，结构异常整批中止
+  -> build_outputs(rankings)                     # 官网榜单 → {导入 key: {文件名: {columns, records}}}
+  -> HeroNameResolver.validate_output_names()    # 名称门禁（词表按次加载，非启动快照）
+  -> [有错误] raise ValueError（含「先通过检查公告更新同步武将数据」指引）
+  -> [逐组写盘] _write_official_csv(output_name, …)   # 写前快照 + 整体序列化 + 原子写
+  ->            notify_official_outputs_written(group)  # 逐组联动（合并成一次调用会漏标待重建）
+  -> completed.emit({"period_ranges", "counts"})
+[异常] failed.emit(detail)                        # ValueError/RuntimeError 自带可操作文案
+```
+
+**关键设计：**
+
+- **先全量校验再落盘**：数据同源同期，名称门禁失败时不写任何文件；写盘阶段各文件即写即生效，中途 OSError 时报错明示已更新与未更新文件（`PermissionError` 附加「文件可能正被占用」提示），重试即可补齐
+- **逐组联动**：按 2v2/巅峰赛/放逐三组分别调 `notify_official_outputs_written`——该通知以「本次输出不含巅峰赛胜率榜」判定是否标记推荐指数待重建，五份文件合并成一次调用会漏标
+- **词表按次加载**：`HeroNameResolver` 按次构造而非启动时快照，同一会话内经「检查公告更新」新增武将后无需重启即可通过门禁
+- **线程边界**：守护线程内完成全部拉取/校验/写盘，结果只经 `progress` / `completed` / `failed` 信号回 GUI 线程；`is_busy` 属性供对话框忙碌判定，重复 `import_latest()` 返回 False 由调用方提示
+- 应用级共享单例：组合根 `AppServices` 持有，经 `DialogCoordinator.open_official_data_import()` 注入对话框（UI 侧见 [`./module_ui.md`](./module_ui.md)）
+
 ---
 
 ## 四、关键代码片段
@@ -927,7 +954,7 @@ def _on_error(self, error: QProcess.ProcessError) -> None:
 | 被调用方 | `src.ui.app.poll_coordinator` | 消费 `OcrService.poll_tick`，调用 `CaptureService.capture_for_poll` / `submit_ocr_task`；帧指纹判闲与闲置暂停状态提交 |
 | 被调用方 | `src.ui.app.data_freshness_chip` | 状态栏数据新鲜度芯片调 `compute_freshness_report()` 做四项健康判定；`RANKING_CSV_PATHS` / `WATCH_DIR` / `WATCHED_FILE_NAMES` 供其监听 data/ 目录 |
 | 被调用方 | `src.ui.configuration.whitelist_config_dialog` | 白名单配置界面调 `find_whitelist_conflicts()` / `reset_ocr_recognizer_cache()` |
-| 被调用方 | `src.ui.data_admin.official_data_import_dialog` | 触发后台导入、展示进度，并串联复核会话 |
+| 被调用方 | `src.ui.data_admin.official_data_import_dialog` | 触发后台导入、展示进度，并串联复核会话；官网接口导入页签消费 `OfficialApiImportService` 的 `progress` / `completed` / `failed` 信号（§3.24） |
 | 被调用方 | `src.ui.data_admin.official_import_review_dialog` | 调用 `review_candidates()` / `apply_reviewed_records()` 完成人工修正落盘 |
 | 知识库相关 | [`./module_rag.md`](./module_rag.md) | 元规则维护、知识库审计、索引精化、语料任务定义、武将分类 LLM 建议的依赖与被调用方 |
 
@@ -937,8 +964,8 @@ def _on_error(self, error: QProcess.ProcessError) -> None:
 
 | 指标 | 数量 |
 |------|------|
-| 测试模块数 | 194 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 197 个） |
-| 测试用例数 | 2431 个 `test_*` 函数 |
+| 测试模块数 | 196 个含 `test_*` 函数的测试文件（`tests/` 下 py 文件共 200 个） |
+| 测试用例数 | 2469 个 `test_*` 函数 |
 
 > 注：grep 静态计数，未计入 `parametrize` 展开；实际收集项以 `pytest --collect-only -q` 为准。2026-10-11 基线为 145 文件 / 1626 函数；此后各轮（备份恢复、访问冷却、ScriptRunner 状态机、同名锚点迁移、维护台与零消费回归等）已计入上表。
 
@@ -1114,3 +1141,12 @@ def _on_error(self, error: QProcess.ProcessError) -> None:
 - `business/rag/corpus_freshness.py`（32cc939：`task_states()` 源/输出 mtime 改 `stat()` 一步取 + `FileNotFoundError` 捕获，消除 exists→stat 两步缝隙）与 `business/rag/suggest_controller.py`（a2eee24：新增 `stray_result_ready` 迟到结果隔离信号）均为 `src/business/rag/` 变更，记录于 [`./module_rag.md`](./module_rag.md)
 - 公告/爬虫域（`announcement_manager.py` 空匹配收口、`incremental.py` 校验通过才替换 + 回报行、`hero_fields.py` 同名标题覆盖语义、`announcement.py` 括号说明裸名）记录于 [`./module_data.md`](./module_data.md) 与 [`./module_scraper.md`](./module_scraper.md)；协调器/确认框/芯片/轮询探测等 UI 变更记录于 [`./module_ui.md`](./module_ui.md)
 - QProcess 终态契约、官方榜单导入编排、轮询串联、备份恢复、访问冷却、新鲜度判定等其余链路本轮无变更
+
+## 本轮文档校准（2026-12-07）
+
+自基线 `99d0d78`（2026-12-01）以来共 4 个代码提交（12-02 至 12-03，至 `a5eca65`），本模块受影响项：
+
+- **新增官网榜单接口导入编排 `official_api_import_service.py`**（`8d8bd62`，158 行，见 §3.24）：`OfficialApiImportService` 守护线程内完成拉取（`hero_ranking.fetch_latest_hero_rankings`，见 [`./module_scraper.md`](./module_scraper.md) §3.11）→ 名称门禁（`HeroNameResolver.validate_output_names`，词表按次加载——同一会话内公告更新武将后无需重启即可过门禁）→ 写盘与联动（`_write_official_csv` 写前快照 + 原子写；逐组调 `notify_official_outputs_written`，合并成一次通知会漏标推荐指数待重建）；先全量校验再落盘，写盘中途 OSError 明示已/未更新文件，重试即可补齐；结果经 `progress` / `completed` / `failed` 信号回 GUI 线程。组合根 `AppServices` 新增 `official_api_import_service` 应用级共享实例并纳入 `setParent` 清单（见 [`./module_ui.md`](./module_ui.md)）
+- `src/business/rag/audit_service.py`（`4a614a1`：`collect_stale_curated` 改按 `hero_timeline.event_skill_names()` 非空有效技能名分流兜底）为 RAG 域变更，记录于 [`./module_rag.md`](./module_rag.md)
+- 数据新鲜度芯片榜单建议文案（`data_freshness_chip.py` 改「建议通过「官方数据导入」更新最新榜单」）为 UI 层变更，记录于 [`./module_ui.md`](./module_ui.md)
+- QProcess、轮询、公告服务、巅峰赛识别等其余链路本轮无变更

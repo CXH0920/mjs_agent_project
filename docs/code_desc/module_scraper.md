@@ -1,8 +1,8 @@
 # 模块：爬虫与数据采集
 
 > 对应目录：`src/scraper/official_source/` + 根 CLI 入口
-> 职责：从官网解析武将数据、数据清洗与校验（**技能描述拆段纯文本标题等值判定**）、头像下载、**写入前守卫（全量五道规模守卫 + 增量损坏硬停）**、**爬虫合规（如实标识 / robots.txt 规则执行 / 自动化访问披露）**、**本地扩展字段保护**、**公告更新候选武将粒度过滤**
-> 文档日期：2026-12-01（基线 `99d0d78`）
+> 职责：从官网解析武将数据、数据清洗与校验（**技能描述拆段纯文本标题等值判定**）、头像下载、**写入前守卫（全量五道规模守卫 + 增量损坏硬停）**、**爬虫合规（如实标识 / robots.txt 规则执行 / 自动化访问披露）**、**本地扩展字段保护**、**公告更新候选武将粒度过滤**、**官网榜单接口采集 `hero_ranking`（最新一期三板块榜单）**
+> 文档日期：2026-12-07（基线 `a5eca65`）
 
 ---
 
@@ -36,6 +36,7 @@ src/scraper/
     ├── full.py              # 全量采集实现（CLI main + refuse_write_reason 五道写入守卫 + 本地字段回填 + 写前快照）
     ├── incremental.py       # 增量/指定采集实现（CLI main + 损坏/缺 id 硬停 + 空目标退出码失败 + 本地字段回填 + 写前快照）
     ├── announcement.py      # 公告 API/回退解析、武将相关判定、百科逐武将 diff
+    ├── hero_ranking.py      # 官网武将胜率专题页榜单接口采集（最新一期三板块，8d8bd62 新增）
     └── card_baike.py        # 官网手牌库卡牌抓取、diff 与快照
 ```
 
@@ -384,6 +385,38 @@ def _unescape_and_strip_tags(text: str, rounds: int = 3) -> str:
 
 ---
 
+### 3.11 官网榜单接口采集（`hero_ranking.py`，8d8bd62 新增）
+
+官网「武将胜率」专题页（`mjs.ztgame.com/act/wjsl/`）的数据源是 actapi.ztgame.com 的公开 JSON API（`/v1/mjs/GeneralMode`，无鉴权），`hero_ranking.py` 用它替代「截图 + OCR」拿到结构化榜单，是官方数据导入对话框「官网接口导入」页签的后端。
+
+**三段串行链路**（每段都经 `crawler.fetch`，复用如实 UA、robots.txt 校验与 3 次重试）：
+
+```
+fetch_latest_hero_rankings()
+  -> parse_mode_ids(_api_get("modes"))            # 板块列表 → {名称: mode_id}
+  -> [每个目标板块] parse_default_period(_api_get("periods", mode_id=…))   # → (default_period_id, 起止日期)
+  ->            parse_boards(_api_get("rankings", mode_id=…, period_id=…), mode_name)
+  -> 返回 [{"mode_name", "period_id", "period_range", "boards": {榜单标题: 条目}}]
+```
+
+**设计要点：**
+
+- **板块按名称匹配而非写死 mode_id**：`BOARD_TITLES_BY_MODE` 以中文名（楚汉争霸 / 巅峰楚汉 / 武将放逐）为锚，板块列表增删不影响匹配；`period_id` 全局递增，传参永远用 `period_id`；期数取 `default_period_id`——官网默认展示的最新一期，本期数不在期数列表内即报错
+- **字段不齐是常态**：dynasty/image_url 仅各榜前三名有，本模块只取榜单导入需要的 `rank` / `general_name` / `rate`，其余结构异常一律按「与预期不符」报错
+- **整批中止纪律**：errCode≠0、缺目标板块、缺榜、空榜、排名非法（<1）或重复、武将名为空、胜率榜缺 rate 或超出 0~1——任一发生即抛 `HeroRankingFetchError` 中止，不产出半批数据；错误文案统一带「未写入任何数据」承诺（此时确实没写任何文件，承诺由调用链的先校验后落盘顺序兑现）
+- **榜单标题即面板配对依据**：胜率榜/出场榜/放逐榜标题与 `official_board_parser.LAYOUTS` 的输出文件按下标配对（面板 0 为胜率/放逐榜、面板 1 为出场榜），见 `src/business/official_api_import_service.py` 的 `build_outputs`
+
+**公共函数：**
+
+| 函数 | 说明 |
+|------|------|
+| `fetch_latest_hero_rankings()` | 端到端拉取各目标板块官网默认期榜单，返回 `[{mode_name, period_id, period_range, boards}]`；条目 `{"rank", "name", "rate"}`，rate 保持接口原值（0~1 小数）仅胜率榜有 |
+| `parse_mode_ids(data)` | modes 响应 → `{名称: mode_id}`，缺任一目标板块即报错 |
+| `parse_default_period(data)` | periods 响应 → `(default_period_id, "起 ~ 止")`，默认期不在列表内即报错 |
+| `parse_boards(data, mode_name)` | rankings 响应 → `{榜单标题: 条目列表}`，条目按排名升序；逐条门禁校验 |
+| `_api_get(endpoint, **params)` | GET 单端点并返回信封 `data`；请求失败、非 JSON、errCode≠0 一律抛 `HeroRankingFetchError` |
+| `_field(entry, key, types, where)` | 取条目字段并校验类型；bool 是 int 子类需单独排除 |
+
 ## 四、字段清洗与默认值代码节选
 
 ```python
@@ -475,6 +508,8 @@ def transform(raw: dict) -> dict | None:
 | `hero_field_diff_summary(local, official)` | `announcement.py` | 字段级差异中文摘要 |
 | `format_hero_full_text(hero)` | `announcement.py` | 只读全文（用于确认对话框对比） |
 | `build_update_candidates(announcements, local_heroes, official_heroes, diff)` | `announcement.py` | 组装"更新武将数据"确认候选；跳过 `applied_heroes` 已消费武将，公告来源候选补官网 id（e435cb0） |
+| `fetch_latest_hero_rankings()` | `hero_ranking.py` | 拉取各目标板块官网默认期（最新一期）榜单，返回 `[{mode_name, period_id, period_range, boards}]`；任一结构门禁不过即整批中止（见 §3.11） |
+| `parse_mode_ids(data)` / `parse_default_period(data)` / `parse_boards(data, mode_name)` | `hero_ranking.py` | 三段响应各自的结构解析与校验纯函数 |
 | `fetch_official_cards()` | `card_baike.py` | 从官网手牌库获取全部卡牌原始数据（复用 `adapter.parse_heroes_chunk`） |
 | `normalize_text(text)` | `card_baike.py` | NFKC 统一化 + 去标签解码 |
 | `clean_card_detail(detail)` | `card_baike.py` | card_detail 去 HTML 保留分段结构 |
@@ -499,15 +534,16 @@ def transform(raw: dict) -> dict | None:
 | 被调用方 | `src.business.announcement.announcement_service` | 公告检查 / 更新候选准备；`_sync_timeline()` 在每次检查末尾落地 `data/mjs_adjustments.json` |
 | 被调用方 | `src.ui.app.main_window` | 菜单"数据 → 武将获取"触发爬虫 |
 | 被调用方 | `src.business.card_sync` | CardSyncService 调用 `fetch_official_cards` / `build_card_snapshot` / `diff_cards` 与 `CARD_HASH_FIELDS` / `CARD_FIELD_LABELS` / `normalize_text` 口径进行卡牌百科变更捕获（diff 摘要与全文格式化已迁 card_sync 本模块） |
+| 被调用方 | `src.business.official_api_import_service` | `OfficialApiImportService` 调用 `fetch_latest_hero_rankings` 与 `BOARD_TITLES_BY_MODE`（官网接口导入链路，见 §3.11） |
 
 ---
 
-## 七、代码规模（2026-12-01）
+## 七、代码规模（2026-12-07）
 
-- `src/scraper/official_source/` 共 8 文件 2417 行（`announcement.py` 750 / `crawler.py` 532 / `incremental.py` 347 / `hero_fields.py` 257 / `full.py` 220 / `adapter.py` 201 / `card_baike.py` 109 / `__init__.py` 1）
-- `tests/test_crawler.py` 共 79 个 `test_*` 函数（覆盖状态机解析、写入守卫、robots 规则执行、本地字段保护、HTML 清洗、增量健壮性、技能拆分同名标题语义）；`tests/test_announcement.py` 共 99 个（覆盖章节分类（含括号说明裸名）、候选构建、武将粒度消费、降级过滤等）
-- 测试模块数：194 文件（`tests/` 含 `test_*` 函数的 py 文件）
-- 测试用例数：2431 个 `test_*` 函数
+- `src/scraper/official_source/` 共 9 文件 2601 行（`announcement.py` 772 / `crawler.py` 532 / `incremental.py` 347 / `hero_fields.py` 257 / `full.py` 220 / `adapter.py` 201 / `hero_ranking.py` 162 / `card_baike.py` 109 / `__init__.py` 1）
+- `tests/test_crawler.py` 共 79 个 `test_*` 函数（覆盖状态机解析、写入守卫、robots 规则执行、本地字段保护、HTML 清洗、增量健壮性、技能拆分同名标题语义）；`tests/test_announcement.py` 共 101 个（覆盖章节分类（含括号说明裸名、2-10 字活动武将过滤）、候选构建、武将粒度消费、降级过滤等）；`tests/test_hero_ranking.py` 共 9 个（17 例，覆盖三段解析结构门禁与整批中止）
+- 测试模块数：196 文件（`tests/` 含 `test_*` 函数的 py 文件）
+- 测试用例数：2469 个 `test_*` 函数
 
 ---
 
@@ -587,3 +623,13 @@ def transform(raw: dict) -> dict | None:
 - **新增武将行带括号说明解析为裸名**（`99d0d78`，见 §3.5）：`NEW_HERO_LINE_RE` 增加可选括号说明组（「刘裕（战令武将）」「周处（10月15日05:00更新）」等），捕获组 1 为裸名，`classify_hero_related` 与登场事件提取共用同一条正则；第九赛季公告起战令/大将军武将不再漏采
 - 公告空匹配收口（`99d0d78`）为 `src/data/announcement_manager.py` 变更，记录于 [`./module_data.md`](./module_data.md)
 - `announcement.py` 行数预算随括号说明组微调；`src/scraper/ai/` 子域本轮无代码变更
+
+## 本轮文档校准（2026-12-07）
+
+自基线 `99d0d78`（2026-12-01）以来共 4 个代码提交（12-02 至 12-03，至 `a5eca65`），本模块受影响项：
+
+- **新增官网榜单接口采集 `hero_ranking.py`**（`8d8bd62`，见 §3.11）：官网武将胜率专题页（actapi 公开 JSON API）采集——modes → periods → rankings 三段串行（每段经 `crawler.fetch` 复用如实 UA、robots 校验与重试），板块按名称匹配楚汉争霸/巅峰楚汉/武将放逐而不写死 mode_id，期数取官网默认展示的最新一期；errCode≠0、缺板块、缺榜、空榜、排名非法或重复、武将名为空、胜率榜缺 rate 或超出 0~1 任一发生即整批中止（`HeroRankingFetchError`）。消费方为新增的 `src/business/official_api_import_service.py`（记录于 [`./module_business.md`](./module_business.md)）
+- **公告调整章节按 2-10 字常规武将名过滤活动武将**（`ac7ef30`，见 §3.5）：`STANDARD_HERO_NAME_RE` 统一常规武将名形态（2-10 字中文/间隔号，`NEW_HERO_LINE_RE` 同源派生并自 2-8 放宽至 2-10）——`classify_hero_related` 不再把「《三国》刘备」「《三国》曹操」等活动/联动模式武将计入 `matched_heroes`（此类武将不在官网百科中，本地永远无法同步）；`_extract_adjust_events` 保持 `CHANGE_RE` 宽泛识别块头边界、先收尾上一武将，非标准名块头显式置空 `current` 整块跳过，避免活动武将的技能名与修改前后描述串位挂到前一名常规武将名下（真实公告 269 串位已内存模拟实证）；全活动武将公告 matched 为空时沿用 `mark_ready_if_updated` 收口为已处理，横幅不再常驻
+- **羁绊调整子块截断**（`4a614a1`，见 §3.5）：`BOND_ADJUST_RE` 匹配官方「（羁绊调整）」等带羁绊前缀的括号标注（兼容全/半角括号），命中时先收尾上一技能再显式置空 `current` 跳过整块——此前羁绊修改前后描述直接覆写前一名武将技能原文（269 公告祝融夫人「赤黎飞刃」、285 公告司马懿被「卧龙冢虎（羁绊调整）」覆盖）
+- **单字技能名兼容**（`4a614a1`，见 §3.5）：调整章节独立技能名正则 `SKILL_NAME_LINE_RE` 改为首字须为汉字的 1-10 字中文/间隔号（排除孤立间隔号误匹配），兼容全库唯一单字技能名（司马懿「忍」），不再退化为 `skill=""` 条目
+- `announcement.py` 行数预算 750 → 764（ac7ef30）→ 772（4a614a1）（棘轮登记）；`src/scraper/ai/` 子域本轮无代码变更

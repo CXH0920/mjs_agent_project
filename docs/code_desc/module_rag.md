@@ -1,7 +1,7 @@
 # 模块：RAG 知识库（语料 / 向量索引 / 混合检索 / 索引精化 / 元规则维护）
 
 > 对应目录：`src/rag/`、`src/business/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/ui/maintenance/`、`src/scripts/`（语料构建与维护脚本）
-> 代码基线：`99d0d78`（2026-12-01）。历史基线：`e7e59b0`（2026-11-21）、`1acaa76`（2026-11-20）、`a5fde97`（2026-11-18）。历史增量：commit `d1ff679`（2026-11-14）→ 2026-11-14 增量更新（含 `3c19e7e` RAG 索引编码器指纹双端校验）；`a63bc3c`（2026-10-23）→ 2026-10-23 增量更新（含 `2f4a529` RAG 域审查修复批——审计容错、建议线程并发收口、语料写前快照与用量补记；`3a8845f` 导入前备份与源结构校验加固并补规则确认服务测试；`25606a8` 放宽 rule_doc_panel.py 行数预算至 935；`9ccc2fc` 第二梯队审查修复批）
+> 代码基线：`a5eca65`（2026-12-07）。历史基线：`99d0d78`（2026-12-01）、`e7e59b0`（2026-11-21）、`1acaa76`（2026-11-20）、`a5fde97`（2026-11-18）。历史增量：commit `d1ff679`（2026-11-14）→ 2026-11-14 增量更新（含 `3c19e7e` RAG 索引编码器指纹双端校验）；`a63bc3c`（2026-10-23）→ 2026-10-23 增量更新（含 `2f4a529` RAG 域审查修复批——审计容错、建议线程并发收口、语料写前快照与用量补记；`3a8845f` 导入前备份与源结构校验加固并补规则确认服务测试；`25606a8` 放宽 rule_doc_panel.py 行数预算至 935；`9ccc2fc` 第二梯队审查修复批）
 > 职责：维护游戏规则的三层语料资产，构建本地向量索引，向 AI 生成注入检索到的规则依据，并提供一套人工维护工作台
 
 ---
@@ -335,10 +335,10 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 **精化时效复核**（2026-09 新增）：
 
-- `collect_stale_curated(root)` — 武将精化时效检查，两级判定：
-  - **技能级（确证，`level="skill"`）**：时间轴事件点名该技能且日期晚于 `curated.updated_at` → 触发 `curated_stale`；
-  - **武将级（存疑兜底，`level="hero"`）**：`skills` 为空的变更类事件（公告未注明技能）晚于 `curated.updated_at` → 触发 `curated_stale_possible`；
-  - `"新增"` 事件不触发（登场后生成的攻略必然提及登场技能名）。
+- `collect_stale_curated(root)` — 武将精化时效检查，两级判定（4a614a1 起分流按**有效技能名**）：
+  - **技能级（确证，`level="skill"`）**：时间轴事件经 `hero_timeline.event_skill_names()` 提取出的非空有效技能名，被事件点名且日期晚于 `curated.updated_at` → 触发 `curated_stale`；
+  - **武将级（存疑兜底，`level="hero"`）**：事件**无任何有效技能名**（`event_skill_names` 为空）的变更类事件（公告未注明技能、或 skills 列表非空但条目全为空串/None——如司马懿「忍」的原始异常事件与 A 类快照属性调整事件）晚于 `curated.updated_at` → 触发 `curated_stale_possible`；
+  - `"新增"` 事件不触发（登场后生成的攻略必然提及登场技能名）。修复背景：旧判定按 `skills` 列表是否非空分流，列表非空但无有效技能名时事件两头都不落——技能级收不到可用键、武将级兜底又不触发，司马懿「忍」精化过期在维护页静默漏报。
 - `collect_stale_card_curated(root)` — 卡牌精化时效检查，数据源为 `data/card_changes.json`（官网同步应用记录）；`block_id` 形如 `card_{id}_{name}`，按前缀反解卡牌 id，生成 `card_curated_stale` 条目。
 - 两种时效提示均带"去复核"按钮，点击跳转索引精化工作台。
 
@@ -544,7 +544,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | `collect_orphan_category_keys(hero_names, classification)` | 分类表引用未知武将（反向校验，升序） |
 | `collect_unknown_heroes(specials, hero_names)` | 专属牌引用未知武将（泛指/括号注释跳过，升序） |
 | `collect_timeline_risk_messages(root)` | 时间轴风险摘要（UI 横幅用）。**2026-09 变更**：移除 override 风险段（TRIGGER_OVERRIDES 已删除） |
-| `collect_stale_curated(root)` | 精化时效复核（武将）：技能级确证 + 武将级存疑兜底，`"新增"` 事件不触发 |
+| `collect_stale_curated(root)` | 精化时效复核（武将）：技能级确证 + 武将级存疑兜底，按 `event_skill_names` 有效技能名分流（4a614a1），`"新增"` 事件不触发 |
 | `collect_stale_card_curated(root)` | 精化时效复核（卡牌）：数据源 `data/card_changes.json`，block_id 按 `card_{id}_{name}` 前缀反解卡牌 id |
 | `GENERIC_HERO_NAMES` | 泛指/占位武将名 `{"通用", "—", "众多武将"}`，校验与 UI 共用 |
 | `_maybe_int(value)` | 容错 `int()`：解析失败返回 `None`，审计对坏计数降级提示不自身抛异常 |
@@ -985,3 +985,12 @@ TASKS: list[dict] = [
 - P2 审查清理（`1d96a85`）：`rag_maintenance_panel.py` 删除生产零调用的单数版 `_refinement_focus_query()`（已被逐站导航所用复数版 `_refinement_focus_queries` 取代，-6 行）并补 `_corpus_stale_suffix` 三分支直测，生产行为不变
 - 公告域消费粒度、技能拆分、公告解析等变更记录于 [`./module_data.md`](./module_data.md) / [`./module_scraper.md`](./module_scraper.md) / [`./module_ui.md`](./module_ui.md)
 - `src/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/scripts/` 语料构建链本轮无代码变更
+
+## 本轮文档校准（2026-12-07）
+
+自基线 `99d0d78`（2026-12-01）以来共 4 个代码提交（12-02 至 12-03，至 `a5eca65`），本模块受影响项：
+
+- **`audit_service.collect_stale_curated` 改按有效技能名分流兜底**（`4a614a1`，见 §精化时效复核）：时间轴事件的技能级键不再手工从 `skills` 列表逐条提取，改消费 `hero_timeline.event_skill_names(event)`（公共函数，4a614a1 公开并修复 `skill=None` 被转字面量 `"None"` 的优先级缺陷）；分流条件由「`skills` 列表非空」改为「有效技能名列表非空」——`skills` 非空但条目全为空串/None（司马懿原异常事件、A 类快照属性调整事件）的变更事件此前两头都不落（技能级收不到可用键、武将级兜底不触发），司马懿「忍」精化过期在知识库维护页静默漏报，现正确落入武将级 `curated_stale_possible` 兜底。`audit_service.py` 行数预算 574 → 572（棘轮登记）
+- **发版门禁 RAG 指纹双端校验**（`4e86393`，工具链变更记录于 [打包发版指南.md](../../打包发版指南.md) 与 [`./summary.md`](./summary.md)）：`verify_rag_index_consistency` 同步核验集合 `encoder_fingerprint` 与当前编码器一致并写入发版清单；`verify_rag_artifacts` 只读 sqlite3 复核包内 `chroma.sqlite3` 指纹与包内 `model.onnx` 匹配——拦截 `--skip-build` 路径漏放旧版缺指纹或异源索引，对齐 `3c19e7e` 建立的「语料-索引-编码器同源」契约
+- 公告解析加固（`ac7ef30` / `4a614a1`）的爬虫侧正则变更记录于 [`./module_scraper.md`](./module_scraper.md)、时间轴侧 `event_skill_names` 记录于 [`./module_data.md`](./module_data.md)
+- `src/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/scripts/` 语料构建与元规则链路本轮无代码变更

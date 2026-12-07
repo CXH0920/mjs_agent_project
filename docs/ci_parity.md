@@ -16,6 +16,12 @@
 | report-only | vulture、pyright（continue-on-error，不阻断） | 同左 |
 | pytest | `-n auto --timeout=60 --timeout-method=thread` | 同左（另配 basetemp） |
 
+pytest 运行细节：
+
+- `--basetemp=.tmp_test/pytest-tmp` 已写入 `pyproject.toml` 默认参数，`tests/conftest.py` 兜底创建父目录。
+- 超时线程栈转储到 `.tmp_test/timeout_dumps/pytest-timeout-<pid>.log`，本地保留 7 天自动清理。
+- CI 上 xdist worker 原生崩溃类失败（SIGSEGV）按日志签名串行重跑一次兜底（`verify.yml` 的 Test 步骤）。
+
 ## CI 侧会跳过的用例（本地不跳）
 
 | 用例 | 跳过原因 | 证据 |

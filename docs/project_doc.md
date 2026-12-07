@@ -1,9 +1,9 @@
 # 名将杀 Agent — 项目细节文档
 
-> 代码基线：2026-12-01（`99d0d78`）
+> 代码基线：2026-12-07（`a5eca65`）
 > 项目路径：`G:\py_savepoint\test_project`  
 > 远程仓库：`gitee.com:chen-xianghao920/test_project.git`  
-> 文档日期：2026-12-01
+> 文档日期：2026-12-07
 > 事件归档：[PaddleOCR 优化事件归档](ocr_optimization_event.md)
 
 ---
@@ -36,16 +36,19 @@
 - [二十四、新鲜度胶囊监测项可配置](#二十四新鲜度胶囊监测项可配置2026-11-21-基线新增)
 - [二十五、公告全不勾零消费与维护台双运行器互斥](#二十五公告全不勾零消费与维护台双运行器互斥2026-11-21-基线新增)
 - [二十六、公告链路收口、技能拆分语义恢复与轮询探测去抖](#二十六公告链路收口技能拆分语义恢复与轮询探测去抖2026-12-01-基线新增)
+- [二十七、官网接口榜单导入、公告解析加固与发版门禁加固](#二十七官网接口榜单导入公告解析加固与发版门禁加固2026-12-07-基线新增)
 
 ---
 
-## 当前代码基线与业务不变量（2026-12-01）
+## 当前代码基线与业务不变量（2026-12-07）
 
 > 本节的粗体小节按提交时间倒序追加；2026-10-11（`2081b5b`）之前的描述对应历史基线，
 > **公告全不勾零消费与维护台双运行器互斥（2448bc7 / 6a9a35d / f27dfe3）** 及其后各小节为
 > 2026-10-12 至 11-21 新增，**公告链路收口、技能拆分语义恢复与轮询探测去抖
 >（1d96a85 / 32cc939 / 195f212 / 78d98e2 / 5747bae / 4ed102b / a2eee24 / 99d0d78）** 为
-> 2026-11-22 至 12-01 新增，与后续各章冲突时以本节为准。
+> 2026-11-22 至 12-01 新增，**官网接口榜单导入、公告解析加固与发版门禁加固
+>（ac7ef30 / 4a614a1 / 4e86393 / 8d8bd62 / a5eca65）** 为 2026-12-02 至 12-07 新增，
+> 与后续各章冲突时以本节为准。
 
 本节优先于后续历史性描述，用于维护时快速确认当前代码的边界和主调用链。项目是 PySide6 桌面辅助工具：UI 负责交互与信号编排，`src/business/` 按 `fetching`、`emulator`、`recognition`、`analysis`、`maintenance`、`card_sync` 分隔 QProcess、ADB、OCR、分析和维护工作流（竞态守卫统一走 `recognition/session_guard.py` 三原语，连接域经 `emulator/capture_connection.py` 的 `CaptureConnectionManager` 承载，支持模拟器 ADB 与官方 PC 客户端双形态图像源），`src/scraper/` 负责官网与 AI 数据生成及卡牌百科手牌库抓取，`src/data/` 提供 JSON 持久化和内存模型（含 `card_sync_store` 卡牌快照与变更记录持久化），`src/business/freshness.py` 提供数据新鲜度判定核心，`src/business/rag/corpus_freshness.py` 提供语料新鲜度判定单一事实源（task_states / index_state / stale_summary，1acaa76）。
 
@@ -59,7 +62,7 @@
 | 数据管理 | `MainWindow._open_data_management()` | `DataManagementDialog` -> 输入"清空"确认 -> `DataManagementService` 备份 -> 批量保存/失败恢复 | 清空攻略和/或相性，保留时间戳备份并刷新关联页面 |
 | 备份恢复 | 「数据」菜单 → `BackupRestoreDialog` | `backup_restore_service.list_snapshots()` -> 选择快照 -> `preview_diff()`（当前文件 + 最近快照键级差异）-> `restore()`（先 `snapshot_to_backups()` 自快照 -> 原子写替换） | 浏览 `data/backups/` 自动快照，预览键级差异后一键恢复；恢复前自快照实现双向可回退；坏备份在预览与恢复两侧都拒绝；跨文件引用组默认整组恢复到同一时间点 |
 | 首启向导 | `main.py` 启动流 / 「帮助」→ 重看首启引导 | `should_show_state()` -> `OnboardingDialog`（段 1 环境自检 -> 段 2 模拟器连接与分辨率体检 -> 段 3 试识别）-> 失败时 `onboarding_fixes` 提供唯一可点修复动作 -> `mark_step()` / `mark_skipped()` 落 `config/.onboarding_state.json` | 三段体检每步失败给出唯一可点修复动作；界面明示"本工具只读屏幕，不操作游戏"；跳过/完成后不再自动弹出，版本升版则重弹 |
-| 官方榜单导入 | `MainWindow._open_official_data_import()` | 暂停自动轮询 -> `OfficialDataImportDialog` 有序多选 -> `CaptureService.submit_official_import()` -> `OcrWorker` 队列 -> `OfficialDataImportService.import_pages()` -> `official_board_parser` 新旧版式识别/行分割/数字模板 + 排名顺序校验 + 名称兜底 | 与常规 OCR 共享同一 `OcrWorker` 的 FIFO 队列（互斥由 `OcrService._import_busy` 串行化，并非独占 worker）；2v2 各页左右表分别合并到胜率、出场排行 CSV，放逐榜按页内左右顺序合并，全部校验后覆盖并生成带来源页的待复核数据 |
+| 官方榜单导入 | `MainWindow._open_official_data_import()` | 对话框双页签分流（8d8bd62）：**图片导入**——暂停自动轮询 -> `OfficialDataImportDialog` 有序多选 -> `CaptureService.submit_official_import()` -> `OcrWorker` 队列 -> `OfficialDataImportService.import_pages()` -> `official_board_parser` 新旧版式识别/行分割/数字模板 + 排名顺序校验 + 名称兜底；**官网接口导入**——`OfficialApiImportService.import_latest()` -> 守护线程 `fetch_latest_hero_rankings()`（actapi JSON API 三段拉取 + 结构门禁）-> `build_outputs()` -> 名称词表门禁 -> 写前快照 + 原子写 + 逐组 `notify_official_outputs_written()` | 图片链路与常规 OCR 共享同一 `OcrWorker` 的 FIFO 队列（互斥由 `OcrService._import_busy` 串行化，并非独占 worker）；官网链路不占 OCR worker，先全量校验再落盘（任一门禁不过不写任何文件）；两链路产出同一组 5 份榜单 CSV、下游零感知；2v2 各页左右表分别合并到胜率、出场排行 CSV，放逐榜按页内左右顺序合并，图片链路全部校验后覆盖并生成带来源页的待复核数据 |
 | 截图与 OCR | 推荐页操作或 `OcrService.poll_tick` | `PollCoordinator` → `CaptureService` →（`CaptureConnectionManager` 按连接形态）`AdbCapture.screencap_full()`/`screencap_raw()`（模拟器 ADB）或 `PcClientCapture.screencap_full()`（官方 PC 客户端 WGC+BitBlt）→ `OcrWorker` → 模板匹配 → `GeneralRecognizer`（含 B2 复核） | 将识别结果分发到推荐页或对局攻略页；整帧指纹检测闲置（连续 5 分钟无变化自动暂停，交互恢复）并服务帧静止整拍跳过（画面未变且上一拍同任务集全部拒识时不重复识别）；冷却期以仅模板匹配探测跟踪页面状态，拒识提前解除冷却；双形态图像源对下游管线无感复用 |
 | 数据浏览与编辑 | `HeroBrowser` | `HeroListPanel` -> `HeroDetailPanel` -> `DataMutationService` -> Manager 保存 | 创建备份后写入对应 JSON，并在失败时恢复 |
 | 巅峰赛选将 | `PeakSelectPanel._on_toggle_watcher()` | `PeakSelectWatcher.start()`（会话制挂起 + 清冷却 + 持有锁 + 作废在途轮询）-> 每 1.5s `_do_work()` -> `CaptureService.capture_for_poll()` -> `detect_selection_cards()` -> SessionGuard 世代校验 -> `CaptureService.submit_ocr_task()` -> `parse_pool()` -> `pool_updated`；候选期卡数回升拍扣住一拍复核（过场坏帧拦截）；`_refresh_resolutions()` 逐拍内容验证人工确认（宽限淘汰）；牌面退出两拍后 `board_exited` -> 主窗口衔接激活对局攻略页；`confirm_pending` 含牌面在位守卫；图片导入前校验旧人工确认 | 实时识别 2v2 牌面，展示候选池、禁选建议、实战配队；会话期间 `hero_selection` 持续挂起，仅 `stop()` 时恢复全部标准任务；停止/牌面退出时经 `_clear_session_state` 清空确认表与牌面引用 |
@@ -93,6 +96,8 @@ OCR 工作由一个 `OcrWorker` 串行队列执行。`OcrService` 管理轮询�
 **OCR 双套件引擎（B1，2026-10 切换）**：主引擎为 RapidOCR/PP-OCRv6-small（ONNX，随 rapidocr wheel 内置）；对未决识别槽位，`GeneralRecognizer` 调用 `engine_loader.get_recheck_ocr_engine()` 惰性加载复核引擎——与主引擎互为异构（主 v6 时复核 v4-mobile，v4 三件套经 `src/scripts/fetch_recheck_models.py` 从官方清单预取），在候选闭包内做二次确认。设备固定 CPU（GPU 已否决），det 参数显式 `limit_type=max/limit_side_len=960` 与生产画布同口径，ORT 线程钉为 `MUMU_OCR_CPU_THREADS`。配置参数 `MUMU_OCR_RECHECK_ENABLED`（默认 false）控制复核开关、`MUMU_OCR_PRIMARY_ENGINE`（默认 v6，可切 v4 作回滚档）控制主引擎。paddle/paddleocr 已全量退役。设计文档：`docs/design/ocr_engine_upgrade_eval.md`。
 
 **轮询闲置自动暂停（2026-09 新增）**：`frame_fingerprint.py` 对整帧降采样为 32×18 灰度指纹（576 字节），MAD 阈值 3.0 判定画面是否变化。`PollCoordinator` 在闲置暂停 5 分钟（`IDLE_PAUSE_MINUTES=5`）后自动暂停轮询，用户交互（点击导航、打开配置等）触发恢复。配置参数 `MUMU_OCR_POLL_IDLE_PAUSE`（默认 true）控制开关。阈值校准工具：`src/scripts/calibrate_idle_threshold.py`。
+
+**官网接口榜单导入、公告解析加固与发版门禁加固（2026-12-02 至 12-07 新增，ac7ef30 / 4a614a1 / 4e86393 / 8d8bd62 / a5eca65）**：① **官方数据导入官网接口模式**（8d8bd62）——新增 `src/scraper/official_source/hero_ranking.py`（162 行，actapi.ztgame.com/v1/mjs/GeneralMode 公开 JSON API，modes → periods → rankings 三段串行均经 `crawler.fetch` 复用如实 UA/robots 校验/重试；板块按名称匹配楚汉争霸/巅峰楚汉/武将放逐而不写死 mode_id，期数取 `default_period_id` 即官网默认展示的最新一期；errCode≠0、缺板块、缺榜、空榜、排名非法或重复、武将名为空、胜率榜缺 rate 或超出 0~1 任一发生即整批中止）与 `src/business/official_api_import_service.py`（158 行，`OfficialApiImportService` 守护线程内拉取 → `build_outputs` 构造与图片导入同构产物 → 名称门禁 → 写盘联动，结果经信号回 GUI 线程；先全量校验再落盘，词表按次加载非启动快照——同一会话内公告更新武将后无需重启即可过门禁；写盘逐组调 `notify_official_outputs_written`，合并成一次通知会漏标推荐指数待重建；中途 OSError 明示已/未更新文件）；官方数据导入对话框改「图片导入 / 官网接口导入」双页签（默认图片页，原链路不变），忙碌禁页签切换与关闭，组合根 `AppServices` 新增应用级共享实例；数据新鲜度芯片榜单建议文案改「建议通过「官方数据导入」更新最新榜单」。② **公告解析三处加固**（ac7ef30 / 4a614a1）——`STANDARD_HERO_NAME_RE`（2-10 字中文/间隔号）统一常规武将名形态，活动/联动模式武将（「《三国》刘备」）不入 `matched_heroes` 且调整章节非标准块头整块跳过防技能串位（全活动公告空匹配沿用 `mark_ready_if_updated` 收口，武将新鲜度不再被本地永远无法同步的活动武将压黄）；`BOND_ADJUST_RE` 截断「（羁绊调整）」子块（先收尾上一技能再置空 current，防覆写前一名武将技能原文——269 公告祝融夫人、285 公告司马懿两起实证）；`SKILL_NAME_LINE_RE` 改首字汉字 1-10 字兼容单字技能名（司马懿「忍」）。③ **精化审计分流兜底**（4a614a1）——`hero_timeline._event_skill_names()` 公开为 `event_skill_names()` 并修复三元表达式优先级缺陷（`skill=None` 被转字面量 `"None"`），`audit_service.collect_stale_curated` 分流条件由「skills 列表非空」改为「有效技能名列表非空」：列表非空但全为空串/None 的变更事件此前两头都不落（技能级收不到键、武将级兜底不触发），司马懿「忍」精化过期静默漏报，现正确落入 `curated_stale_possible`。④ **发版脚本加固**（4e86393）——release.py `RUNTIME_ARTIFACTS` 补齐五类运行时残留、新增交付目录顶层白名单断言（仅 `mjs_agent.exe` 与 `_internal/`）并在 purity_check / smoke_test 收尾 / make_zip 前三重把关；烟雾测试预置免责声明已接受状态（`_stage_smoke_disclaimer`，非交互 22 秒 smoke 不再被模态框阻塞）；发版流程接入 RAG 编码器指纹双端校验（`verify_rag_index_consistency` 核验集合指纹写入清单、`verify_rag_artifacts` 只读 sqlite3 复核包内 chroma.sqlite3 与 model.onnx 匹配，拦截 `--skip-build` 漏放异源索引）；mjs_agent.spec 补排开发机个人状态文件与显式收集 `windows_capture`。⑤ `char_info_cache.json` 437 → **472** 字（补齐 11 名新武将 16 字并折入 19 个运行期误读字）。详见第二十七章。
 
 **公告链路收口、技能拆分语义恢复与轮询探测去抖（2026-11-22 至 12-01 新增，1d96a85 / 32cc939 / 195f212 / 78d98e2 / 5747bae / 4ed102b / a2eee24 / 99d0d78）**：① **公告消费按实际落盘武将收口**（78d98e2）——指定采集子进程保存 `heroes.json` 后输出 `[写入武将] id,...` 回报行（父进程 `_WRITTEN_LINE_RE` 行首锚定解析——子进程日志与 print 共用 stdout，不能依赖它是最后一行；紧随保存输出，其后头像下载可能异常退出，已写盘数据不应被当作未更新），`HeroFetchService` 解析为 `written_hero_ids` 并维护 `requested_hero_ids`（`_start_process` 每轮启动清空，防残留让无关采集算出假「未更新」），协调器 `_split_written()` 只按实际写入的武将消费公告/差异/基线（未回报时全部不消费），未写入武将 toast + 日志说明；配套 `incremental.run()` 替换模式改 `replace_ids ∩ validated_ids` 只删校验通过者（解析/校验失败武将保留本地旧记录——只是没更新，不是下架）。② **公告解析与状态机收口**（99d0d78）——`NEW_HERO_LINE_RE` 新增可选括号说明组（「刘裕（战令武将）」形态取裸名，第九赛季公告战令/大将军武将不再漏采）；`mark_ready_if_updated()` 对有武将章节但 `matched_heroes` 为空的 PENDING 公告直接置 APPLIED（无可等变更与可消费对象，横幅不再常驻）。③ **检查失败不覆盖已知差异**（4ed102b）——`_on_check_finished()` 仅 `baike_ok=True` 才更新 `_last_diff`：百科没取到的检查 diff 是空占位，按空覆盖会清空内存清单并让横幅指纹记 0，下次成功检查差异「变多」会把已关闭横幅自己顶回来。④ **确认框提示口径统一**（a2eee24）——全不勾 toast 统一「本次未更新任何武将，下次检查仍会提示。」按 `official_ok` 加前缀、按候选 `content_hash` 可达性加忽略指引（候选出现恰因百科已更新，提示不得说成「百科尚未同步」）；副标题忽略指引仅在入口可用时出现；详情按钮初始禁用、按选中候选 `official_full` 启用（无官网全文时差异页只剩本地一侧会被误读为「官网删光了」，`_show_detail` 禁用入口双击不绕过）；忽略按钮 `official_ok` + `content_hash` 双门控。⑤ **技能拆分语义恢复**（5747bae）——`split_skill_desc` 正文改先攒 `current_parts`、攒到内容才写 `sections`（同名标题后者有正文才覆盖、无正文不清空），段边界切片 `_BR_SPLIT_RE` 扩为 `_BLOCK_SPLIT_RE`（`<p>` 开标签可带属性 + `<br>`，标题的 `<p>` 前夹游离文字时标题词不再粘进正文片）。⑥ **轮询探测去抖**（a2eee24）——冷却期探测拒识改连续 `PROBE_LEAVE_CONFIRM_TICKS = 2` 拍才解除冷却（单拍拒识可能只是弹窗/动画短暂遮挡），帧静止整拍跳过为确认拍让路（`_last_probe_rejected` 例外不跳过）。⑦ **维护台与判定健壮性**——`SuggestController.stray_result_ready` 迟到结果隔离（取消轮结果不计新一轮进度/不回填编辑框，a2eee24）；`corpus_freshness.task_states()` 源/输出 mtime 改 `stat()` 一步取 + `FileNotFoundError` 捕获（exists→stat 两步缝隙会撞 UI 入口，32cc939）；范围按钮魔法索引解耦 `_scope_buttons`（195f212）、单数版 `_refinement_focus_query` 死代码删除（1d96a85）；监测项守卫只数可判项（corpus 不计入「至少一项」）+ 非 UTF-8 config.env 写回单独提示（78d98e2）。详见第二十六章。
 
@@ -3918,3 +3923,66 @@ Qt6 对 `FailedToStart` 只发 `errorOccurred`、**不发** `finished`。`Script
 | `announcement.py` | 748 行 | 750 行 |
 | `hero_fields.py` / `incremental.py` | 255 / 340 行 | 257 / 347 行 |
 | 测试文件 / `test_*` 函数 | 194 / 2397 | 194 / 2431（净增 56 例，无新增文件） |
+
+---
+
+## 二十七、官网接口榜单导入、公告解析加固与发版门禁加固（2026-12-07 基线新增）
+
+本节记录基线 `99d0d78`（2026-12-01）→ `a5eca65`（2026-12-07）共 4 个代码提交（`ac7ef30` / `4a614a1` / `4e86393` / `8d8bd62`；`a5eca65` 为纯测试提交，一并计入基线）的增量，与前文冲突时以本节为准。
+
+### 27.1 官网榜单接口采集（hero_ranking.py，8d8bd62）
+
+官网「武将胜率」专题页（`mjs.ztgame.com/act/wjsl/`）的数据源是 actapi.ztgame.com 的公开 JSON API（`/v1/mjs/GeneralMode`，无鉴权、响应信封 `{errCode, errMsg, data}`，`errCode==0` 视为成功）。`hero_ranking.py`（162 行）替代「截图 + OCR」拿到结构化榜单：
+
+```
+fetch_latest_hero_rankings()
+  -> _api_get("modes") -> parse_mode_ids()      # 板块列表 → {名称: mode_id}，缺任一目标板块报错
+  -> [每板块] _api_get("periods", mode_id) -> parse_default_period()   # → (default_period_id, 起止日期)
+  ->         _api_get("rankings", mode_id, period_id) -> parse_boards() → _parse_entries()
+  -> [{mode_name, period_id, period_range, boards: {榜单标题: 条目}}]
+```
+
+设计要点：**板块按名称匹配**（楚汉争霸/巅峰楚汉/武将放逐，不写死 mode_id——板块列表可能增删）；**期数取 `default_period_id`**（官网默认展示的最新一期，不在期数列表内即报错）；**字段不齐是常态**（dynasty/image_url 仅前三名有，只取 rank/general_name/rate）；**整批中止纪律**（errCode≠0、缺板块、缺榜、空榜、排名 <1 或重复、武将名为空、胜率榜缺 rate 或超出 0~1 任一发生即抛 `HeroRankingFetchError`，文案自带「未写入任何数据」承诺）。三段请求均经 `crawler.fetch`，复用如实 UA、robots.txt 逐 URL 校验与重试；`_field()` 类型校验单独排除 bool（int 子类）。
+
+### 27.2 官网榜单接口导入编排（OfficialApiImportService，8d8bd62）
+
+`src/business/official_api_import_service.py`（158 行）编排「拉取 → 名称校验 → 覆盖正式 CSV → 跨仓储联动」，与图片导入（`OfficialDataImportService`）产出**同一组 5 份正式榜单 CSV**（文件名与列头复用 `LAYOUTS`），下游零感知：
+
+- **线程边界**：`import_latest()` 起守护线程 `_run_import`，`is_busy` 供对话框忙碌判定与关窗拦截；结果只经 `progress` / `completed` / `failed` 信号回 GUI 线程。`ValueError` / `RuntimeError` 自带可操作文案直接透出，其余未预期错误只给兜底提示。
+- **先全量校验再落盘**：`build_outputs()` 把官网榜单转为与图片导入同构的 `{文件名: {columns, records}}`（胜率格式化为 xx.xx%；榜单标题与 `LAYOUTS` 输出文件按面板下标配对——面板 0 为胜率/放逐榜、面板 1 为出场榜，放逐榜两栏合写同一文件 zip 随短侧结束），随后 `HeroNameResolver.validate_output_names()` 名称门禁；任一失败不写任何文件。名称门禁错误含「存在未确认武将」时追加「请先通过『检查公告更新』同步武将数据后重试」指引。
+- **词表按次加载**：`HeroNameResolver` 按次构造而非启动时快照——同一会话内经「检查公告更新」新增武将后无需重启即可过门禁。
+- **逐组联动**：写盘按 2v2/巅峰赛/放逐三组逐组调 `notify_official_outputs_written(group)`——该通知以「本次输出不含巅峰赛胜率榜」判定是否标记推荐指数待重建，五份文件合并成一次调用会漏标。
+- **写盘纪律与失败明示**：`_write_official_csv()` 写前快照（`snapshot_to_backups`）+ 整体序列化 + `atomic_write_text` 原子覆盖，与图片导入同纪律（图片导入侧方法为私有且该文件行数预算已满，故此处自带而非抽共享函数）；各文件即写即生效，中途 OSError 报错明示已更新与未更新文件（`PermissionError` 附加「文件可能正被其他程序占用」），重试即可补齐。
+
+**UI 接线**：官方数据导入对话框改「图片导入 / 官网接口导入」双页签（`QTabWidget`，`_API_TAB_INDEX=1`），默认停在图片导入、原图片链路不变；官网页说明文案标注数据来源与三板块榜单清单。`_start_import()` 按页签分流：官网页 `_start_api_import()` 禁用页签 + 不定进度，完成 Toast `_format_api_summary()` 显示数据期与各板块各榜条数（单榜板块不重复榜单标题）并提示推荐指数待重建；失败弹可操作原因、页签恢复、停留本页可直接重试。忙碌时禁用页签切换，`reject()` 拦截扩展为 `image_running or api_import_service.is_busy`。服务为应用级共享单例：`AppServices.__init__` 构造并纳入 `setParent` 清单，`DialogCoordinator.open_official_data_import()` 注入对话框；信号随对话框建立/销毁连接（`finished → _disconnect_api_signals`）。数据新鲜度芯片榜单过期建议同步改「建议通过「官方数据导入」更新最新榜单」。
+
+### 27.3 公告解析三处加固（ac7ef30 / 4a614a1）
+
+- **常规武将名形态统一**（ac7ef30）：`STANDARD_HERO_NAME_RE = ^[\u3400-\u4dbf\u4e00-\u9fff·]{2,10}$` 统一「2-10 字中文/间隔号」口径，`NEW_HERO_LINE_RE` 同源派生并自 2-8 放宽至 2-10，新增与调整两章节共用。背景：活动/联动限定武将（「《三国》刘备」「《三国》曹操」）不在官网百科中，本地永远无法同步——`classify_hero_related()` 不再把它们计入 `matched_heroes`（避免公告常驻待更新、武将新鲜度被压黄）；`_extract_adjust_events()` 保持 `CHANGE_RE` 宽泛匹配识别**块头边界**（先收尾上一武将），名称经 `STANDARD_HERO_NAME_RE` 放行才开启武将块，非标准名块头显式置空 `current` 整块跳过——避免活动武将的技能名与修改前后描述**串位**挂到前一名常规武将名下（真实公告 269 的串位已用内存模拟实证）。全活动武将公告 matched 为空时沿用 `mark_ready_if_updated` 收口为已处理。
+- **羁绊调整子块截断**（4a614a1）：官方在【武将调整】章节夹带羁绊变更时固定以「（羁绊调整）」等括号标注（兼容全/半角括号），羁绊不属于单武将技能——`BOND_ADJUST_RE` 命中时先收尾上一技能再显式置空 `current` 跳过整块，解决羁绊修改前后描述直接覆写前一名武将技能原文的问题（269 公告祝融夫人「赤黎飞刃」、285 公告司马懿被「卧龙冢虎（羁绊调整）」覆盖）。
+- **单字技能名兼容**（4a614a1）：调整章节独立技能名行正则 `SKILL_NAME_LINE_RE` 改为首字须为汉字的 1-10 字中文/间隔号（排除孤立间隔号误匹配），兼容全库唯一单字技能名（司马懿「忍」），此前漏识并退化为 `skill=""` 条目。
+
+### 27.4 精化审计分流兜底（4a614a1）
+
+- **`hero_timeline.event_skill_names()` 公开**：原私有 `_event_skill_names()` 公开为公共函数并修复三元表达式优先级缺陷——`entry={"skill": None}` 时 `entry or ""` 恒为 dict（绕过 `or ""`），`str(None)` 被转成字面量 `"None"`；改写为 `raw = entry.get("skill") if isinstance(entry, dict) else entry` 后再 `str(raw or "").strip()`。`stamp_guide_block()` 内部调用同步改名（防误命中 "None" 的用例同步补充）。
+- **`audit_service.collect_stale_curated` 分流**：技能级键不再手工从 `skills` 列表逐条提取，改消费 `event_skill_names(event)`；武将级兜底触发条件由「`skills` 列表为空」收紧为「有效技能名列表为空」。修复背景：`skills` 非空但条目全为空串/None（司马懿「忍」的原始异常事件、A 类快照属性调整事件）的变更事件此前**两头都不落**——技能级收不到可用键、武将级兜底又不触发，司马懿「忍」精化过期在知识库维护页静默漏报；现正确落入 `curated_stale_possible` 触发整将复核提示。`audit_service.py` 574 → 572 行。
+
+### 27.5 发版脚本与打包规格加固（4e86393）
+
+- **运行时残留清理与纯净度门禁**（release.py）：`RUNTIME_ARTIFACTS` 补齐 debug.log / mjs_rapidocr_models / screenshot_data / .rag_state.json / .rule_doc_snapshot.json 五类；新增交付目录顶层白名单断言（仅允许 `mjs_agent.exe` 与 `_internal/`），未知残留硬拦截，在 `purity_check`、`smoke_test` 收尾与 `make_zip` 前三重把关；`_internal/config` 与 `_internal/data` 的禁含状态文件建立硬拦截。
+- **烟雾免责预置**：`_stage_smoke_disclaimer()` 在烟雾测试启动前预置当前版本免责声明已接受状态——src/main.py 免责声明模态框先于 MainWindow 与 `MJS_ONBOARDING_FORCE=1` 执行，非交互 22 秒 smoke 必被阻塞失败；预置纳入 try/finally 全程保护，结束后连同进程树与 `config/` 一并清理并断言顶层纯净，不在生产代码留跳过后门。
+- **RAG 指纹双端校验**（对齐 3c19e7e 契约）：`verify_rag_index_consistency` 同步核验集合 `encoder_fingerprint` 与当前编码器一致并写入发版清单；`verify_rag_artifacts` 经只读 sqlite3 复核包内 `chroma.sqlite3` 指纹与包内 `model.onnx` 匹配——拦截 `--skip-build` 路径漏放旧版缺指纹或异源索引。
+- **mjs_agent.spec**：config excludes 补排 `.disclaimer_state.json` / `.onboarding_state.json` / `*.tmp`；DATA_NAMES 补排 `ocr_name_pending_stats.json` / `ocr_confusion_overrides.json` / `baike_ignore.json` / `official_import_pending.json`——开发机个人状态不再随首启部署污染新用户初始环境；hiddenimports 显式声明 `windows_capture`（函数内延迟导入的原生 .pyd 必被收集）。
+- **eval_gate staging**：临时 staging 补入 `data/rag_corpus` 消除 `eval_rule_faqs` 读取 retriever.blocks 时的缺语料告警；finally 清理可能新生成的 `logs/` 与变空的 `data/` 目录，`--no-smoke` 路径不再残留进 zip。
+
+### 27.6 本轮基线数字口径（2026-12-01 → 2026-12-07）
+
+| 项 | 2026-12-01 | 2026-12-07 |
+|---|---|---|
+| 提交数 | 基线 | +5（`ac7ef30` / `4a614a1` / `4e86393` / `8d8bd62` / `a5eca65`） |
+| `announcement.py` | 750 行 | 764（ac7ef30）→ 772 行 |
+| `audit_service.py` | 574 行 | 572 行 |
+| `official_data_import_dialog.py` | — | +100 行（双页签） |
+| 新增文件 | — | `hero_ranking.py`（162 行）/ `official_api_import_service.py`（158 行） |
+| `char_info_cache.json` | 437 字 | 472 字 |
+| 测试文件 / `test_*` 函数 | 194 / 2431 | 196 / 2469（新增 `test_hero_ranking` / `test_official_api_import_service`，扩展对话框与服务用例） |
