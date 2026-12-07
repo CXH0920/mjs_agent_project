@@ -5,11 +5,15 @@ import hashlib
 import json
 import os
 import sqlite3
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import release
 from src.config.disclaimer_state import should_show as should_show_disclaimer
+from src.rag import embedder as embedder_mod
+from src.rag import indexer as indexer_mod
 
 
 def _make_clean_dist(tmp_path: Path) -> Path:
@@ -39,6 +43,18 @@ def _make_chroma_db(path: Path, fingerprint: str | None) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def _patch_rag_index(monkeypatch, *, metadata: dict) -> None:
+    """打桩项目侧索引门禁的外部依赖：假 chromadb 集合（5 块）+ 语料 5 块
+    + 当前编码器指纹。门禁经 PersistentClient 读集合的 count/metadata，不走
+    sqlite 直读，故不能复用 _make_chroma_db；块数两侧同取 5，用例只落在指纹分支。"""
+    coll = SimpleNamespace(count=lambda: 5, metadata=metadata)
+    client = SimpleNamespace(get_collection=lambda name: coll, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "chromadb",
+                        SimpleNamespace(PersistentClient=lambda path: client))
+    monkeypatch.setattr(indexer_mod, "load_all_blocks", lambda: [None] * 5)
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:abc123def456")
 
 
 def test_scan_apikey_passes_clean_tree(tmp_path):
@@ -179,6 +195,36 @@ def test_verify_rag_artifacts_checks_bundled_fingerprint(tmp_path, monkeypatch, 
         release.verify_rag_artifacts()
     assert ei.value.code == 1
     assert "指纹不匹配" in capsys.readouterr().out
+
+
+def test_verify_rag_index_consistency_passes_when_fingerprint_matches(monkeypatch):
+    # 完整发版与 --skip-build 共用的项目侧校验：同源时放行并回传 manifest 素材
+    _patch_rag_index(monkeypatch, metadata={"encoder_fingerprint": "onnx:abc123def456"})
+
+    assert release.verify_rag_index_consistency() == (5, "onnx:abc123def456")
+
+
+def test_verify_rag_index_consistency_dies_on_missing_fingerprint(monkeypatch, capsys):
+    # 旧版本构建的无指纹索引：运行期检索会拒绝服务，--skip-build 不重建，必须终止
+    _patch_rag_index(monkeypatch, metadata={})
+
+    with pytest.raises(SystemExit) as ei:
+        release.verify_rag_index_consistency()
+    assert ei.value.code == 1
+    assert "缺少编码器指纹" in capsys.readouterr().out
+
+
+def test_verify_rag_index_consistency_dies_on_fingerprint_mismatch(monkeypatch, capsys):
+    # 换过编码器未重建索引：终止，报错带两侧指纹以便判断是哪一侧过期
+    _patch_rag_index(monkeypatch, metadata={"encoder_fingerprint": "onnx:oldenc00000"})
+
+    with pytest.raises(SystemExit) as ei:
+        release.verify_rag_index_consistency()
+    assert ei.value.code == 1
+    out = capsys.readouterr().out
+    assert "指纹不匹配" in out
+    assert "onnx:oldenc00000" in out
+    assert "onnx:abc123def456" in out
 
 
 def test_spec_excludes_and_hiddenimports_stay_in_sync_with_release():
