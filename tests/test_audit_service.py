@@ -174,3 +174,31 @@ def test_curated_stale_issue_carries_structured_target(tmp_path: Path) -> None:
         "level": "skill", "hero": "诸葛亮", "skill": "观星",
         "curated_at": "2026-10-01", "changed_at": "2026-11-05",
     }]
+
+
+def test_audit_summary_reports_stale_hero_corpus(tmp_path: Path) -> None:
+    """武将语料落后于 heroes.json → hero_corpus_stale 条目（结构化命中清单，无跳转页签）。
+
+    落后的语料块在 RAG 注入时会盖住最新技能描述，而 mtime 判定只有源文件
+    变得更晚才报——逐块比对才有确证。
+    """
+    root = _make_root(tmp_path / "proj", [
+        {"id": 1, "name": "曹操", "skills": [{"name": "奸雄", "description": "新描述"}]},
+    ])
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json", [
+        {"block_id": "hero_1_skill_奸雄", "hero": "曹操", "skill": "奸雄", "description": "旧描述"},
+    ])
+    issue = next(i for i in audit_summary(root) if i.kind == "hero_corpus_stale")
+    assert issue.target == [{"reason": "changed", "hero": "曹操", "skill": "奸雄"}]
+    assert issue.target_tab == ""                      # 处置是重建语料，无定位目标
+    assert "重建武将语料" in issue.message and "曹操/奸雄" in issue.message
+
+
+def test_audit_summary_no_stale_hero_corpus_when_in_sync(tmp_path: Path) -> None:
+    root = _make_root(tmp_path / "proj", [
+        {"id": 1, "name": "曹操", "skills": [{"name": "奸雄", "description": "描述"}]},
+    ])
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json", [
+        {"block_id": "hero_1_skill_奸雄", "hero": "曹操", "skill": "奸雄", "description": "描述"},
+    ])
+    assert not any(i.kind == "hero_corpus_stale" for i in audit_summary(root))

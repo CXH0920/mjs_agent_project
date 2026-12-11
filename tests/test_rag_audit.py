@@ -90,3 +90,21 @@ def test_orphan_category_keys_reported(root: Path) -> None:
     assert "分类表引用未知武将 2 个" in text
     assert "贾诩(限定)" in text
     assert "赵姬妾→刘弗陵" in text
+
+
+def test_audit_corpus_staleness_reports_each_reason(root: Path) -> None:
+    """武将语料落后于 heroes.json：按文本过期/缺失/多余分列提示（fixture 武将无 id，块 id 取 0）。"""
+    assert rag_audit.audit_corpus_staleness(root) == []   # 语料未构建 → 不误报
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json", [
+        {"block_id": "hero_0_skill_清谈", "hero": "乐广", "skill": "清谈", "description": "旧描述"},
+        {"block_id": "hero_0_skill_化身", "hero": "张华", "skill": "化身",
+         "description": "例如左慈发动遁甲天书获得此技能。"},   # 与 heroes.json 一致，不报
+        {"block_id": "hero_0_skill_旧技能", "hero": "张华", "skill": "旧技能", "description": "已删除"},
+    ])
+    issues = rag_audit.audit_corpus_staleness(root)
+    assert issues == [
+        "武将语料与 heroes.json 不一致 4 处（请重建武将语料）",
+        "  文本过期 1：乐广/清谈",
+        "  缺失技能块 2：张华/奇门遁甲、张华/夺剑",
+        "  多余技能块 1：张华/旧技能",
+    ]

@@ -14,13 +14,15 @@ class FakeRetriever:
     def __init__(self):
         self.hero_blocks_calls = []
         self.search_calls = []
+        self.exclude_calls = []
 
     def hero_blocks(self, name):
         self.hero_blocks_calls.append(name)
         return [{"block_id": f"hero_{name}_skill_1", "text": f"{name} 技能描述内容", "metadata": {"kind": "hero"}}]
 
-    def search(self, query, heroes=None, top_k=None):
+    def search(self, query, heroes=None, top_k=None, exclude_kinds=None):
         self.search_calls.append((query, heroes))
+        self.exclude_calls.append(exclude_kinds)
         return [
             {"block_id": "faq_1", "text": "FAQ 裁定内容", "metadata": {"kind": "faq"}},
             {"block_id": "rule_1", "text": "规则内容", "metadata": {"kind": "rule"}},
@@ -164,7 +166,7 @@ def test_synergy_rag_excludes_unrelated_hero_blocks(monkeypatch):
         def hero_blocks(self, name):
             return [{"block_id": f"hero_{name}_skill_1", "text": f"{name} 技能描述内容", "metadata": {"kind": "hero"}}]
 
-        def search(self, query, heroes=None, top_k=None):
+        def search(self, query, heroes=None, top_k=None, exclude_kinds=None):
             return [
                 {"block_id": "faq_1", "text": "FAQ 裁定内容", "metadata": {"kind": "faq"}},
                 {"block_id": "rule_1", "text": "规则内容", "metadata": {"kind": "rule"}},
@@ -232,7 +234,7 @@ def test_guide_rag_excludes_unrelated_hero_blocks(monkeypatch):
             return [{"block_id": f"hero_{name}_skill_1", "text": f"{name} 技能",
                      "metadata": {"kind": "hero", "hero": name}}]
 
-        def search(self, query, heroes=None, top_k=None):
+        def search(self, query, heroes=None, top_k=None, exclude_kinds=None):
             return [
                 {"block_id": "faq_1", "text": "FAQ", "metadata": {"kind": "faq"}},
                 {"block_id": "card_藤甲", "text": "藤甲效果", "metadata": {"kind": "card"}},
@@ -299,3 +301,187 @@ def test_has_required_synergy_fields():
     assert has_required_synergy_fields({"description": "测试描述" * 100}) is False
     assert has_required_synergy_fields({"score": 5}) is False
     assert has_required_synergy_fields({"score": 5, "description": "太短"}) is False
+
+
+# ---------------------------------------------------------------
+# RAG 运行时降级：规则兜底不得弱于无 RAG 路径
+# ---------------------------------------------------------------
+
+
+def _stub_rule_sections(monkeypatch) -> None:
+    monkeypatch.setenv("RAG_ENABLED", "true")
+    monkeypatch.setattr("src.scraper.ai.prompt_utils.load_core_rules",
+                        lambda: "## 基础规则参考\n测试规则内容")
+    monkeypatch.setattr("src.scraper.ai.prompt_utils.load_card_system",
+                        lambda: "## 卡牌体系参考\n牌名清单")
+
+
+def _boom(*args, **kwargs):
+    raise RuntimeError("index missing")
+
+
+def test_guide_prompt_injects_core_rules_when_rag_degraded(fake_retriever, monkeypatch):
+    """RAG 开启但运行时降级（检索异常，上下文为空）：注入核心规则摘要。
+
+    卡牌体系段是核心规则摘要的子集——降级时只给卡牌体系段，模型拿到的规则
+    反而比直接关掉 RAG 还少。
+    """
+    _stub_rule_sections(monkeypatch)
+    monkeypatch.setattr(rag_prompt, "_get_retriever", _boom)
+    prompt = build_guide_prompt({"id": 1, "name": "甲", "skills": []})
+    assert "测试规则内容" in prompt
+    assert "牌名清单" not in prompt
+
+
+def test_synergy_prompt_injects_core_rules_when_rag_degraded(fake_retriever, monkeypatch):
+    """相性链路同口径：RAG 降级时注入核心规则摘要而非仅卡牌体系段。"""
+    _stub_rule_sections(monkeypatch)
+    monkeypatch.setattr(rag_prompt, "_get_retriever", _boom)
+    prompt = build_synergy_prompt({"id": 1, "name": "甲", "skills": []},
+                                  {"id": 2, "name": "乙", "skills": []})
+    assert "测试规则内容" in prompt
+    assert "牌名清单" not in prompt
+
+
+def test_guide_prompt_keeps_card_system_when_rag_context_present(fake_retriever, monkeypatch):
+    """RAG 正常注入时口径不变：只给卡牌体系段，不叠加核心规则摘要。"""
+    _stub_rule_sections(monkeypatch)
+    prompt = build_guide_prompt({"id": 1, "name": "甲", "skills": []})
+    assert "牌名清单" in prompt
+    assert "测试规则内容" not in prompt
+
+
+def test_synergy_prompt_keeps_card_system_when_rag_context_present(fake_retriever, monkeypatch):
+    """相性链路同口径：RAG 正常注入时只给卡牌体系段。"""
+    _stub_rule_sections(monkeypatch)
+    prompt = build_synergy_prompt({"id": 1, "name": "甲", "skills": []},
+                                  {"id": 2, "name": "乙", "skills": []})
+    assert "牌名清单" in prompt
+    assert "测试规则内容" not in prompt
+
+
+# ---------------------------------------------------------------
+# 跨类检索排除 hero/classification（本将块已由 hero_blocks 确定性提供）
+# ---------------------------------------------------------------
+
+
+def test_guide_rag_search_excludes_hero_scoped_kinds(fake_retriever):
+    """其他武将的技能块/分类块必被归属过滤丢弃，留在候选里只会白占 top_k 槽位。"""
+    hero = {"id": 1, "name": "甲", "skills": [{"name": "技能A"}]}
+    rag_prompt.build_rag_context(hero)
+    assert fake_retriever.exclude_calls == [("hero", "classification")]
+
+
+def test_synergy_rag_search_excludes_hero_scoped_kinds(fake_retriever):
+    ha = {"id": 1, "name": "甲", "skills": [{"name": "技能A"}]}
+    hb = {"id": 2, "name": "乙", "skills": [{"name": "技能B"}]}
+    rag_prompt.build_synergy_rag_context(ha, hb)
+    assert fake_retriever.exclude_calls == [("hero", "classification")] * 2
+
+
+# ---------------------------------------------------------------
+# 语料落后于 heroes.json：旧文本技能块不得盖住最新技能
+# ---------------------------------------------------------------
+
+
+def _skill_block(hero: dict, skill: str, description: str, settlement: str = "") -> dict:
+    """用生产归一化函数生成语料技能块——锁定 rag_prompt 对技能块文本行格式的依赖。"""
+    from src.rag.indexer import _norm_hero
+    raw = {"block_id": f"hero_{hero['id']}_skill_{skill}", "hero": hero["name"],
+           "faction": "魏", "position": "攻击", "max_hp": 4, "max_hand": 4, "skill": skill,
+           "timing": ["出牌阶段"], "trigger_condition": [], "target": ["自己"],
+           "description": description, "settlement": settlement}
+    bid, text, meta = _norm_hero([raw])[0]
+    return {"block_id": bid, "text": text, "metadata": meta}
+
+
+class _BlockRetriever:
+    """hero_blocks 返回预置语料块；跨类检索无结果。"""
+
+    def __init__(self, blocks: list[dict]):
+        self._blocks = blocks
+
+    def hero_blocks(self, name):
+        return list(self._blocks)
+
+    def search(self, query, heroes=None, top_k=None, exclude_kinds=None):
+        return []
+
+
+_SIMA = {"id": 48, "name": "司马懿",
+         "skills": [{"name": "忍", "description": "每1点伤害摸1张牌", "settlement": "结算新"}]}
+
+
+@pytest.mark.parametrize("old_desc, old_settle", [
+    ("每2点伤害摸1张牌", "结算新"),   # 描述过期
+    ("每1点伤害摸1张牌", "结算旧"),   # 结算过期
+])
+def test_stale_skill_block_dropped_and_full_description_kept(monkeypatch, old_desc, old_settle):
+    """语料落后于 heroes.json：旧文本技能块不得注入，技能行回退完整描述。
+
+    RAG 开启且语料块在上下文时技能行被指针化，模型只能看到语料里的旧描述；
+    模板又规定语料优先——不剔除就会按旧版技能生成攻略。
+    """
+    monkeypatch.setenv("RAG_ENABLED", "true")
+    stale = _skill_block(_SIMA, "忍", old_desc, old_settle)
+    monkeypatch.setattr(rag_prompt, "_get_retriever", lambda: _BlockRetriever([stale]))
+    assert "[hero_48_skill_忍]" not in rag_prompt.build_rag_context(_SIMA)
+    prompt = build_guide_prompt(_SIMA)
+    assert "- 忍: 每1点伤害摸1张牌 ｜结算：结算新" in prompt
+    assert "完整描述见" not in prompt
+
+
+def test_current_skill_block_kept_and_pointered(monkeypatch):
+    """语料与 heroes.json 一致：技能块照常注入，技能行保持指针化省 token。"""
+    monkeypatch.setenv("RAG_ENABLED", "true")
+    current = _skill_block(_SIMA, "忍", "每1点伤害摸1张牌", "结算新")
+    monkeypatch.setattr(rag_prompt, "_get_retriever", lambda: _BlockRetriever([current]))
+    assert "[hero_48_skill_忍]" in rag_prompt.build_rag_context(_SIMA)
+    prompt = build_guide_prompt(_SIMA)
+    assert "- 忍:（完整描述见 [hero_48_skill_忍] 语料块）" in prompt
+
+
+def test_removed_skill_block_dropped(monkeypatch):
+    """heroes.json 已无此技能（被删/改名）时，语料残留的技能块同样不得注入。"""
+    monkeypatch.setenv("RAG_ENABLED", "true")
+    orphan = _skill_block(_SIMA, "旧技能", "旧技能描述")
+    monkeypatch.setattr(rag_prompt, "_get_retriever", lambda: _BlockRetriever([orphan]))
+    assert "[hero_48_skill_旧技能]" not in rag_prompt.build_rag_context(_SIMA)
+
+
+def test_non_skill_blocks_not_affected_by_stale_check(monkeypatch):
+    """落后判定只针对本将技能块：总览块、攻略块等不做文本比对，照常注入。"""
+    monkeypatch.setenv("RAG_ENABLED", "true")
+    blocks = [
+        {"block_id": "hero_48_overview", "text": "【武将总览】司马懿",
+         "metadata": {"kind": "hero", "hero": "司马懿"}},
+        {"block_id": "guide_司马懿_1", "text": "【武将攻略】司马懿｜定位",
+         "metadata": {"kind": "guide", "hero": "司马懿"}},
+    ]
+    monkeypatch.setattr(rag_prompt, "_get_retriever", lambda: _BlockRetriever(blocks))
+    ctx = rag_prompt.build_rag_context(_SIMA)
+    assert "[hero_48_overview]" in ctx and "[guide_司马懿_1]" in ctx
+
+
+def test_synergy_rag_drops_stale_skill_block_of_either_hero(monkeypatch):
+    """相性链路同口径：任一方技能块落后即剔除，另一方当前块照常注入。"""
+    monkeypatch.setenv("RAG_ENABLED", "true")
+    wang = {"id": 179, "name": "王元姬",
+            "skills": [{"name": "躬执纺绩", "description": "当前描述"}]}
+    blocks = [_skill_block(_SIMA, "忍", "旧描述"),
+              _skill_block(wang, "躬执纺绩", "当前描述")]
+    monkeypatch.setattr(rag_prompt, "_get_retriever", lambda: _BlockRetriever(blocks))
+    ctx = rag_prompt.build_synergy_rag_context(_SIMA, wang)
+    assert "[hero_48_skill_忍]" not in ctx
+    assert "[hero_179_skill_躬执纺绩]" in ctx
+
+
+def test_skill_lines_pointer_requires_exact_block_id():
+    """指针判定按完整的 [块id] 匹配：技能名是另一技能名前缀时不得误判为已注入。"""
+    from src.scraper.ai.prompt_utils import _skill_lines
+    skills = [{"name": "忍", "description": "甲描述"}, {"name": "忍2", "description": "乙描述"}]
+    rag = "## RAG 官方规则语料\n[hero_1_skill_忍2] 乙语料块"
+    assert _skill_lines(skills, 1, rag, "  ") == [
+        "  - 忍: 甲描述",
+        "  - 忍2:（完整描述见 [hero_1_skill_忍2] 语料块）",
+    ]

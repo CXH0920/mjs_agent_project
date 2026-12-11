@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.business.rag.corpus_freshness import collect_stale_hero_corpus
 from src.business.rag.refinement_service import list_pending
 
 logger = logging.getLogger(__name__)
@@ -531,6 +532,18 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             message=f"{len(card_stale_hits)} 个卡牌块的精化早于该卡最近官网同步：{examples}{more}，建议在索引精化中复核",
             target_tab="索引精化",
             target=card_stale_hits,  # 卡牌命中（card/日期），供跳转按卡牌名定位
+        ))
+    # 武将语料内容落后于 heroes.json（文本过期/缺失/多余技能块）：处置是重建武将语料，无跳转页签。
+    # 示例把文本过期的排前面——它是会盖住最新技能描述的那一类
+    stale_corpus = collect_stale_hero_corpus(root)
+    if stale_corpus:
+        examples = "、".join(f"{h['hero']}/{h['skill']}" for h in
+                             sorted(stale_corpus, key=lambda h: h["reason"] != "changed")[:6])
+        issues.append(AuditIssue(
+            kind="hero_corpus_stale",
+            message=f"武将语料与 heroes.json 不一致 {len(stale_corpus)} 处"
+                    f"（文本过期会盖住最新技能描述），请重建武将语料：{examples}",
+            target=stale_corpus,  # 结构化命中清单（reason/hero/skill）
         ))
     # 武将变更时间轴一致性（heroes.json 疑未同步），无跳转页签
     timeline_messages = collect_timeline_risk_messages(root)

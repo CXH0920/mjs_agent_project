@@ -25,11 +25,14 @@ KEYWORDS = [
 ]
 
 
-def build_search_where(heroes=None):
-    """构造 Chroma where：默认只召当前版本块（is_current），可叠加武将硬过滤。"""
-    conds = [{'is_current': 'true'}]
+def build_search_where(heroes=None, exclude_kinds=None):
+    """构造 Chroma where：默认只召当前版本块（is_current），可叠加武将硬过滤
+    与语料类型排除（exclude_kinds）。"""
+    conds: list[dict] = [{'is_current': 'true'}]
     if heroes:
         conds.append({'hero': {'$in': list(heroes)}})
+    if exclude_kinds:
+        conds.append({'kind': {'$nin': list(exclude_kinds)}})
     return conds[0] if len(conds) == 1 else {'$and': conds}
 
 
@@ -178,14 +181,16 @@ class Retriever:
             return hits
         return {bid: count * config.KEYWORD_BONUS for bid, count in hits.items()}
 
-    def search(self, query, heroes=None, top_k=None, trace=None):
+    def search(self, query, heroes=None, top_k=None, trace=None, exclude_kinds=None):
         """混合检索：向量 + 关键词经 RRF 排名融合，再按类型配额取 top_k。
         heroes: 指定武将名列表（元数据硬过滤，保证召回）。
+        exclude_kinds: 不参与召回的语料类型——已由其他途径确定性拿到、注定被
+        调用方丢弃的类型，留在候选里只会白占 top_k 槽位。
         trace: 传入 list 时逐条记录候选去向（dropped=None 为最终保留，
         其余为丢弃原因：below_threshold/not_current/hero_filter/
         max_keyword_only/kind_quota），供 --explain 与检索诊断抽屉使用。"""
         top_k = top_k or config.TOP_K
-        where = build_search_where(heroes)
+        where = build_search_where(heroes, exclude_kinds)
         vec = []
         for v in self._vector_search(query, where=where, n=max(top_k * 2, 30)):
             if v['score'] >= config.MIN_VECTOR_SCORE:
@@ -193,6 +198,10 @@ class Retriever:
             else:
                 _trace_append(trace, v, 'below_threshold')
         kw = self._keyword_hits(query)
+        if exclude_kinds:
+            # 关键词兜底走内存索引绕过了向量侧 where，排除类型须在此同步剔除
+            kw = {bid: bonus for bid, bonus in kw.items()
+                  if self._meta_of(bid).get('kind') not in exclude_kinds}
 
         # RRF：向量与关键词各自按分数降序排名，融合分 = 1/(RRF_K + rank)
         merged = {}
@@ -248,10 +257,14 @@ class Retriever:
         return out
 
     def hero_blocks(self, hero):
-        """返回某武将的全部语料块（攻略/相性用，保证人物召回完整）。"""
+        """返回某武将的全部当前版本语料块（攻略/相性用，保证人物召回完整）。
+
+        is_current=false 的过时块不返回，与 search 的默认口径一致——此前不过滤，
+        时间轴判定的过时攻略块会经此路径绕过版本过滤注入 prompt。"""
         self.blocks  # 确保懒加载（调用方可能先于 search 调用本方法）
         return [{'block_id': bid, 'text': text, 'metadata': meta, 'source': 'hero'}
-                for bid, text, meta in (self._hero_index.get(hero) or [])]
+                for bid, text, meta in (self._hero_index.get(hero) or [])
+                if meta.get('is_current', 'true') != 'false']
 
     def _text_of(self, bid):
         self.blocks  # 确保懒加载

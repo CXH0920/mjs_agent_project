@@ -988,7 +988,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 571 → 574：三类时效条目补挂结构化 target（P1-1，各 +1 行，供跳转定位）
     # 574 → 572：collect_stale_curated 复用 hero_timeline.event_skill_names，
     # 按有效非空技能名分流，避免空串/None 技能名卡死整将复核兜底
-    "business/rag/audit_service.py": 572,
+    # 572 → 585：_audit_summary 接入武将语料内容落后审计（hero_corpus_stale 条目）。
+    # 比对逻辑本体放 corpus_freshness.collect_stale_hero_corpus（语料新鲜度归口，
+    # 且保持本文件不继续膨胀），这里只有 import + 条目组装
+    "business/rag/audit_service.py": 585,
     # 首次入册（实测 548 越过 500 绊线）：向量索引新鲜度（index_state 判定 +
     # 左栏第 11 项 ↻ 分派 _run_index，P0-1）与审计横幅展开/收起（P1-3）——
     # 两者均为本面板既有职责（语料状态计算与审计提示）的自然延伸

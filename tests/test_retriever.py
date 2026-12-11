@@ -38,8 +38,10 @@ class FakeRetriever(Retriever):
     def __init__(self, blocks):
         super().__init__()
         self._set_blocks(blocks)
+        self.wheres = []  # 逐次记录下推给向量侧的 where 条件
 
     def _vector_search(self, query, where=None, n=30):
+        self.wheres.append(where)
         return []
 
 
@@ -73,6 +75,50 @@ def test_stale_blocks_excluded_regardless_of_heroes():
     results = retriever.search("出牌阶段", heroes=["甲", "乙"], top_k=10)
     heroes_in_results = {item["metadata"].get("hero") for item in results}
     assert heroes_in_results == {"甲"}
+
+
+def test_hero_blocks_excludes_stale_blocks():
+    """hero_blocks 与 search 的默认口径一致：is_current=false 的过时块不返回。
+
+    此前不过滤，时间轴判定的过时攻略块经此路径绕过版本过滤注入 prompt。
+    """
+    blocks = _fake_blocks()
+    blocks[2][2]["is_current"] = "false"
+    retriever = FakeRetriever(blocks)
+    assert [it["block_id"] for it in retriever.hero_blocks("甲")] == ["hero_甲_skill_1"]
+    assert retriever.hero_blocks("丙") == []                       # 仅有过时块 → 空
+    assert [it["block_id"] for it in retriever.hero_blocks("丁")] == ["guide_丁_1"]
+    assert all(it["source"] == "hero" for it in retriever.hero_blocks("甲"))
+
+
+# ---------------------------------------------------------------
+# exclude_kinds：不参与召回的语料类型（已由其他途径确定性拿到、注定被丢弃）
+# ---------------------------------------------------------------
+
+
+def test_exclude_kinds_filters_keyword_path():
+    """关键词兜底走内存索引、绕过向量侧 where，排除类型须在此同步剔除。
+
+    未排除时「出牌阶段」命中的三个 hero 块占满纯关键词上限，guide 块被挤掉。
+    """
+    retriever = FakeRetriever(_fake_blocks())
+    assert {it["metadata"]["kind"] for it in retriever.search("出牌阶段", top_k=10)} == {"hero"}
+    results = retriever.search("出牌阶段", top_k=10, exclude_kinds=("hero",))
+    assert [it["block_id"] for it in results] == ["guide_丁_1"]
+
+
+def test_exclude_kinds_pushed_down_to_vector_where():
+    """向量侧以 kind $nin 下推；默认调用的 where 保持原样。"""
+    retriever = FakeRetriever(_fake_blocks())
+    retriever.search("内容", top_k=5)
+    assert retriever.wheres[-1] == {"is_current": "true"}
+    retriever.search("内容", top_k=5, exclude_kinds=("hero", "classification"))
+    assert retriever.wheres[-1] == {
+        "$and": [{"is_current": "true"}, {"kind": {"$nin": ["hero", "classification"]}}]}
+    retriever.search("内容", heroes=["甲"], top_k=5, exclude_kinds=("hero",))
+    assert retriever.wheres[-1] == {
+        "$and": [{"is_current": "true"}, {"hero": {"$in": ["甲"]}},
+                 {"kind": {"$nin": ["hero"]}}]}
 
 
 # ---------------------------------------------------------------

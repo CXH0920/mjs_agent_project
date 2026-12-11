@@ -10,15 +10,18 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 from pathlib import Path
 
 from src.business.rag.corpus_freshness import (
     INDEX_TASK_NAME,
+    collect_stale_hero_corpus,
     index_state,
     stale_summary,
     task_states,
 )
+from src.rag import embedder as embedder_mod
 
 
 def _write(path: Path, payload: object) -> None:
@@ -172,6 +175,71 @@ def test_index_state_missing_dir(tmp_path: Path) -> None:
     assert index_state(root)["status"] == "未构建"
 
 
+def _write_index_fingerprint(root: Path, fingerprint: str | None) -> None:
+    """在索引目录写入带指定编码器指纹的最小 chroma 库（旧版本构建的索引传 None）。"""
+    db = root / "data" / "rag_index" / "chroma" / "chroma.sqlite3"
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("CREATE TABLE collections (id TEXT PRIMARY KEY, name TEXT)")
+        conn.execute("CREATE TABLE collection_metadata "
+                     "(collection_id TEXT, key TEXT, str_value TEXT)")
+        conn.execute("INSERT INTO collections VALUES ('cid1', 'mjs_rag_v1')")
+        if fingerprint is not None:
+            conn.execute(
+                "INSERT INTO collection_metadata VALUES ('cid1', 'encoder_fingerprint', ?)",
+                (fingerprint,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_index_state_stale_on_fingerprint_mismatch(tmp_path: Path, monkeypatch) -> None:
+    """指纹不符 → 待同步：换编码器后语料没变，mtime 判定不自曝。
+
+    此时检索建连会拒绝服务、AI 生成静默降级为无 RAG，须让 ↻ 重建入口与
+    生成前提示照常生效。
+    """
+    root = _make_root(tmp_path)
+    _write_index_fingerprint(root, "onnx:oldenc00000")
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:abc123def456")
+    assert index_state(root)["status"] == "待同步"
+    assert stale_summary(root).index_status == "待同步"
+
+
+def test_index_state_stale_on_fingerprint_missing(tmp_path: Path, monkeypatch) -> None:
+    """旧版本构建的无章索引 → 待同步（同检索建连的「缺少编码器指纹」拒绝口径）。"""
+    root = _make_root(tmp_path)
+    _write_index_fingerprint(root, None)
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:abc123def456")
+    assert index_state(root)["status"] == "待同步"
+
+
+def test_index_state_fresh_on_fingerprint_match(tmp_path: Path, monkeypatch) -> None:
+    root = _make_root(tmp_path)
+    _write_index_fingerprint(root, "onnx:abc123def456")
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:abc123def456")
+    assert index_state(root)["status"] == "最新"
+
+
+def test_index_state_skips_fingerprint_check_when_undecidable(
+    tmp_path: Path, monkeypatch, caplog,
+) -> None:
+    """当前编码器指纹取不到（侧车缺失等）→ 无法判定：保持 mtime 口径并记日志。"""
+    import logging
+
+    root = _make_root(tmp_path)
+    _write_index_fingerprint(root, "onnx:oldenc00000")
+
+    def _no_sidecar():
+        raise RuntimeError("ONNX 编码器侧车缺失")
+
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", _no_sidecar)
+    with caplog.at_level(logging.WARNING):
+        assert index_state(root)["status"] == "最新"
+    assert any("指纹校验跳过" in r.message for r in caplog.records)
+
+
 # ---------------------------------------------------------------
 # stale_summary / with_counts / rag_generation_enabled（P0-2 新增）
 # ---------------------------------------------------------------
@@ -244,3 +312,71 @@ def test_rag_generation_enabled_reads_config(monkeypatch) -> None:
     assert rag_generation_enabled() is True
     monkeypatch.setattr(rag_config, "RAG_ENABLED", False, raising=False)
     assert rag_generation_enabled() is False
+
+
+# ---------------------------------------------------------------
+# 武将语料内容级一致性（collect_stale_hero_corpus）
+# ---------------------------------------------------------------
+
+
+def _hero(hero_id: int, name: str, skills: list[dict]) -> dict:
+    return {"id": hero_id, "name": name, "skills": skills}
+
+
+def _corpus_skill(hero: dict, skill_name: str, description: str, settlement: str = "") -> dict:
+    return {"block_id": f"hero_{hero['id']}_skill_{skill_name}", "hero": hero["name"],
+            "skill": skill_name, "description": description, "settlement": settlement}
+
+
+def test_collect_stale_hero_corpus_in_sync_reports_nothing(tmp_path: Path) -> None:
+    """描述与结算均一致 → 空清单（总览块无 skill 字段，不参与比对）。"""
+    root = _make_root(tmp_path)
+    hero = _hero(1, "司马懿", [{"name": "忍", "description": "描述", "settlement": "结算"}])
+    _write(root / "data" / "heroes.json", [hero])
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json", [
+        {"block_id": "hero_1_overview", "hero": "司马懿"},
+        _corpus_skill(hero, "忍", "描述", "结算"),
+    ])
+    assert collect_stale_hero_corpus(root) == []
+
+
+def test_collect_stale_hero_corpus_reports_changed_missing_orphan(tmp_path: Path) -> None:
+    """文本过期 / 新技能未建块 / 技能被删后残留块，三类分别报出并带武将与技能名。"""
+    root = _make_root(tmp_path)
+    hero = _hero(1, "司马懿", [{"name": "忍", "description": "新描述"},
+                             {"name": "新技能", "description": "全新技能"}])
+    _write(root / "data" / "heroes.json", [hero])
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json", [
+        _corpus_skill(hero, "忍", "旧描述"),
+        _corpus_skill(hero, "旧技能", "已被删除或改名的技能"),
+    ])
+    assert collect_stale_hero_corpus(root) == [
+        {"reason": "changed", "hero": "司马懿", "skill": "忍"},
+        {"reason": "missing", "hero": "司马懿", "skill": "新技能"},
+        {"reason": "orphan", "hero": "司马懿", "skill": "旧技能"},
+    ]
+
+
+def test_collect_stale_hero_corpus_compares_settlement_too(tmp_path: Path) -> None:
+    """描述未变但结算变了，同样是过期文本。"""
+    root = _make_root(tmp_path)
+    hero = _hero(1, "司马懿", [{"name": "忍", "description": "描述", "settlement": "新结算"}])
+    _write(root / "data" / "heroes.json", [hero])
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json",
+           [_corpus_skill(hero, "忍", "描述", "旧结算")])
+    assert collect_stale_hero_corpus(root) == [
+        {"reason": "changed", "hero": "司马懿", "skill": "忍"}]
+
+
+def test_collect_stale_hero_corpus_tolerates_unusable_sources(tmp_path: Path) -> None:
+    """语料缺失/损坏、heroes.json 损坏均返回空清单：读不到 ≠ 全部缺失。"""
+    root = _make_root(tmp_path)
+    corpus = root / "data" / "rag_corpus" / "武将RAG语料.json"
+    heroes_path = root / "data" / "heroes.json"
+
+    corpus.unlink()                                            # 首装/未构建
+    assert collect_stale_hero_corpus(root) == []
+    corpus.write_text("这不是合法 JSON {{{", encoding="utf-8")   # 语料损坏
+    assert collect_stale_hero_corpus(root) == []
+    heroes_path.write_text("这不是合法 JSON {{{", encoding="utf-8")  # 权威源损坏
+    assert collect_stale_hero_corpus(root) == []

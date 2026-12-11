@@ -10,6 +10,7 @@ onnxruntime / tokenizers 在加载点函数内惰性导入——CI 环境无这�
 import hashlib
 import json
 import logging
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -200,3 +201,28 @@ def encoder_fingerprint() -> str:
         return f"st:{config.EMBEDDING_MODEL}"
     raise RuntimeError(
         f"未知 RAG_EMBEDDING_BACKEND: {backend!r}（可选 onnx / st）")
+
+
+def indexed_encoder_fingerprint(sqlite_path, collection: str = "mjs_rag_v1") -> str | None:
+    """索引库（chroma.sqlite3）里集合盖的编码器指纹；未盖章或库不可读返回 None。
+
+    直接只读查 sqlite、不开 chroma 客户端：PersistentClient 无只读设置，会触碰
+    chroma.sqlite3 的 mtime 与 WAL——UI 新鲜度判定（index_state）与发版门禁
+    （release）都要求零写盘。与 encoder_fingerprint() 比对即知索引向量与当前
+    编码器是否同源。
+    """
+    try:
+        conn = sqlite3.connect(f"{Path(sqlite_path).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT m.str_value FROM collections c "
+                "JOIN collection_metadata m ON c.id = m.collection_id "
+                "WHERE c.name = ? AND m.key = 'encoder_fingerprint'",
+                (collection,),
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as error:
+        logger.warning("索引库编码器指纹读取失败 %s: %s", sqlite_path, error)
+        return None
+    return str(row[0]) if row and row[0] else None

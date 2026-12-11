@@ -8,6 +8,7 @@ onnxruntime、tokenizers、sentence_transformers 全部以假模块注入，
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from types import SimpleNamespace
 
@@ -267,3 +268,61 @@ def test_encoder_fingerprint_unknown_backend_raises(monkeypatch):
 
     with pytest.raises(RuntimeError, match="RAG_EMBEDDING_BACKEND"):
         embedder.encoder_fingerprint()
+
+
+# ---------------------------------------------------------------
+# indexed_encoder_fingerprint：索引库盖的编码器指纹（只读查 sqlite，不开 chroma）
+# ---------------------------------------------------------------
+
+def _make_chroma_db(path, fingerprint):
+    """最小 chroma 库：collections + collection_metadata 两表。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    try:
+        conn.execute("CREATE TABLE collections (id TEXT PRIMARY KEY, name TEXT)")
+        conn.execute("CREATE TABLE collection_metadata "
+                     "(collection_id TEXT, key TEXT, str_value TEXT)")
+        conn.execute("INSERT INTO collections VALUES ('cid1', 'mjs_rag_v1')")
+        if fingerprint is not None:
+            conn.execute(
+                "INSERT INTO collection_metadata VALUES ('cid1', 'encoder_fingerprint', ?)",
+                (fingerprint,),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+def test_indexed_encoder_fingerprint_reads_stored_value(tmp_path):
+    db = _make_chroma_db(tmp_path / "chroma" / "chroma.sqlite3", "onnx:abc123def456")
+    assert embedder.indexed_encoder_fingerprint(db) == "onnx:abc123def456"
+    assert embedder.indexed_encoder_fingerprint(db, collection="别的集合") is None
+
+
+def test_indexed_encoder_fingerprint_unstamped_returns_none(tmp_path):
+    """旧版本构建的索引未盖指纹章 → None（调用方按需重建处理）。"""
+    db = _make_chroma_db(tmp_path / "chroma.sqlite3", None)
+    assert embedder.indexed_encoder_fingerprint(db) is None
+
+
+def test_indexed_encoder_fingerprint_does_not_touch_db(tmp_path):
+    """只读：查询不得改动库文件、不得产生 -wal/-shm——UI 新鲜度判定依赖零写盘。"""
+    db = _make_chroma_db(tmp_path / "chroma.sqlite3", "onnx:abc123def456")
+    before = db.stat()
+    embedder.indexed_encoder_fingerprint(db)
+    after = db.stat()
+    assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+    assert [p.name for p in tmp_path.iterdir()] == ["chroma.sqlite3"]
+
+
+def test_indexed_encoder_fingerprint_unreadable_db_returns_none(tmp_path, caplog):
+    """文件缺失 / 非 chroma 库不抛异常：记日志并返回 None。"""
+    import logging
+
+    junk = tmp_path / "junk.sqlite3"
+    junk.write_bytes(b"not a database")
+    with caplog.at_level(logging.WARNING):
+        assert embedder.indexed_encoder_fingerprint(tmp_path / "nope.sqlite3") is None
+        assert embedder.indexed_encoder_fingerprint(junk) is None
+    assert sum("指纹读取失败" in r.message for r in caplog.records) == 2

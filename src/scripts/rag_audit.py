@@ -8,7 +8,8 @@
 4. card_points.json（原 xlsx sheet1）花色/点数/张数合法性；
 5. equip_attrs.json（原 xlsx sheet2）件数/字段合法性；
 6. 专属牌/战法牌结算详情回填完整性（死士为非实体牌标记，豁免）；
-7. 武将变更时间轴一致性（heroes.json 疑未同步 / 语料过时块统计）。
+7. 武将变更时间轴一致性（heroes.json 疑未同步 / 语料过时块统计）；
+8. 武将语料内容一致性（文本过期 / 缺失 / 多余技能块；仅提示，不并入构建前门禁）。
 
 返回问题清单（list[str]）；无问题时返回空列表。不影响语料构建，
 由 maintain_rag.py 选择是否以 --strict-audit 视为失败。
@@ -27,6 +28,7 @@ from src.business.rag.audit_service import (  # noqa: E402
     collect_unclassified,
     collect_unknown_heroes,
 )
+from src.business.rag.corpus_freshness import collect_stale_hero_corpus  # noqa: E402
 from src.config.env import PROJECT_ROOT as ROOT
 from src.data.hero_timeline import (  # noqa: E402
     hero_last_change,
@@ -192,8 +194,29 @@ def audit_version_timeline(root):
     return issues
 
 
+def audit_corpus_staleness(root):
+    """武将语料内容一致性审计（item 8）：文本过期 / 缺失 / 多余技能块。
+
+    只作提示，不并入 maintain_rag 构建前的门禁（audit_hero_coverage /
+    audit_version_timeline）：语料落后于 heroes.json 正是本次构建要修的状态，
+    --strict-audit 若在此拦下，会挡住修复它的那次重建。
+    """
+    hits = collect_stale_hero_corpus(root)
+    if not hits:
+        return []
+    labels = {'changed': '文本过期', 'missing': '缺失技能块', 'orphan': '多余技能块'}
+    by_reason = {}
+    for hit in hits:
+        by_reason.setdefault(hit['reason'], []).append('%s/%s' % (hit['hero'], hit['skill']))
+    issues = ['武将语料与 heroes.json 不一致 %d 处（请重建武将语料）' % len(hits)]
+    for reason, names in by_reason.items():
+        issues.append('  %s %d：%s' % (labels[reason], len(names), '、'.join(names[:8])))
+    return issues
+
+
 if __name__ == '__main__':
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
     root = ROOT
-    for it in audit_hero_coverage(root) + audit_version_timeline(root):
+    for it in (audit_hero_coverage(root) + audit_version_timeline(root)
+               + audit_corpus_staleness(root)):
         print('- ' + it)

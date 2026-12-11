@@ -14,6 +14,10 @@ _retriever_instance = None
 # 运行时降级原因（RAG 被选择但检索/注入异常时记录，生成循环消费一次）
 degraded_reason: str | None = None
 
+# 生成链路跨类检索不召回的类型：本将技能块/分类块已由 hero_blocks 确定性提供，
+# 其他武将的同类块必被归属过滤丢弃——留在候选里只会白占 top_k 槽位
+_HERO_SCOPED_KINDS = ("hero", "classification")
+
 
 def is_rag_enabled() -> bool:
     """RAG 增强开关：环境变量 RAG_ENABLED（--no-rag 覆盖）优先，其次 config.env。"""
@@ -36,6 +40,34 @@ def _get_retriever():
     return _retriever_instance
 
 
+def _drop_stale_skill_blocks(blocks: list[dict], hero: dict) -> list[dict]:
+    """剔除落后于 heroes.json 的本将技能块（语料未重建时旧文本不得盖住最新技能）。
+
+    技能块 id 为「hero_{武将id}_skill_{技能名}」：id 对不上当前技能（技能被删/
+    改名）、或块内描述/结算与 heroes.json 当前值不一致，均视为落后。被剔除的
+    技能在 prompt 技能区自动回退为完整描述（见 prompt_utils._skill_lines）。
+    """
+    current = {f"hero_{hero.get('id', 0)}_skill_{sk.get('name', '')}": sk
+               for sk in hero.get("skills") or []}
+    kept = []
+    for block in blocks:
+        meta = block.get("metadata") or {}
+        if meta.get("kind") == "hero" and meta.get("skill"):
+            skill = current.get(block["block_id"])
+            if skill is None or not _skill_text_current(block.get("text", ""), skill):
+                logger.warning("语料技能块落后于 heroes.json，已从上下文剔除: %s", block["block_id"])
+                continue
+        kept.append(block)
+    return kept
+
+
+def _skill_text_current(text: str, skill: dict) -> bool:
+    """语料技能块是否载有当前技能的描述与结算（行格式见 indexer._norm_hero）。"""
+    desc = str(skill.get("description", "")).strip()
+    settle = str(skill.get("settlement", "")).strip()
+    return f"描述：{desc}\n结算：{settle}\n结算边界：" in text
+
+
 def build_rag_context(hero: dict, max_chars: int | None = None) -> str:
     """检索并格式化 RAG 官方规则语料区块；失败时返回空串（降级）。"""
     if not is_rag_enabled():
@@ -47,7 +79,7 @@ def build_rag_context(hero: dict, max_chars: int | None = None) -> str:
         if not hero_name:
             return ""
         retriever = _get_retriever()
-        blocks = retriever.hero_blocks(hero_name)
+        blocks = _drop_stale_skill_blocks(retriever.hero_blocks(hero_name), hero)
         seen = {b["block_id"] for b in blocks}
         # 构建丰富查询：武将名 + 技能名 + 机制词，提升跨类检索相关性
         skills = []
@@ -65,7 +97,8 @@ def build_rag_context(hero: dict, max_chars: int | None = None) -> str:
         # combo 块无 hero 单值但有 heroes 列表，按列表过滤掉不含目标武将的噪声组合
         extra = []
         seen_ids = set(seen)
-        for b in retriever.search(query, top_k=rag_config.TOP_K):
+        for b in retriever.search(query, top_k=rag_config.TOP_K,
+                                  exclude_kinds=_HERO_SCOPED_KINDS):
             bid = b["block_id"]
             if bid in seen_ids:
                 continue
@@ -102,7 +135,8 @@ def build_synergy_rag_context(hero_a: dict, hero_b: dict, max_chars: int | None 
         if not name_a or not name_b:
             return ""
         retriever = _get_retriever()
-        blocks = retriever.hero_blocks(name_a) + retriever.hero_blocks(name_b)
+        blocks = (_drop_stale_skill_blocks(retriever.hero_blocks(name_a), hero_a)
+                  + _drop_stale_skill_blocks(retriever.hero_blocks(name_b), hero_b))
         seen = {b["block_id"] for b in blocks}
         skills = []
         mech_terms = []
@@ -127,7 +161,7 @@ def build_synergy_rag_context(hero_a: dict, hero_b: dict, max_chars: int | None 
         for q in queries:
             if not q:
                 continue
-            for b in retriever.search(q, top_k=half_k):
+            for b in retriever.search(q, top_k=half_k, exclude_kinds=_HERO_SCOPED_KINDS):
                 bid = b["block_id"]
                 if bid in seen_ids:
                     continue

@@ -126,15 +126,17 @@ def estimate_item_cost(
 def _skill_lines(skills: list, hero_id, rag: str, indent: str) -> list[str]:
     """技能行构建：语料块已注入时指针化省 token，未注入时保留完整描述兜底。
 
-    判定粒度为单个技能：RAG 关闭/运行时降级/预算挤掉整块时该技能自动回退
-    完整描述（含结算）。语料块 id 格式 hero_{id}_skill_{技能名} 与
-    build_rag_corpus.py 生成规则一致；格式漂移时包含判定失败，同样良性回退。
+    判定粒度为单个技能：RAG 关闭/运行时降级/预算挤掉整块/语料落后被剔除
+    （rag_prompt._drop_stale_skill_blocks）时该技能自动回退完整描述（含结算）。
+    语料块 id 格式 hero_{id}_skill_{技能名} 与 build_rag_corpus.py 生成规则一致；
+    格式漂移时包含判定失败，同样良性回退。按完整的 [块id] 匹配——技能名是
+    另一技能名前缀时（忍/忍2），裸 id 子串会误判为已注入。
     """
     out = []
     for sk in skills or []:
         name = sk.get("name", "")
         block_id = f"hero_{hero_id}_skill_{name}"
-        if rag and block_id in rag:
+        if rag and f"[{block_id}]" in rag:
             out.append(f"{indent}- {name}:（完整描述见 [{block_id}] 语料块）")
             continue
         line = f"{indent}- {name}: {sk.get('description', '')}"
@@ -161,12 +163,14 @@ def build_guide_prompt(hero: dict, rag_max_chars: int | None = None) -> str:
         lines.extend(_skill_lines(hero["skills"], hero.get("id", 0), rag, "  "))
     if rag:
         lines.extend(["", rag])
-    if is_rag_enabled():
+    if is_rag_enabled() and rag:
         # RAG 开：card 块向量召不回，兜底注入卡牌体系段防战法/装备牌名串味
         card_sys = load_card_system()
         if card_sys:
             lines.extend(["", card_sys])
-    elif not rag:
+    else:
+        # 无 RAG 或 RAG 运行时降级（上下文为空）：注入核心规则摘要兜底。
+        # 卡牌体系段是核心规则摘要的子集，降级时只给前者反而弱于无 RAG 路径
         rules = load_core_rules()
         if rules:
             lines.extend(["", rules])
@@ -193,12 +197,14 @@ def build_synergy_prompt(hero_a: dict, hero_b: dict, rag_max_chars: int | None =
     lines.extend(hero_block("武将 B", hero_b))
     if rag:
         lines.extend(["", rag])
-    if is_rag_enabled():
+    if is_rag_enabled() and rag:
         # RAG 开：card 块向量召不回，兜底注入卡牌体系段防战法/装备牌名串味
         card_sys = load_card_system()
         if card_sys:
             lines.extend(["", card_sys])
-    elif not rag:
+    else:
+        # 无 RAG 或 RAG 运行时降级（上下文为空）：注入核心规则摘要兜底，
+        # 口径同 build_guide_prompt
         rules = load_core_rules()
         if rules:
             lines.extend(["", rules])

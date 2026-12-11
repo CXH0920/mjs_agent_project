@@ -13,12 +13,15 @@ src/business/freshness.py（业务核心 + UI 消费）。
 from __future__ import annotations
 
 import json
+import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from src.business.rag.task_defs import TASKS as _RAG_TASKS
 from src.config.env import PROJECT_ROOT
+
+logger = logging.getLogger(__name__)
 
 CORPUS_DIR = "data/rag_corpus"
 
@@ -101,6 +104,9 @@ def index_state(root: Path) -> dict:
     构建时间取段目录（chroma/<uuid>/）二进制文件的 mtime——chroma.sqlite3 的
     mtime 会被查询路径的 PersistentClient（无只读设置）触碰，实测查询后即变，
     不能作判定信号；段文件 mtime 与构建台账（task_results.jsonl）精确吻合。
+
+    mtime 之外还比对索引盖的编码器指纹（见 _index_fingerprint_stale）：指纹缺失
+    或不符同报「待同步」——处置与语料落后一致，左栏 ↻ 重建入口与生成前提示照常生效。
     """
     seg_root = root / INDEX_DIR
     built = 0.0
@@ -125,13 +131,40 @@ def index_state(root: Path) -> dict:
                 except OSError:
                     continue
         # 容差与 task_states 的 +1 同口径，避免同秒写入的抖动误报
-        status = "待同步" if corpus_max > built + 1 else "最新"
+        corpus_stale = corpus_max > built + 1
+        status = "待同步" if corpus_stale or _index_fingerprint_stale(seg_root) else "最新"
     return {"name": INDEX_TASK_NAME, "status": status, "built": built}
+
+
+def _index_fingerprint_stale(seg_root: Path) -> bool:
+    """索引盖的编码器指纹是否已与当前编码器不同源（指纹缺失或不符）。
+
+    换编码器/重导 ONNX 后旧索引向量全盘失真且 mtime 不自曝——检索建连会
+    拒绝服务、AI 生成静默降级为无 RAG，故在新鲜度判定里提前报出。库文件缺失
+    （无从读指纹）或当前编码器指纹取不到（侧车缺失等）时无法判定，返回 False：
+    前者保持 mtime 口径，后者由检索建连的熔断兜底。
+    """
+    sqlite_path = seg_root / "chroma.sqlite3"
+    if not sqlite_path.is_file():
+        return False
+    from src.rag.embedder import (  # noqa: PLC0415 — 延迟导入隔离副作用
+        encoder_fingerprint,
+        indexed_encoder_fingerprint,
+    )
+
+    stored = indexed_encoder_fingerprint(sqlite_path)
+    if stored is None:
+        return True  # 未盖指纹章（旧版本构建）或库不可读：检索建连会拒绝服务
+    try:
+        return stored != encoder_fingerprint()
+    except RuntimeError as error:
+        logger.warning("索引编码器指纹校验跳过（当前编码器指纹不可用）: %s", error)
+        return False
 
 
 @dataclass(frozen=True)
 class CorpusStaleSummary:
-    """语料欠账摘要（mtime-only 快照，供采集联动提醒与生成前预检消费）。"""
+    """语料欠账摘要（供采集联动提醒与生成前预检消费）。"""
 
     stale_tasks: list[str]   # 状态为「待重建」的任务名（「缺源」不入：首装缺源≠过期）
     index_status: str        # index_state 的 status（最新/待同步/未构建）
@@ -139,7 +172,7 @@ class CorpusStaleSummary:
 
 
 def stale_summary(root: Path | None = None) -> CorpusStaleSummary:
-    """毫秒级欠账摘要：mtime-only（with_counts=False，不解析语料 JSON）。"""
+    """毫秒级欠账摘要：语料按 mtime（with_counts=False，不解析语料 JSON）。"""
     root = root or PROJECT_ROOT
     rows = task_states(root, with_counts=False)
     stale = [row["name"] for row in rows if row["status"] == "待重建"]
@@ -166,3 +199,42 @@ def rag_generation_enabled() -> bool:
     from src.rag import config as rag_config  # noqa: PLC0415 — 延迟导入隔离副作用
 
     return bool(rag_config.RAG_ENABLED)
+
+
+def collect_stale_hero_corpus(root: Path) -> list[dict]:
+    """武将语料与 heroes.json 的内容级一致性（mtime 判定之外的第二道口径）。
+
+    逐技能按块 id「hero_{id}_skill_{技能名}」比对描述与结算，返回
+    [{"reason": "changed"|"orphan"|"missing", "hero", "skill"}]：
+    - changed：语料描述/结算与 heroes.json 当前值不一致（文本过期）；
+    - missing：heroes.json 有此技能而语料无对应块（新将/新技能未重建）；
+    - orphan：heroes.json 已无此技能，语料块仍在（技能被删/改名）。
+    语料落后时 RAG 注入的旧文本会盖住最新技能（scraper/ai/rag_prompt 据此
+    剔除落后块），故单列审计。任一侧读取失败返回空清单——数据源不可用由
+    audit_summary 另行提示，这里不把「读不到」误报成「全部缺失」。
+    """
+    try:
+        heroes = json.loads((root / "data" / "heroes.json").read_text(encoding="utf-8"))
+        blocks = json.loads((root / CORPUS_DIR / "武将RAG语料.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # ValueError 含 JSONDecodeError / UnicodeDecodeError
+        return []
+    if not isinstance(heroes, list) or not isinstance(blocks, list):
+        return []
+    corpus = {block.get("block_id"): block for block in blocks
+              if isinstance(block, dict) and block.get("block_id") and block.get("skill")}
+    hits = []
+    for hero in heroes:
+        if not isinstance(hero, dict):
+            continue
+        for skill in hero.get("skills") or []:
+            if not isinstance(skill, dict) or not skill.get("name"):
+                continue
+            block = corpus.pop(f"hero_{hero.get('id', 0)}_skill_{skill['name']}", None)
+            if block is None:
+                hits.append({"reason": "missing", "hero": hero.get("name"), "skill": skill["name"]})
+            elif any(str(block.get(field) or "").strip() != str(skill.get(field) or "").strip()
+                     for field in ("description", "settlement")):
+                hits.append({"reason": "changed", "hero": hero.get("name"), "skill": skill["name"]})
+    hits.extend({"reason": "orphan", "hero": block.get("hero"), "skill": block.get("skill")}
+                for block in corpus.values())  # 未被任何当前技能认领的块
+    return hits

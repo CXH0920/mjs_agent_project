@@ -32,7 +32,6 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import time
@@ -208,18 +207,13 @@ def rebuild_rag_index_for_release() -> dict:
 
 
 def _read_chroma_fingerprint(sqlite_path: Path, collection: str = "mjs_rag_v1") -> str | None:
-    """只读查询 chroma.sqlite3 中集合记录的 encoder_fingerprint（零写盘、零 WAL 副作用）。"""
-    conn = sqlite3.connect(f"{sqlite_path.resolve().as_uri()}?mode=ro", uri=True)
-    try:
-        row = conn.execute(
-            "SELECT m.str_value FROM collections c "
-            "JOIN collection_metadata m ON c.id = m.collection_id "
-            "WHERE c.name = ? AND m.key = 'encoder_fingerprint'",
-            (collection,),
-        ).fetchone()
-        return str(row[0]) if row and row[0] else None
-    finally:
-        conn.close()
+    """只读查询 chroma.sqlite3 中集合记录的 encoder_fingerprint（零写盘、零 WAL 副作用）。
+
+    实现已下沉 src/rag/embedder（与运行期 index_state 的指纹判定共用一份只读查询）。
+    """
+    from src.rag.embedder import indexed_encoder_fingerprint
+
+    return indexed_encoder_fingerprint(sqlite_path, collection)
 
 
 def verify_rag_index_consistency() -> tuple[int, str]:
