@@ -579,6 +579,14 @@ QPushButton[uiRole="ghost"]:hover, QToolButton[uiRole="ghost"]:hover {{
     background-color: {SUBTLE_SURFACE};
     color: {TEXT_PRIMARY};
 }}
+/* 可勾选的 ghost 按钮（索引精化的范围/类型切换）靠 :checked 区分选中态——
+   只有基础规则时勾选前后渲染完全一致。须排在 :hover 之后：两者优先级相同、
+   后写的生效，悬停选中项时保持选中外观 */
+QPushButton[uiRole="ghost"]:checked, QToolButton[uiRole="ghost"]:checked {{
+    background-color: {PRIMARY_SOFT};
+    color: {PRIMARY};
+    border-color: {PRIMARY};
+}}
 QPushButton[uiRole="danger"], QToolButton[uiRole="danger"] {{
     background-color: {DANGER};
     color: white;
@@ -1185,6 +1193,15 @@ QPlainTextEdit#indexRefineSource, QPlainTextEdit#indexRefineFieldEditor {{
 }}
 QPlainTextEdit#indexRefineSource {{
     font-size: {FONT_SIZE_SM}px;
+}}
+QLabel#indexRefineReviewDiff {{
+    background-color: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: {RADIUS_SM}px;
+    padding: 6px;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: {FONT_SIZE_SM}px;
+    color: {TEXT_PRIMARY};
 }}
 
 /* === 知识库维护：布局重排（左栏维护对象导航 + 折叠执行日志） === */

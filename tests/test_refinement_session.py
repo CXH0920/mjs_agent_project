@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,72 @@ def test_clear_curated_disk_failure_keeps_state_unchanged(tmp_path: Path, monkey
 
     assert (list(session.curated), list(session.pending), dict(session.row_states)) == before_pools
     assert block.method == "llm"  # 块视图同样未被改动
+
+
+# ---------------------------------------------------------------------------
+# 精化时效复核：命中登记、未复核判定、「确认仍有效」
+# ---------------------------------------------------------------------------
+
+
+def _stale_hit(block_id: str, changed_at: str = "2026-09-14") -> dict:
+    """card_3_已精化（精化于 2026-08-14）的一条时效命中。"""
+    return {"level": "card", "block_id": block_id, "curated_at": "2026-08-14", "changed_at": changed_at}
+
+
+def test_review_hits_mark_stale_and_scope_lists_them(tmp_path: Path) -> None:
+    """命中登记只保留会话内找得到的已精化块；仍待复核的行状态置 stale。"""
+    session = RefinementSession(_curated_corpus(tmp_path))
+    hit = _stale_hit("card_3_已精化")
+
+    session.set_review_hits([hit, _stale_hit("card_不存在")])
+
+    assert [b.block_id for b in session.blocks_for_scope("review")] == ["card_3_已精化"]
+    assert session.stale_hits == {"card_3_已精化": hit}
+    assert session.is_stale(session.curated[0])
+    assert session.row_states["card_3_已精化"] == "stale"
+
+
+def test_review_hit_not_after_curation_is_listed_but_not_stale(tmp_path: Path) -> None:
+    """与审计同口径（调整日期严格晚于精化日期才算待复核）：同日不算，行状态保持已精化。"""
+    session = RefinementSession(_curated_corpus(tmp_path))
+
+    session.set_review_hits([_stale_hit("card_3_已精化", changed_at="2026-08-14")])
+
+    assert [b.block_id for b in session.review_blocks] == ["card_3_已精化"]
+    assert session.stale_hits == {}
+    assert session.row_states["card_3_已精化"] == "refined"
+
+
+def test_mark_reviewed_refreshes_date_keeps_content_and_resolves(tmp_path: Path, monkeypatch) -> None:
+    """「确认仍有效」：内容与来源不变，只把精化日期记为今天；写盘后不再待复核。"""
+
+    class _FixedDate:
+        @staticmethod
+        def today() -> date:
+            return date(2026, 9, 20)
+
+    monkeypatch.setattr(session_module, "date", _FixedDate)
+    session = RefinementSession(_curated_corpus(tmp_path))
+    session.set_review_hits([_stale_hit("card_3_已精化")])
+    block = session.curated[0]
+
+    saved, errors = session.mark_reviewed(block)
+
+    assert (saved, errors) == (1, {})
+    assert not session.is_stale(block)
+    assert session.row_states[block.block_id] == "refined"
+    assert block.method == "llm" and block.updated_at == "2026-09-20"
+    stored = json.loads((tmp_path / "rag_corpus" / "卡牌RAG语料.json").read_text(encoding="utf-8"))
+    assert stored[0]["curated"] == {"timing": ["出牌阶段"], "trigger_condition": [],
+                                    "method": "llm", "updated_at": "2026-09-20"}
+
+
+def test_clear_curated_drops_review_hit(tmp_path: Path) -> None:
+    """取消精化后已无精化可复核：命中随块退出待复核范围。"""
+    session = RefinementSession(_curated_corpus(tmp_path))
+    session.set_review_hits([_stale_hit("card_3_已精化")])
+
+    session.clear_curated_block(session.curated[0])
+
+    assert session.review_blocks == []
+    assert session.stale_hits == {}

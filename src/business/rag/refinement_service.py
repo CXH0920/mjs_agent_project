@@ -92,6 +92,16 @@ class PendingBlock:
     missing: list[str] = field(default_factory=list)
     method: str = ""  # curated 块来源（"llm" | "manual"），其余为空
     updated_at: str = ""  # curated 块更新时间（ISO 日期）
+    owner: str = ""  # 技能块的归属武将名，卡牌块为空
+
+    @property
+    def label(self) -> str:
+        """界面展示名：技能块带归属武将前缀（「关羽 · 水淹七军」）。
+
+        name 保持裸技能名——它同时是 LLM 提示词的「名称」与审计按名定位的键，
+        不并入武将；存在多名武将重名的技能，只有带上武将才能区分。
+        """
+        return f"{self.owner} · {self.name}" if self.owner else self.name
 
 
 @dataclass
@@ -175,6 +185,7 @@ def _to_block(kind: str, block: dict, fields: dict[str, list[str]],
         missing=missing,
         method=method,
         updated_at=updated_at,
+        owner=str(block.get("hero") or "") if kind == "skill" else "",
     )
 
 

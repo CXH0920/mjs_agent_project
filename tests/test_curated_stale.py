@@ -143,3 +143,55 @@ def test_blank_and_none_skill_entries_fall_back_to_hero_level(tmp_path: Path) ->
         ("hero", "司马懿", "忍", "2026-11-25"),
         ("hero", "庞统", "铁索连舟", "2026-11-20"),
     ]
+
+
+def test_hit_carries_block_id_and_change_details(tmp_path: Path) -> None:
+    """命中带 block_id 与变更明细：公告来源的修改前/后文本、公告标题与链接随命中下发，供复核界面展示依据。"""
+    timeline = {"events": [
+        {"date": "2026-09-12", "hero": "贾诩", "change_type": "削弱", "source": "announcement",
+         "ref": "https://example.com/notice", "announcement_title": "9月12日调整预告",
+         "skills": [{"skill": "算无遗策", "before": "旧描述", "after": "新描述"}]},
+    ]}
+    root = _make_root(tmp_path, timeline, [_block("贾诩", "算无遗策", "2026-09-10")])
+
+    hit, = collect_stale_curated(root)
+
+    assert hit["block_id"] == "hero_1_skill_算无遗策"
+    assert hit["changes"] == [{
+        "date": "2026-09-12", "change_type": "削弱", "title": "9月12日调整预告",
+        "ref": "https://example.com/notice", "before": "旧描述", "after": "新描述", "note": "",
+    }]
+
+
+def test_changes_list_only_those_after_curation_in_date_order(tmp_path: Path) -> None:
+    """多次调整只列精化日期之后的、按日期升序（changed_at 取最后一次）；早于精化的不出现。"""
+    timeline = {"events": [  # 时间轴乱序排列
+        {"date": "2026-09-14", "hero": "贾诩", "change_type": "调整", "source": "announcement",
+         "skills": [{"skill": "算无遗策", "before": "新描述二", "after": "新描述三"}]},
+        {"date": "2026-09-01", "hero": "贾诩", "change_type": "增强", "source": "init",
+         "skills": [{"skill": "算无遗策", "change": "增加抵挡"}]},
+        {"date": "2026-09-12", "hero": "贾诩", "change_type": "削弱", "source": "announcement",
+         "skills": [{"skill": "算无遗策", "before": "旧描述", "after": "新描述二"}]},
+    ]}
+    root = _make_root(tmp_path, timeline, [_block("贾诩", "算无遗策", "2026-09-10")])
+
+    hit, = collect_stale_curated(root)
+
+    assert [(c["date"], c["before"], c["after"]) for c in hit["changes"]] == [
+        ("2026-09-12", "旧描述", "新描述二"), ("2026-09-14", "新描述二", "新描述三")]
+    assert hit["changed_at"] == "2026-09-14"
+
+
+def test_hero_level_hit_carries_announcement_without_skill_text(tmp_path: Path) -> None:
+    """武将级命中（公告未注明技能）：明细只有日期/类型与公告，无技能前后文本。"""
+    timeline = {"events": [
+        {"date": "2026-09-13", "hero": "刘禅", "change_type": "调整", "source": "announcement",
+         "ref": "https://example.com/n2", "announcement_title": "9月13日调整预告", "skills": []},
+    ]}
+    root = _make_root(tmp_path, timeline, [_block("刘禅", "乐不思蜀", "2026-09-10")])
+
+    hit, = collect_stale_curated(root)
+
+    assert hit["level"] == "hero" and hit["block_id"] == "hero_1_skill_乐不思蜀"
+    assert hit["changes"] == [{"date": "2026-09-13", "change_type": "调整", "title": "9月13日调整预告",
+                               "ref": "https://example.com/n2", "before": "", "after": "", "note": ""}]

@@ -16,6 +16,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from src.business.maintenance.maintenance_repositories import build
 from src.business.rag.audit_service import AuditIssue, audit_summary
+from src.ui.maintenance import rag_maintenance_panel as rag_panel
 from src.ui.maintenance.rag_maintenance_panel import (
     INDEX_TASK_NAME,
     RagMaintenancePanel,
@@ -237,42 +238,57 @@ def test_jump_to_bad_card_points(tmp_path: Path) -> None:
     panel.close()
 
 
-def test_jump_to_card_curated_stale_opens_refinement(tmp_path: Path, monkeypatch) -> None:
-    """卡牌精化过期条目的「去复核」应打开索引精化对话框（与武将侧同路径）。
+def test_jump_to_stale_kinds_pass_matching_review_level(tmp_path: Path, monkeypatch) -> None:
+    """三类时效条目的「去复核」同入索引精化「待复核」范围，按条目类别定位到该类第一条。
 
     回归背景：card_curated_stale 曾不在 _jump_to_issue 直连名单内，落入
     target_tab fallback 而左栏无「索引精化」维护对象，按钮点击静默无效。
-    P1-1：结构化命中清单随跳转传给弹窗入口，供定位到具体块。
     """
     _app()
     panel = _panel(_make_root(tmp_path))
     calls: list = []
-    monkeypatch.setattr(panel, "_open_refinement", lambda focus=None: calls.append(focus))
-    target = [{"card": "多多益善", "curated_at": "2026-10-01", "changed_at": "2026-11-05"}]
+    monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": calls.append(review_level))
 
-    panel._jump_to_issue(AuditIssue(
-        kind="card_curated_stale",
-        message="1 个卡牌块的精化早于该卡最近官网同步：多多益善",
-        target_tab="索引精化",
-        target=target,
-    ))
+    for kind in ("curated_stale", "curated_stale_possible", "card_curated_stale"):
+        panel._jump_to_issue(AuditIssue(kind=kind, message="x", target_tab="索引精化"))
 
-    assert calls == [target]
+    assert calls == ["skill", "hero", "card"]
     panel.close()
 
 
-def test_refinement_focus_queries_dedup_keeps_order() -> None:
-    """P1-1 ii：命中清单 → 导航站列表（去重保序，同武将多块只留一站）。"""
-    assert RagMaintenancePanel._refinement_focus_queries([
-        {"skill": "观星", "hero": "诸葛亮"},
-        {"hero": "张飞"},
-        {"hero": "张飞"},  # hero 级多块同武将 → 去重
-        {"card": "多多益善"},
-        {"skill": "观星"},  # 技能重名 → 去重
-    ]) == ["观星", "张飞", "多多益善"]
-    assert RagMaintenancePanel._refinement_focus_queries(None) == []
-    assert RagMaintenancePanel._refinement_focus_queries([]) == []
-    assert RagMaintenancePanel._refinement_focus_queries(["非字典", {"skill": ""}]) == []
+def test_open_refinement_passes_stale_hits_of_last_audit(tmp_path: Path, monkeypatch) -> None:
+    """弹窗的复核清单取最近一次审计的三类时效命中（与横幅同源），打开时不重算；其他条目的 target 不混入。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    skill_hit = {"level": "skill", "block_id": "hero_1_skill_观星"}
+    hero_hit = {"level": "hero", "block_id": "hero_1_skill_突袭"}
+    card_hit = {"level": "card", "block_id": "card_3_多多益善"}
+    panel._audit_issues = [
+        AuditIssue(kind="pending_refinement", message="x", target=["不该混入"]),
+        AuditIssue(kind="curated_stale", message="x", target=[skill_hit]),
+        AuditIssue(kind="curated_stale_possible", message="x", target=[hero_hit]),
+        AuditIssue(kind="card_curated_stale", message="x", target=[card_hit]),
+        AuditIssue(kind="unclassified_hero", message="x", target_tab="武将分类维护", target=["乐广"]),
+    ]
+    captured: dict = {}
+
+    class _FakeDialog:
+        def __init__(self, corpus_dir, parent=None, *, review_hits=None, review_focus=""):
+            captured["hits"] = review_hits
+            captured["focus"] = review_focus
+
+        def resize(self, *_args) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr(rag_panel, "IndexRefinementDialog", _FakeDialog)
+
+    panel._open_refinement("hero")
+
+    assert captured == {"hits": [skill_hit, hero_hit, card_hit], "focus": "hero"}
+    panel.close()
 
 
 def test_audit_reports_pending_refinement(tmp_path: Path) -> None:

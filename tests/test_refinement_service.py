@@ -311,6 +311,18 @@ def test_card_block_name_from_block_id(tmp_path: Path) -> None:
     assert scan_blocks(root)["normal"][0].name == "轩辕剑"
 
 
+def test_skill_block_owner_and_label(tmp_path: Path) -> None:
+    """技能块带归属武将：label 为「武将 · 技能」；name 仍是裸技能名（LLM 提示词与审计定位的键）。"""
+    blocks = {b.block_id: b for b in scan_blocks(_corpus(tmp_path))["pending"]}
+    skill = blocks["hero_1_skill_1"]
+    assert skill.owner == "张三"
+    assert skill.name == "技能一"
+    assert skill.label == "张三 · 技能一"
+    card = blocks["card_1_测试牌"]
+    assert card.owner == ""
+    assert card.label == card.name == "测试牌"
+
+
 def test_scan_blocks_classifies_three_ways(tmp_path: Path) -> None:
     root = _corpus(tmp_path)
     blocks = scan_blocks(root)

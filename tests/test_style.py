@@ -37,3 +37,18 @@ def test_section_tabs_underline_selected_properties() -> None:
     assert "padding: 7px 14px" in rules
     assert f"background-color: {PRIMARY_SOFT};" in rules
     assert f"border-bottom: 2px solid {PRIMARY};" in rules
+
+
+def test_ghost_button_has_visible_checked_state() -> None:
+    """可勾选的 ghost 按钮（索引精化的范围/类型切换）必须有选中态规则。
+
+    只有基础规则时勾选前后渲染完全一致，看不出当前所在范围。规则须排在 :hover
+    之后：两者优先级相同、后写的生效，否则悬停选中项会被盖回未选中外观。
+    """
+    ghost = GLOBAL_STYLE[GLOBAL_STYLE.index('QPushButton[uiRole="ghost"]'):
+                         GLOBAL_STYLE.index('QPushButton[uiRole="danger"]')]
+    checked_at = ghost.index(":checked")
+    assert ghost.index(":hover") < checked_at
+    checked = ghost[checked_at:ghost.index("}", checked_at)]
+    assert f"background-color: {PRIMARY_SOFT};" in checked
+    assert f"color: {PRIMARY};" in checked

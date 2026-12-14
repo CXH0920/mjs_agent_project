@@ -170,9 +170,13 @@ def test_curated_stale_issue_carries_structured_target(tmp_path: Path) -> None:
     ])
     issues = audit_summary(root)
     stale = next(issue for issue in issues if issue.kind == "curated_stale")
+    # 命中另带 block_id 与变更明细：索引精化「待复核」据此对回语料块并展示复核依据
     assert stale.target == [{
         "level": "skill", "hero": "诸葛亮", "skill": "观星",
         "curated_at": "2026-10-01", "changed_at": "2026-11-05",
+        "block_id": "hero_1_观星",
+        "changes": [{"date": "2026-11-05", "change_type": "调整", "title": "", "ref": "",
+                     "before": "", "after": "", "note": ""}],
     }]
 
 

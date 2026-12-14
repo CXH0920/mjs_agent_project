@@ -204,6 +204,32 @@ def collect_unknown_heroes(specials: list, hero_names: set) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+def _change_detail(event: dict, skill: str) -> dict:
+    """时间轴事件 → 复核用变更明细（日期/类型/公告标题与链接 + 该技能的变更内容）。
+
+    公告来源的「修改前/修改后」落为 before/after；A 类快照与「技能名：变更描述」行
+    只有文字说明（落 note）；武将级事件 skills 为空，三者皆空。
+    """
+    entry = next((e for e in event.get("skills") or []
+                  if isinstance(e, dict) and e.get("skill") == skill), {})
+    return {
+        "date": str(event.get("date") or ""),
+        "change_type": str(event.get("change_type") or ""),
+        "title": str(event.get("announcement_title") or ""),
+        "ref": str(event.get("ref") or ""),
+        "before": str(entry.get("before") or ""),
+        "after": str(entry.get("after") or ""),
+        "note": str(entry.get("change") or ""),
+    }
+
+
+def _changes_after(events: list[dict], skill: str, curated_at: str) -> list[dict]:
+    """晚于精化日期的变更事件 → 变更明细，按日期升序（同日保持时间轴原序）。"""
+    return sorted(
+        (_change_detail(event, skill) for event in events if str(event.get("date") or "") > curated_at),
+        key=lambda change: change["date"])
+
+
 def collect_stale_curated(root: Path) -> list[dict]:
     """精化时效检查：curated 精化早于该技能最近官方调整的技能块。
 
@@ -213,15 +239,18 @@ def collect_stale_curated(root: Path) -> list[dict]:
     - "新增"事件为登场本身，curated 块必然产生于登场后，天然不触发；
     - 只覆盖武将技能块；卡牌 curated 的时效检查见 collect_stale_card_curated
       （卡牌无公告时间轴，依据为官网同步的应用记录）。
-    返回 [{"level": "skill"|"hero", "hero", "skill", "curated_at", "changed_at"}]。
+    返回 [{"level": "skill"|"hero", "hero", "skill", "curated_at", "changed_at", "block_id",
+    "changes": [变更明细]}]；变更明细见 _change_detail，供索引精化「待复核」展示复核依据。
     """
     timeline_path = root / "data" / "mjs_adjustments.json"
     if not timeline_path.exists():
         return []
     from src.data.hero_timeline import event_skill_names, load_timeline  # noqa: PLC0415
     timeline = load_timeline(timeline_path)
-    skill_index: dict[tuple[str, str], str] = {}
-    hero_level_index: dict[str, str] = {}
+    # (武将, 技能) / 武将 → 相关事件。保留全部而非只留最晚日期：命中时要挑出
+    # 晚于「该块」精化日期的那些，逐次列出变更
+    skill_events: dict[tuple[str, str], list[dict]] = {}
+    hero_events: dict[str, list[dict]] = {}
     for event in timeline.get("events") or []:
         date = str(event.get("date") or "")
         hero = str(event.get("hero") or "")
@@ -230,10 +259,9 @@ def collect_stale_curated(root: Path) -> list[dict]:
         names = event_skill_names(event)
         if names:
             for name in names:
-                key = (hero, name)
-                skill_index[key] = max(date, skill_index.get(key, ""))
+                skill_events.setdefault((hero, name), []).append(event)
         elif event.get("change_type") != "新增":
-            hero_level_index[hero] = max(date, hero_level_index.get(hero, ""))
+            hero_events.setdefault(hero, []).append(event)
     corpus_path = root / CORPUS_DIR / "武将RAG语料.json"
     if not corpus_path.exists():
         return []
@@ -253,15 +281,16 @@ def collect_stale_curated(root: Path) -> list[dict]:
         if not curated_at:
             continue
         hero, skill = str(block.get("hero") or ""), str(block.get("skill") or "")
-        changed = skill_index.get((hero, skill))
-        if changed and changed > curated_at:
-            hits.append({"level": "skill", "hero": hero, "skill": skill,
-                         "curated_at": curated_at, "changed_at": changed})
-        else:
-            hero_changed = hero_level_index.get(hero)
-            if hero_changed and hero_changed > curated_at:
-                hits.append({"level": "hero", "hero": hero, "skill": skill,
-                             "curated_at": curated_at, "changed_at": hero_changed})
+        changes = _changes_after(skill_events.get((hero, skill), []), skill, curated_at)
+        level = "skill"
+        if not changes:
+            # 技能未被点名或调整不晚于精化：退回武将级存疑兜底
+            changes = _changes_after(hero_events.get(hero, []), "", curated_at)
+            level = "hero"
+        if changes:
+            hits.append({"level": level, "hero": hero, "skill": skill, "curated_at": curated_at,
+                         "changed_at": changes[-1]["date"], "block_id": str(block.get("block_id") or ""),
+                         "changes": changes})
     return hits
 
 
@@ -270,7 +299,7 @@ def collect_stale_card_curated(root: Path) -> list[dict]:
 
     数据源为 data/card_changes.json（官网同步的应用记录；卡牌无公告时间轴），
     block_id 形如 card_{id}_{name}，按前缀反解卡牌 id。
-    返回 [{"card", "curated_at", "changed_at"}]。
+    返回 [{"card", "curated_at", "changed_at", "block_id"}]。
     """
     changes_path = root / "data" / "card_changes.json"
     if not changes_path.exists():
@@ -313,6 +342,7 @@ def collect_stale_card_curated(root: Path) -> list[dict]:
                 "card": parts[2] if len(parts) > 2 else block.get("block_id"),
                 "curated_at": curated_at,
                 "changed_at": changed,
+                "block_id": str(block.get("block_id") or ""),
             })
     return hits
 
@@ -518,7 +548,7 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             kind="curated_stale_possible",
             message=f"{detail} 的精化早于武将级调整记录（公告未注明技能，建议整将复核）",
             target_tab="索引精化",
-            target=hero_hits,  # 武将级命中（hero/skill/日期），供跳转按武将名定位
+            target=hero_hits,  # 武将级命中（hero/skill/日期），供「去复核」进待复核范围定位
         ))
     # 卡牌精化时效：curated 精化早于该卡最近官网同步（官网同步通道的应用记录）
     card_stale_hits = collect_stale_card_curated(root)
@@ -531,7 +561,7 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             kind="card_curated_stale",
             message=f"{len(card_stale_hits)} 个卡牌块的精化早于该卡最近官网同步：{examples}{more}，建议在索引精化中复核",
             target_tab="索引精化",
-            target=card_stale_hits,  # 卡牌命中（card/日期），供跳转按卡牌名定位
+            target=card_stale_hits,  # 卡牌命中（card/日期），供「去复核」进待复核范围定位
         ))
     # 武将语料内容落后于 heroes.json（文本过期/缺失/多余技能块）：处置是重建武将语料，无跳转页签。
     # 示例把文本过期的排前面——它是会盖住最新技能描述的那一类

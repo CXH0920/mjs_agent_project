@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -35,6 +37,14 @@ from src.ui.shared.widgets import EmptyState
 _TABLE_COLUMN_WIDTHS = ((0, 50), (2, 170), (3, 100))
 
 
+def _review_detail(hit: dict) -> str:
+    """待复核行说明：官方调整日期与精化日期（同年省略年份，压进 170px 固定列宽）。"""
+    changed, curated = hit["changed_at"], hit["curated_at"]
+    if changed[:4] == curated[:4]:
+        changed, curated = changed[5:], curated[5:]
+    return f"调整 {changed} · 精化 {curated}"
+
+
 class RefinementListPane(QFrame):
     """「清单区」pane：搜索 + 类型筛选 + 清单表格 + 批量操作行。
 
@@ -50,6 +60,7 @@ class RefinementListPane(QFrame):
         self._visible: list[PendingBlock] = []
         self._kind_filter = "全部"
         self._search_text = ""
+        self._stale_hits: Mapping[str, dict] = {}  # 待复核命中（block_id -> 命中），render 时由宿主喂入
         self._build_ui()
 
     # ---------------------------------------------------------------
@@ -65,7 +76,7 @@ class RefinementListPane(QFrame):
         filter_row.setSpacing(8)
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName("indexRefineSearch")
-        self.search_edit.setPlaceholderText("搜索名称 / block_id…")
+        self.search_edit.setPlaceholderText("搜索名称 / 武将 / block_id…")
         self.search_edit.setClearButtonEnabled(True)
         # 防抖：大清单下逐键全表重建会卡 UI，停顿 250ms 后才刷新
         self._search_debounce = QTimer(self)
@@ -144,7 +155,7 @@ class RefinementListPane(QFrame):
             return False
         if self._kind_filter == "武将" and block.kind != "skill":
             return False
-        if self._search_text and self._search_text not in (block.name + block.block_id).lower():
+        if self._search_text and self._search_text not in (block.label + block.block_id).lower():
             return False
         return True
 
@@ -157,7 +168,10 @@ class RefinementListPane(QFrame):
     # 纯渲染
     # ---------------------------------------------------------------
     def detail_text(self, block: PendingBlock) -> str:
-        """清单第 3 列（说明）：已精化块显示来源与时间，待精化块显示缺失字段，其余为 —。"""
+        """清单第 3 列（说明）：待复核块显示官方调整与精化日期，已精化块显示来源与时间，待精化块显示缺失字段，其余为 —。"""
+        hit = self._stale_hits.get(block.block_id)
+        if hit is not None:
+            return _review_detail(hit)
         if block.method:
             label = "LLM" if block.method == "llm" else "人工"
             return f"{label} · {block.updated_at}" if block.updated_at else label
@@ -165,14 +179,19 @@ class RefinementListPane(QFrame):
             return "、".join(FIELD_LABELS[f] for f in block.missing)
         return "—"
 
-    def render(self, blocks: list[PendingBlock], row_states: dict[str, str], selected_id: str | None) -> None:
-        """按筛选结果重建表格行并尽量恢复选中（触发 currentCellChanged 由宿主处理）。"""
+    def render(self, blocks: list[PendingBlock], row_states: dict[str, str], selected_id: str | None,
+               stale_hits: Mapping[str, dict] | None = None) -> None:
+        """按筛选结果重建表格行并尽量恢复选中（触发 currentCellChanged 由宿主处理）。
+
+        stale_hits：仍待复核的命中（block_id -> 命中），这些行的说明列改显示复核日期。
+        """
+        self._stale_hits = stale_hits or {}
         self._visible = [block for block in blocks if self.matches(block)]
         self.table.setRowCount(len(self._visible))
         for row, block in enumerate(self._visible):
             corpus_item = QTableWidgetItem("卡牌" if block.kind == "card" else "武将")
-            name_item = QTableWidgetItem(block.name)
-            name_item.setToolTip(block.block_id)
+            name_item = QTableWidgetItem(block.label)
+            name_item.setToolTip(f"{block.label}\n{block.block_id}")  # 列宽放不下全称时悬浮可读
             detail_item = QTableWidgetItem(self.detail_text(block))
             state = row_states.get(block.block_id, "pending")
             state_item = QTableWidgetItem(ROW_STATE_TEXT[state])

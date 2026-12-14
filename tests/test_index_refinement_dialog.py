@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
+from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QApplication
 from src.business.rag import refinement_session as session_module
 from src.business.rag import suggest_controller as sc_module
@@ -54,6 +55,22 @@ def _curated_corpus(tmp_path: Path) -> Path:
          "timing": ["回合开始"], "trigger_condition": ["使用时"], "keywords": ["装备"],
          "related": ["元规则:装备规则"],
          "effect": "效果4", "effect_detail": ""},
+    ])
+    return root
+
+
+def _skill_corpus(tmp_path: Path) -> Path:
+    """两名武将各一个技能块（重名技能），验证归属武将的显示与搜索。"""
+    root = tmp_path / "rag_corpus"
+    _write(root / "武将RAG语料.json", [
+        {"block_id": "hero_1_skill_观星", "hero": "诸葛亮", "skill": "观星",
+         "description": "描述一", "settlement": "结算",
+         "timing": [], "trigger_condition": [], "target": [], "special_rules": [],
+         "keywords": [], "related": []},
+        {"block_id": "hero_2_skill_观星", "hero": "姜维", "skill": "观星",
+         "description": "描述二", "settlement": "结算",
+         "timing": [], "trigger_condition": [], "target": [], "special_rules": [],
+         "keywords": [], "related": []},
     ])
     return root
 
@@ -132,6 +149,19 @@ def test_dialog_lists_pending(tmp_path: Path) -> None:
     dialog = IndexRefinementDialog(root)
     assert dialog._table.rowCount() == 2
     assert dialog._pending[0].block_id == "card_1_测试牌"
+    dialog.close()
+
+
+def test_skill_block_shows_owner_in_list_title_and_search(tmp_path: Path) -> None:
+    """技能块在清单、搜索、编辑器标题里都带归属武将；重名技能可按武将名区分。"""
+    _app()
+    dialog = IndexRefinementDialog(_skill_corpus(tmp_path))
+    names = [dialog._table.item(row, 1).text() for row in range(dialog._table.rowCount())]
+    assert names == ["诸葛亮 · 观星", "姜维 · 观星"]
+    dialog._search_edit.setText("姜维")
+    dialog._apply_filter()  # 测试直调绕过防抖
+    assert [b.block_id for b in dialog._visible] == ["hero_2_skill_观星"]
+    assert dialog._editor_title.text() == "姜维 · 观星"
     dialog.close()
 
 
@@ -909,60 +939,234 @@ def test_reject_with_dirty_edit_during_single_suggest_prompts_discard(tmp_path: 
     assert closed == [1]
 
 
-def test_focus_query_switches_scope_and_selects_match(tmp_path: Path) -> None:
-    """P1-1 时效跳转定位：切「全部」范围、预填搜索、自动选中目标并加载右侧。"""
+# ---------------------------------------------------------------------------
+# 精化时效复核：待复核范围、复核依据卡片、「确认仍有效」、进度与「下一条待复核」
+# ---------------------------------------------------------------------------
+
+
+def _curated_skill(hero_id: str, hero: str, skill: str, curated_at: str) -> dict:
+    """四字段齐全的已精化技能块（LLM 精化于 curated_at）。"""
+    fields = {"timing": ["出牌阶段"], "trigger_condition": ["出牌时"],
+              "target": ["一名角色"], "special_rules": ["结算边界一"]}
+    return {"block_id": f"{hero_id}_skill_{skill}", "hero": hero, "skill": skill,
+            "description": "描述", "settlement": "结算", **fields, "keywords": [], "related": [],
+            "curated": {**fields, "method": "llm", "updated_at": curated_at}}
+
+
+def _review_corpus(tmp_path: Path) -> Path:
+    """三名武将各一个已精化技能块；时效命中由各用例自行构造。"""
+    root = tmp_path / "rag_corpus"
+    _write(root / "武将RAG语料.json", [
+        _curated_skill("hero_1", "关羽", "水淹七军", "2026-09-14"),
+        _curated_skill("hero_2", "张飞", "咆哮", "2026-09-10"),
+        _curated_skill("hero_3", "刘备", "仁德", "2026-09-10"),
+    ])
+    return root
+
+
+def _hit(block_id: str, level: str, curated_at: str, changed_at: str, **change) -> dict:
+    """一条时效命中（collect_stale_* 的返回结构）；**change 覆盖变更明细字段。"""
+    return {"level": level, "block_id": block_id, "curated_at": curated_at, "changed_at": changed_at,
+            "changes": [{"date": changed_at, "change_type": "削弱", "title": "调整预告", "ref": "",
+                         "before": "旧描述", "after": "新描述", "note": "", **change}]}
+
+
+def _skill_hits() -> list[dict]:
+    """关羽/水淹七军 与 张飞/咆哮 两条技能级命中（官方调整于 2026-10-28）。"""
+    return [_hit("hero_1_skill_水淹七军", "skill", "2026-09-14", "2026-10-28"),
+            _hit("hero_2_skill_咆哮", "skill", "2026-09-10", "2026-10-28")]
+
+
+def _stored_corpus(tmp_path: Path) -> list[dict]:
+    return json.loads((tmp_path / "rag_corpus" / "武将RAG语料.json").read_text(encoding="utf-8"))
+
+
+def test_review_scope_lists_stale_blocks_with_context_and_progress(tmp_path: Path) -> None:
+    """审计跳转进「待复核」范围：只列命中块、行标待复核、说明列给调整日期；右侧出复核依据，总览给进度。"""
     _app()
-    dialog = IndexRefinementDialog(_curated_corpus(tmp_path), focus_queries=["已精化"])
-    assert dialog._scope == "all"
-    # 程序切范围后「全部」按钮高亮同步（按文本定位，不依赖枚举序）
-    scope_buttons = {b.text(): b for b in dialog._scope_group.buttons()}
-    assert scope_buttons["全部"].isChecked()
-    assert dialog._search_edit.text() == "已精化"
-    assert dialog._current is not None
-    assert dialog._current.block_id == "card_3_已精化"
-    assert dialog._editor_title.text() == "已精化"  # 右侧工作区已加载该块
+    hits = [_hit("hero_1_skill_水淹七军", "skill", "2026-09-14", "2026-10-28"),
+            _hit("hero_2_skill_咆哮", "hero", "2026-09-10", "2026-09-13", before="", after="")]
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=hits, review_focus="skill")
+
+    checked = {button.text(): button.isChecked() for button in dialog._scope_group.buttons()}
+    assert checked == {"待精化": False, "已精化": False, "全部": False, "待复核 (2)": True}
+    assert [dialog._table.item(row, 1).text() for row in range(dialog._table.rowCount())] == [
+        "关羽 · 水淹七军", "张飞 · 咆哮"]
+    assert [dialog._table.item(0, col).text() for col in (2, 3)] == ["调整 10-28 · 精化 09-14", "⚠ 待复核"]
+    # 起始定位到技能级首条：标题带武将，复核依据卡片给出调整日期/类型与前后文本差异
+    assert dialog._current is not None and dialog._current.block_id == "hero_1_skill_水淹七军"
+    assert dialog._editor_title.text() == "关羽 · 水淹七军"
+    pane = dialog._editor_pane
+    assert not pane.review_banner.isHidden()
+    assert "2026-10-28「削弱」" in pane.review_banner.message_label.text()
+    # 差异视图是富文本（字符级染色会把词拆进 span）：按渲染后的纯文本断言
+    document = QTextDocument()
+    document.setHtml(pane.review_diff.text())
+    assert document.toPlainText().splitlines() == ["- 旧描述", "+ 新描述"]
+    assert dialog._overview_label.text() == "待复核 2 块（确证 1 · 存疑 1） · 已复核 0 块"
+    assert (dialog._progress.value(), dialog._progress.maximum()) == (0, 2)
+    assert not dialog._review_next_button.isHidden()
     dialog.close()
 
 
-def test_focus_query_without_match_keeps_query_and_empty_state(tmp_path: Path) -> None:
-    """P1-1 定位目标不存在：保留搜索词显示空态，不静默清空（用户可见原因）。"""
+def test_review_focus_level_selects_first_hit_of_that_kind(tmp_path: Path) -> None:
+    """横幅三类条目共用「待复核」范围：按条目类别（skill/hero/card）定位到该类第一条。"""
     _app()
-    dialog = IndexRefinementDialog(_corpus(tmp_path), focus_queries=["不存在的块"])
-    assert dialog._search_edit.text() == "不存在的块"
-    assert dialog._current is None
-    assert dialog._list_pane.empty_state.isVisibleTo(dialog)
+    hits = [_hit("hero_1_skill_水淹七军", "skill", "2026-09-14", "2026-10-28"),
+            _hit("hero_2_skill_咆哮", "hero", "2026-09-10", "2026-09-13", before="", after="")]
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=hits, review_focus="hero")
+
+    assert dialog._current is not None and dialog._current.block_id == "hero_2_skill_咆哮"
+    # 武将级命中无技能前后文本：只有原因横幅，提示对照原文逐项判断
+    assert dialog._editor_pane.review_diff.isHidden()
+    assert "公告未注明技能" in dialog._editor_pane.review_banner.message_label.text()
     dialog.close()
 
 
-def test_focus_navigation_cycles_through_targets(tmp_path: Path) -> None:
-    """P1-1 ii「下一条」导航：逐站循环定位、文案 i/N、手动改搜索后自动重置、环形回绕。"""
+def test_review_change_note_only_renders_note_lines(tmp_path: Path) -> None:
+    """A 类快照的调整只有文字说明（无前后文本）：按行列出「日期「类型」：说明」。"""
+    _app()
+    hit = _hit("hero_1_skill_水淹七军", "skill", "2026-09-14", "2026-10-28",
+               before="", after="", note="伤害改为 2 点")
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=[hit], review_focus="skill")
+
+    assert dialog._editor_pane.review_diff.text().strip() == "2026-10-28「削弱」：伤害改为 2 点"
+    dialog.close()
+
+
+def test_confirm_still_valid_resolves_without_edits_and_advances(tmp_path: Path) -> None:
+    """「确认仍有效」：内容与来源不变、只把精化日期记为今天；行回已精化、进度 +1、自动到下一条。"""
+    _app()
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=_skill_hits(), review_focus="skill")
+    confirm = dialog._editor_pane.confirm_valid_button
+    today = date.today().isoformat()
+
+    confirm.click()
+
+    assert [dialog._table.item(0, col).text() for col in (2, 3)] == [f"LLM · {today}", "✓ 已精化"]
+    assert dialog._current is not None and dialog._current.block_id == "hero_2_skill_咆哮"
+    assert dialog._editor_title.text() == "张飞 · 咆哮"
+    assert dialog._progress.value() == 1
+    assert dialog._scope_buttons["review"].text() == "待复核 (1)"
+    assert _stored_corpus(tmp_path)[0]["curated"] == {
+        "timing": ["出牌阶段"], "trigger_condition": ["出牌时"],
+        "target": ["一名角色"], "special_rules": ["结算边界一"],
+        "method": "llm", "updated_at": today}
+
+    confirm.click()  # 最后一条：没有剩余，留在原块并宣告完成
+
+    assert dialog._current is not None and dialog._current.block_id == "hero_2_skill_咆哮"
+    assert dialog._progress.value() == 2
+    assert dialog._overview_label.text() == "待复核 0 块 · 已复核 2 块"
+    assert dialog._review_next_button.isHidden()
+    assert confirm.isHidden()
+    assert dialog._editor_pane.review_banner.isHidden()
+    dialog.close()
+
+
+def test_save_in_review_scope_resolves_and_advances(tmp_path: Path) -> None:
+    """改动后保存同样脱离待复核（保存即刷新精化日期）并自动到下一条；编辑期间「确认仍有效」让位给保存。"""
+    _app()
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=_skill_hits(), review_focus="skill")
+
+    dialog._field_editors["timing"].setPlainText("回合开始时")
+
+    assert dialog._editor_pane.confirm_valid_button.isHidden()  # 有未保存修改：走「保存当前」
+    dialog._save_button.click()
+
+    assert dialog._table.item(0, 3).text() == "✓ 已精化"
+    assert dialog._current is not None and dialog._current.block_id == "hero_2_skill_咆哮"
+    curated = _stored_corpus(tmp_path)[0]["curated"]
+    assert curated["timing"] == ["回合开始时"] and curated["method"] == "manual"
+    dialog.close()
+
+
+def test_stale_row_state_survives_reverted_edit(tmp_path: Path) -> None:
+    """编辑后改回磁盘内容：行状态回到待复核，而不是回落成已精化。"""
     _app()
     dialog = IndexRefinementDialog(
-        _curated_corpus(tmp_path), focus_queries=["已精化", "测试牌"])
-    # 初始站 1/2：定位第一个目标
-    assert dialog._focus_nav_label.isVisibleTo(dialog)
-    assert dialog._focus_nav_label.text() == "过期复核 1/2"
-    assert dialog._current is not None and dialog._current.block_id == "card_3_已精化"
-    # 下一站：搜索词切换、定位第二目标
-    dialog._focus_next_button.click()
-    assert dialog._search_edit.text() == "测试牌"
-    assert dialog._current is not None and dialog._current.block_id == "card_1_测试牌"
-    assert dialog._focus_nav_label.text() == "过期复核 2/2"
-    # 手动改搜索词后点「下一条」：导航重置搜索并回到目标站（环形回绕到 1/2）
-    dialog._search_edit.setText("随便看看")
-    dialog._focus_next_button.click()
-    assert dialog._search_edit.text() == "已精化"
-    assert dialog._focus_nav_label.text() == "过期复核 1/2"
-    assert dialog._current is not None and dialog._current.block_id == "card_3_已精化"
+        _review_corpus(tmp_path), review_hits=_skill_hits()[:1], review_focus="skill")
+
+    dialog._field_editors["timing"].setPlainText("回合开始时")
+    assert dialog._table.item(0, 3).text() == "✎ 已修改"
+    dialog._field_editors["timing"].setPlainText("出牌阶段")
+
+    assert dialog._table.item(0, 3).text() == "⚠ 待复核"
+    assert not dialog._editor_pane.confirm_valid_button.isHidden()
     dialog.close()
 
 
-def test_focus_navigation_hidden_without_targets(tmp_path: Path) -> None:
-    """普通打开（无导航目标）：导航行不出现。"""
+def test_confirm_still_valid_hidden_while_suggestion_unsaved(tmp_path: Path, monkeypatch) -> None:
+    """填入 LLM 建议尚未保存时不出「确认仍有效」（点了会把建议丢掉）；改回磁盘内容后重新出现。"""
+    _app()
+    dialog = IndexRefinementDialog(
+        _review_corpus(tmp_path), review_hits=_skill_hits()[:1], review_focus="skill")
+    _fake_generator(monkeypatch)
+    monkeypatch.setattr(sc_module, "suggest_one", lambda block, gen: RefinementUpdate(
+        timing=["回合开始时"], trigger_condition=["出牌时"], target=["一名角色"],
+        special_rules=["结算边界一"], method="llm"))
+
+    _suggest_current_sync(dialog, monkeypatch)
+
+    assert dialog._editor_pane.confirm_valid_button.isHidden()
+    dialog._field_editors["timing"].setPlainText("出牌阶段")
+    assert not dialog._editor_pane.confirm_valid_button.isHidden()
+    dialog.close()
+
+
+def test_review_next_button_skips_resolved_and_wraps(tmp_path: Path, monkeypatch) -> None:
+    """「下一条待复核」在可见清单里环形推进、跳过已复核；筛选把待复核块全滤掉时提示而不改选择。"""
+    _app()
+    hits = _skill_hits() + [_hit("hero_3_skill_仁德", "skill", "2026-09-10", "2026-10-28")]
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=hits, review_focus="skill")
+    next_button = dialog._review_next_button
+
+    next_button.click()
+    assert dialog._current.block_id == "hero_2_skill_咆哮"
+    next_button.click()
+    assert dialog._current.block_id == "hero_3_skill_仁德"
+    dialog._editor_pane.confirm_valid_button.click()  # 处理末行后自动回绕到第一条待复核
+    assert dialog._current.block_id == "hero_1_skill_水淹七军"
+    next_button.click()
+    assert dialog._current.block_id == "hero_2_skill_咆哮"
+
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda parent, message, **kw: toasts.append(message))
+    dialog._search_edit.setText("仁德")
+    dialog._apply_filter()  # 可见清单只剩已复核的刘备/仁德
+    next_button.click()
+
+    assert dialog._current.block_id == "hero_3_skill_仁德"
+    assert toasts == ["当前清单没有其他待复核条目"]
+    dialog.close()
+
+
+def test_stale_blocks_flagged_in_other_scopes(tmp_path: Path) -> None:
+    """普通入口（不走横幅）也能发现过期块：已精化/全部范围里同样标待复核，选中即出复核依据。"""
+    _app()
+    dialog = IndexRefinementDialog(_review_corpus(tmp_path), review_hits=_skill_hits()[:1])
+    assert dialog._scope == "pending"  # 普通打开仍进待精化
+
+    _click_scope(dialog, "已精化")
+
+    states = {dialog._table.item(row, 1).text(): dialog._table.item(row, 3).text()
+              for row in range(dialog._table.rowCount())}
+    assert states == {"关羽 · 水淹七军": "⚠ 待复核", "张飞 · 咆哮": "✓ 已精化", "刘备 · 仁德": "✓ 已精化"}
+    assert dialog._current.block_id == "hero_1_skill_水淹七军"
+    assert not dialog._editor_pane.review_banner.isHidden()
+    assert dialog._review_next_button.isHidden()  # 「下一条」只在待复核范围出现
+    dialog.close()
+
+
+def test_review_scope_absent_without_hits(tmp_path: Path) -> None:
+    """没有时效命中时不多出「待复核」范围与导航；复核依据卡片保持隐藏。"""
     _app()
     dialog = IndexRefinementDialog(_curated_corpus(tmp_path))
-    assert not dialog._focus_nav_label.isVisibleTo(dialog)
-    assert not dialog._focus_next_button.isVisibleTo(dialog)
+
+    assert [button.text() for button in dialog._scope_group.buttons()] == ["待精化", "已精化", "全部"]
+    assert dialog._review_next_button.isHidden()
+    assert dialog._editor_pane.review_banner.isHidden()
+    assert dialog._editor_pane.confirm_valid_button.isHidden()
     dialog.close()
 
 

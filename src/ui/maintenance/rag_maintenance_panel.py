@@ -330,6 +330,12 @@ class RagMaintenancePanel(QWidget):
         "curated_stale_possible": "去复核",
         "card_curated_stale": "去复核",
     }
+    # 时效类条目 → 索引精化「待复核」范围的起始定位级别（命中的 level）
+    _STALE_REVIEW_LEVELS = {
+        "curated_stale": "skill",
+        "curated_stale_possible": "hero",
+        "card_curated_stale": "card",
+    }
 
     def _refresh_audit_banner(self, issues: list[AuditIssue]) -> None:
         self._audit_issues = issues
@@ -385,10 +391,10 @@ class RagMaintenancePanel(QWidget):
         AuditIssue.target_tab 仍是页签名（如「武将分类维护」），去掉「维护」
         后缀即左栏项 key；audit_service 侧无需改动。
         """
-        if issue.kind in ("pending_refinement", "curated_stale", "curated_stale_possible",
-                          "card_curated_stale"):
-            # 时效类条目携带结构化命中清单（target），跳转时定位到第一个过期块
-            self._open_refinement(issue.target)
+        review_level = self._STALE_REVIEW_LEVELS.get(issue.kind, "")
+        if review_level or issue.kind == "pending_refinement":
+            # 时效类条目同入索引精化「待复核」范围并定位到该类第一条；待精化条目普通打开
+            self._open_refinement(review_level)
             return
         if not issue.target_tab:
             return
@@ -485,33 +491,22 @@ class RagMaintenancePanel(QWidget):
             "\n".join(files) if files else "（索引目录为空）", parent=self)
         dialog.exec()
 
-    def _open_refinement(self, focus: object = None) -> None:
-        """打开索引精化弹窗；focus 为时效命中清单时定位并可逐站循环（P1-1）。"""
+    def _open_refinement(self, review_level: str = "") -> None:
+        """打开索引精化弹窗；review_level（skill/hero/card）非空时进「待复核」范围并定位该类首条。
+
+        复核清单取最近一次审计的三类时效命中（与横幅条目同源：条目的 target 即命中本身），
+        不在打开时重算。
+        """
+        hits = [hit for issue in self._audit_issues if issue.kind in self._STALE_REVIEW_LEVELS
+                for hit in (issue.target or [])]
         dialog = IndexRefinementDialog(
             self._root / "data" / "rag_corpus", self,
-            focus_queries=self._refinement_focus_queries(focus))
+            review_hits=hits, review_focus=review_level)
         # 工作台内容的最小尺寸接近整屏，固定 1160x720 会在显示后被最小尺寸约束
         # 撑大（感知为"小窗一闪再变大"）；按主窗口大小预置尺寸，一次到位不跳变
         dialog.resize(self.window().size())
         dialog.exec()
         self.refresh()
-
-    @staticmethod
-    def _refinement_focus_queries(focus: object) -> list[str]:
-        """时效命中清单 → 定位搜索词列表（去重保序），供弹窗逐站导航。
-
-        同武将多块（hero 级命中）只留一站；清单为空或结构异常返回空列表
-        （弹窗按普通方式打开，无导航行）。
-        """
-        if not focus or not isinstance(focus, list):
-            return []
-        queries = []
-        for hit in focus:
-            if isinstance(hit, dict):
-                query = str(hit.get("skill") or hit.get("hero") or hit.get("card") or "")
-                if query:
-                    queries.append(query)
-        return list(dict.fromkeys(queries))
 
     def _open_diagnostic(self) -> None:
         from src.ui.maintenance.retrieval_diagnostic_dialog import (

@@ -259,7 +259,7 @@ CLASS_BUDGETS: dict[str, int] = {
     # 文件 953 → 781 行）；方法数上涨全部来自 ~20 个单行 property 控件桥——
     # 为保持 151+ 处既有测试锚点名（dialog._table 等）不改动，编排留对话框经
     # property 读写 pane 控件。属机械膨胀非职责增加，后续测试锚点迁移后可回落。
-    "ui/maintenance/index_refinement_dialog.py:IndexRefinementDialog": 66,  # 62 → 63：_apply_focus_query（P1-1 i）；63 → 64：_goto_next_focus（P1-1 ii 下一条导航）；64 → 66：进度小窗取消善后与关闭收口（P1-2 _cancel_suggest/_close_suggest_progress）
+    "ui/maintenance/index_refinement_dialog.py:IndexRefinementDialog": 66,  # 62 → 63：_apply_focus_query（P1-1 i）；63 → 64：_goto_next_focus（P1-1 ii 下一条导航）；64 → 66：进度小窗取消善后与关闭收口（P1-2 _cancel_suggest/_close_suggest_progress）；搜索词导航两方法（_apply_focus_query/_goto_next_focus）由「待复核」范围的 _goto_next_stale/_confirm_still_valid 顶替，预算持平
     "ui/recommendation/recommendation_panel.py:RecommendationPanel": 41,
     # EmulatorConfigCoordinator 40 → 42：官方 PC 客户端直连（2026-10-25）——
     # is_pc_client property 与 refresh_pc_windows 枚举封装两个薄方法，职责
@@ -726,7 +726,12 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 取按钮（_scope_buttons 映射声明与存入，消除与范围按钮枚举顺序的隐性耦合）
     # 901 → 908：已取消那一轮的迟到结果接线（P2-9）——stray_result_ready 接到
     # _on_suggest_result(stray=True)：照常落块，但不进新一轮进度小窗、不回填编辑框
-    "ui/maintenance/index_refinement_dialog.py": 908,
+    # 908 → 962：精化时效复核改为「待复核」范围（替换 P1-1 搜索词导航）——
+    # _goto_next_stale 可见清单内环形定位、_confirm_still_valid 确认仍有效，及该
+    # 范围的总览进度/空态/按钮显隐；复核依据（原因横幅 + 前后文本差异）与说明列的
+    # 格式化下沉 refinement_editor_pane / refinement_list_pane / refinement_vocab，
+    # 这里只留编排
+    "ui/maintenance/index_refinement_dialog.py": 962,
     # 911 → 492：两刀绞杀——4.6a 名称证据解析与页面消歧出仓 name_resolution.py，
     # 4.6b 批量画布三函数出仓 batch_canvas.py（审计 G3）
     # 492 → 498：B1 修复批——team 徽记归一化失败后的主/复核引擎链式单条重试
@@ -991,7 +996,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 572 → 585：_audit_summary 接入武将语料内容落后审计（hero_corpus_stale 条目）。
     # 比对逻辑本体放 corpus_freshness.collect_stale_hero_corpus（语料新鲜度归口，
     # 且保持本文件不继续膨胀），这里只有 import + 条目组装
-    "business/rag/audit_service.py": 585,
+    # 585 → 615：时效命中补 block_id 与变更明细 changes（日期/类型/公告标题与链接、
+    # 技能修改前后文本或文字说明，逐次列出精化之后的调整）——供索引精化「待复核」
+    # 对回语料块并展示复核依据
+    "business/rag/audit_service.py": 615,
     # 首次入册（实测 548 越过 500 绊线）：向量索引新鲜度（index_state 判定 +
     # 左栏第 11 项 ↻ 分派 _run_index，P0-1）与审计横幅展开/收起（P1-3）——
     # 两者均为本面板既有职责（语料状态计算与审计提示）的自然延伸
@@ -1000,7 +1008,7 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 「执行与语料状态的呈现职责」在本面板内的延伸，查看器本体已出仓到
     # readonly_viewer_dialog.py；706 → 723：审计时效跳转携带结构化命中定位
     # （P1-1，_open_refinement(focus) + 搜索词提取）
-    "ui/maintenance/rag_maintenance_panel.py": 652,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）
+    "ui/maintenance/rag_maintenance_panel.py": 641,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除
     # 首次入册（实测 505 越过 500 绊线）：公告检查失败的收尾不再用空占位 diff 覆盖上次
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处

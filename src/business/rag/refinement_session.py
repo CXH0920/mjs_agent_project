@@ -27,7 +27,8 @@ class RefinementSession:
     """一次索引精化工作台会话的清单状态与持久化。
 
     行状态取值：pending 未处理 / suggested 已建议 / modified 已修改 /
-    refined 已精化 / generated 已生成（文案与颜色映射归 UI 层）。
+    refined 已精化 / generated 已生成 / stale 待复核（精化早于官方调整）；
+    文案与颜色映射归 UI 层。
     """
 
     def __init__(self, corpus_dir: Path):
@@ -41,6 +42,9 @@ class RefinementSession:
         self._fields_by_id: dict[str, tuple[str, ...]] = {
             b.block_id: fields_for(b.kind)
             for b in (*self._pending, *self._curated, *self._normal)}
+        self._blocks_by_id: dict[str, PendingBlock] = {
+            b.block_id: b for b in (*self._pending, *self._curated, *self._normal)}
+        self._review_hits: dict[str, dict] = {}  # block_id -> 精化时效命中（保序），见 set_review_hits
         # 磁盘基线：block_id -> {field: 文本}，保存是否 no-op 与字段状态判定的依据
         self._saved_baseline: dict[str, dict[str, str]] = {}
         self._row_states: dict[str, str] = {}  # block_id -> 行状态
@@ -90,6 +94,8 @@ class RefinementSession:
         return self._row_states
 
     def blocks_for_scope(self, scope: str) -> list[PendingBlock]:
+        if scope == "review":
+            return self.review_blocks
         if scope == "curated":
             return list(self._curated)
         if scope == "all":
@@ -98,6 +104,48 @@ class RefinementSession:
 
     def is_pending(self, block_id: str) -> bool:
         return any(b.block_id == block_id for b in self._pending)
+
+    # ── 精化时效复核 ─────────────────────────────────────────────────
+
+    def set_review_hits(self, hits: list[dict]) -> None:
+        """登记精化时效命中（审计给出，须带 block_id），只保留会话内找得到的已精化块。
+
+        仍待复核的块行状态置 stale。
+        """
+        self._review_hits = {}
+        for hit in hits:
+            block = self._blocks_by_id.get(str(hit.get("block_id") or ""))
+            if block is not None and block.method:
+                self._review_hits[block.block_id] = hit
+                if self.is_stale(block):
+                    self._row_states[block.block_id] = "stale"
+
+    def is_stale(self, block: PendingBlock) -> bool:
+        """块是否仍待复核：与审计同口径（命中的官方调整日期晚于当前精化日期）。"""
+        hit = self._review_hits.get(block.block_id)
+        return bool(block.method) and hit is not None and hit["changed_at"] > block.updated_at
+
+    @property
+    def review_blocks(self) -> list[PendingBlock]:
+        """「待复核」范围的块（含本次会话已复核的，可回看），按命中顺序。"""
+        return [self._blocks_by_id[block_id] for block_id in self._review_hits]
+
+    @property
+    def stale_hits(self) -> dict[str, dict]:
+        """仍待复核的命中（block_id -> 命中），供清单说明列、剩余计数与复核依据。"""
+        return {block_id: hit for block_id, hit in self._review_hits.items()
+                if self.is_stale(self._blocks_by_id[block_id])}
+
+    def mark_reviewed(self, block: PendingBlock) -> tuple[int, dict[str, str]]:
+        """确认精化仍然有效：内容与来源不变，只把精化日期记为今天（写盘 + 同步内存）。
+
+        走同一条 apply_updates 链（写前快照、原子落盘、基线与行状态同步）；日期不早于
+        官方调整后该块即脱离待复核，否则纯数值类调整不涉及索引字段、无从消除提示。
+        """
+        update = RefinementUpdate(
+            **{f: list(block.fields[f]) for f in fields_for(block.kind)},
+            method=block.method, updated_at=date.today().isoformat())
+        return self.apply_updates({block.corpus: {block.block_id: update}})
 
     # ── LLM 建议 ─────────────────────────────────────────────────────
 
@@ -233,6 +281,7 @@ class RefinementSession:
         self._curated = [b for b in self._curated if b.block_id != block.block_id]
         self._llm_baseline.pop(block.block_id, None)
         self._row_states.pop(block.block_id, None)
+        self._review_hits.pop(block.block_id, None)  # 已无精化可复核：随块退出待复核范围
         # 磁盘顶层字段未变：保留 saved_baseline，切回该块时字段状态仍显示「已精化」
         block.method = ""
         block.updated_at = ""

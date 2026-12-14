@@ -8,6 +8,9 @@ keywords/related 为规则自动生成的只读字段，不在此精化。卡牌
 
 UI 结构（重设计后）：顶部总览条（进度+筛选）→ 左清单区（搜索+状态列+LLM 建议）→
 右工作区（条目头+原文卡片+4 个字段状态卡片）→ 底部操作条（跳过/保存当前/保存全部/关闭）。
+
+时效复核：审计给出的精化时效命中（curated 早于官方调整）登记进会话后多出「待复核」
+范围——清单标「待复核」、工作区出复核依据（原因横幅 + 前后文本差异）；保存或「确认仍有效」即脱离待复核。
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from src.ui.maintenance.refinement_vocab import (
     FIELD_STATE_LABELS,
     FIELD_STATE_TONES,
     NOT_APPLICABLE_HINT,
+    review_overview_text,
 )
 from src.ui.maintenance.suggest_progress_dialog import SuggestProgressDialog
 from src.ui.shared.style import (
@@ -54,7 +58,6 @@ from src.ui.shared.style import (
     TONE_INFO,
     TONE_NEUTRAL,
     TONE_SUCCESS,
-    TONE_WARNING,
     set_style_property,
     set_tone,
     set_ui_role,
@@ -77,17 +80,19 @@ class IndexRefinementDialog(QDialog):
     """索引精化工作台对话框。"""
 
     def __init__(self, corpus_dir: Path = DEFAULT_CORPUS_DIR, parent=None,
-                 *, focus_queries: list[str] | None = None):
+                 *, review_hits: list[dict] | None = None, review_focus: str = ""):
+        """review_hits：审计给出的精化时效命中（collect_stale_* 的返回结构）；
+        review_focus（skill/hero/card）非空时进「待复核」范围并定位到该类第一条。"""
         super().__init__(parent)
         self._corpus_dir = Path(corpus_dir)
-        # 清单三池/双基线/行状态本体归 RefinementSession（纯状态层，见业务层模块）
+        # 清单三池/双基线/行状态本体归 RefinementSession（纯状态层，见业务层模块）；
+        # 时效命中同样登记在会话：待复核范围取数与未复核判定都在那里
         self._session = RefinementSession(self._corpus_dir)
-        self._scope = "pending"  # 范围筛选：pending / curated / all
+        self._session.set_review_hits(review_hits or [])
+        self._scope = "pending"  # 范围筛选：pending / curated / all；review 仅在有时效命中时注册
         self._current: PendingBlock | None = None
         self._dirty = False  # 当前条目存在未保存的人工修改
-        # 时效复核导航站（P1-1 ii）：搜索词列表 + 当前站游标；空列表无导航行
-        self._focus_queries = [query for query in (focus_queries or []) if query]
-        self._focus_index = 0
+        self._review_focus = review_focus
         # 批量/单块建议由 SuggestController 后台线程驱动，避免同步循环冻结 UI；
         # worker 生命周期与取消善后归控制器，对话框只接信号渲染
         self._controller = SuggestController(self)
@@ -103,35 +108,30 @@ class IndexRefinementDialog(QDialog):
         # 恢复（取消最大化）时的常规尺寸；默认以最大化打开（见 _open_refinement）
         self.resize(1160, 720)
         self._setup_ui()
-        if self._focus_queries:
-            self._apply_focus_query(self._focus_queries[0])
+        if self._review_focus and "review" in self._scope_buttons:
+            self._set_scope("review")
+            self._goto_next_stale(self._review_focus)
         else:
             self._refresh_table()
 
-    def _apply_focus_query(self, query: str) -> None:
-        """审计时效跳转定位：切「全部」范围 + 预填搜索词并立即过滤。
+    def _goto_next_stale(self, level: str = "", *, after_current: bool = False) -> bool:
+        """在可见清单里选中下一条待复核块；level 限定命中级别（skill/hero/card）。
 
-        过期块都是已精化块，默认「待精化」范围里没有它们；render 过滤后
-        自动选中首行并经 currentCellChanged 加载右侧工作区。无匹配时保留
-        搜索词显示空态（用户可见搜索内容，比静默清空诚实）。
+        after_current=False 从头找（审计跳转的起始定位）；True 从当前行之后找、到尾
+        回绕，且不回到当前块。找不到返回 False、不改变选择——按钮触发时给出提示。
         """
-        self._scope = "all"
-        # _set_scope 只由按钮单向驱动，程序切范围须回写按钮高亮防视觉错位
-        self._scope_buttons["all"].setChecked(True)
-        self._search_edit.setText(query)  # 同步触发 250ms 防抖（同词重滤幂等）
-        self._apply_filter()
-
-    def _goto_next_focus(self) -> None:
-        """「下一条」环形推进到下一站并定位（支持回头复查跳过的块）。
-
-        复用 _apply_focus_query：循环中用户手动改过的搜索词/范围会被自动
-        重置回可定位状态，导航不被手动浏览打断。
-        """
-        if not self._focus_queries:
-            return
-        self._focus_index = (self._focus_index + 1) % len(self._focus_queries)
-        self._apply_focus_query(self._focus_queries[self._focus_index])
-        self._update_overview()
+        rows = list(range(len(self._visible)))
+        if after_current:
+            current = self._table.currentRow()
+            rows = [row for row in rows if row > current] + [row for row in rows if row < current]
+        for row in rows:
+            hit = self._session.stale_hits.get(self._visible[row].block_id)
+            if hit is not None and (not level or hit["level"] == level):
+                self._select_visible_row(row)
+                return True
+        if after_current:
+            show_toast(self, "当前清单没有其他待复核条目")
+        return False
 
     # ---------------------------------------------------------------
     # 状态委托：清单/基线/行状态本体归 RefinementSession，此处只读透出
@@ -192,7 +192,8 @@ class IndexRefinementDialog(QDialog):
         splitter.addWidget(self._editor_pane)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([460, 700])
+        # 清单区 520px：名称列要容下「武将 · 技能」全称（四字武将 + 四字技能）
+        splitter.setSizes([520, 700])
         layout.addWidget(splitter, 1)
 
         self._list_pane.table.currentCellChanged.connect(lambda *_: self._on_table_selected())
@@ -203,6 +204,7 @@ class IndexRefinementDialog(QDialog):
         self._editor_pane.suggest_one_button.clicked.connect(self._suggest_current)
         self._editor_pane.skip_button.clicked.connect(self._skip_current)
         self._editor_pane.clear_button.clicked.connect(self._clear_curated)
+        self._editor_pane.confirm_valid_button.clicked.connect(self._confirm_still_valid)
         self._editor_pane.save_button.clicked.connect(self._save_current)
 
         # 底部仅保留关闭：单条操作归工作区操作行，批量操作归清单区批量行
@@ -235,24 +237,22 @@ class IndexRefinementDialog(QDialog):
         self._overview_label.setObjectName("indexRefineOverviewText")
         bar_layout.addWidget(self._overview_label, 1)
 
-        # 时效复核导航（P1-1 ii）：审计跳转携带多目标时逐站循环定位；
-        # 无目标时隐藏整组（普通打开不出现）
-        self._focus_nav_label = QLabel("")
-        self._focus_nav_label.setObjectName("indexRefineOverviewText")
-        set_tone(self._focus_nav_label, TONE_WARNING)
-        self._focus_next_button = QPushButton("下一条 ▸")
-        set_ui_role(self._focus_next_button, ROLE_GHOST)
-        self._focus_next_button.clicked.connect(self._goto_next_focus)
-        self._focus_nav_label.hide()
-        self._focus_next_button.hide()
-        bar_layout.addWidget(self._focus_nav_label)
-        bar_layout.addWidget(self._focus_next_button)
+        # 「下一条待复核」：仅待复核范围且有剩余时出现（显隐在 _update_overview_buttons 收口）
+        self._review_next_button = QPushButton("下一条待复核 ▸")
+        set_ui_role(self._review_next_button, ROLE_GHOST)
+        self._review_next_button.clicked.connect(lambda _=False: self._goto_next_stale(after_current=True))
+        self._review_next_button.hide()
+        bar_layout.addWidget(self._review_next_button)
 
-        # 模式切换：待精化 / 已精化 / 全部（overview_label 占 stretch，按钮组靠右）
+        # 模式切换：待精化 / 已精化 / 全部（overview_label 占 stretch，按钮组靠右）；
+        # 「待复核」只在审计给出时效命中时注册——普通打开不多出按钮
+        scopes = [("pending", "待精化"), ("curated", "已精化"), ("all", "全部")]
+        if self._session.review_blocks:
+            scopes.append(("review", "待复核"))
         self._scope_group = QButtonGroup(self)
         self._scope_group.setExclusive(True)
         self._scope_buttons: dict[str, QPushButton] = {}
-        for index, (scope, label) in enumerate((("pending", "待精化"), ("curated", "已精化"), ("all", "全部"))):
+        for index, (scope, label) in enumerate(scopes):
             button = QPushButton(label)
             button.setCheckable(True)
             button.setChecked(index == 0)
@@ -271,6 +271,8 @@ class IndexRefinementDialog(QDialog):
         if scope == self._scope:
             return
         self._scope = scope
+        # 点击与程序切入共用：回写按钮选中态（审计跳转由 _goto_next_stale 的入口定位切入）
+        self._scope_buttons[scope].setChecked(True)
         # 先清空选择：重填后 selectRow(0) 才能触发 currentCellChanged 加载新条目
         # （行索引未变化时信号不会发出，_current 会停留在旧范围的条目上）
         self._table.setCurrentCell(-1, -1)
@@ -372,7 +374,8 @@ class IndexRefinementDialog(QDialog):
 
     def _refresh_table(self) -> None:
         selected_id = self._current.block_id if self._current is not None else None
-        self._list_pane.render(self._scope_blocks(), self._row_states, selected_id)
+        self._list_pane.render(self._scope_blocks(), self._row_states, selected_id,
+                               self._session.stale_hits)
         if not self._list_pane.visible_blocks:
             self._clear_editor()
         self._update_overview()
@@ -418,7 +421,7 @@ class IndexRefinementDialog(QDialog):
             self._table.selectRow(row)
 
     def _load_current(self, block: PendingBlock) -> None:
-        self._editor_title.setText(block.name)
+        self._editor_title.setText(block.label)
         self._kind_badge.setText("卡牌" if block.kind == "card" else "武将")
         self._kind_badge.set_tone(TONE_INFO)
         if block.method:
@@ -432,6 +435,8 @@ class IndexRefinementDialog(QDialog):
         self._missing_badge.setVisible(bool(missing_text))
         self._block_id_label.setText(block.block_id)
         self._source_view.setPlainText(block.text)
+        # 复核依据：仅仍待复核的块显示（已复核/无需复核的块隐藏）
+        self._editor_pane.show_review(self._session.stale_hits.get(block.block_id))
         baseline = self._llm_baseline.get(block.block_id, {})
         block_fields = fields_for(block.kind)
         for field in HERO_FIELDS:
@@ -460,6 +465,7 @@ class IndexRefinementDialog(QDialog):
         self._missing_badge.setVisible(False)
         self._block_id_label.setText("")
         self._source_view.clear()
+        self._editor_pane.show_review(None)
         for field in HERO_FIELDS:
             editor = self._field_editors[field]
             editor.blockSignals(True)
@@ -518,11 +524,14 @@ class IndexRefinementDialog(QDialog):
             state = "modified"
         elif self._llm_baseline.get(self._current.block_id):
             state = "suggested"
+        elif self._session.is_stale(self._current):
+            state = "stale"  # 改回磁盘内容后仍待复核：不回落成已精化
         else:
             state = "refined" if self._current.method else "generated" if not self._current.missing else "pending"
         if self._row_states.get(self._current.block_id) != state:
             self._row_states[self._current.block_id] = state
             self._refresh_row_state(self._current)
+        self._update_overview_buttons()  # 「确认仍有效」随有无未保存内容显隐
 
     def _confirm_discard(self) -> bool:
         answer = QMessageBox.question(
@@ -537,19 +546,16 @@ class IndexRefinementDialog(QDialog):
         """总览刷新编排：进度文字/空态（_update_overview_text）+ 按钮态（_update_overview_buttons）。"""
         self._update_overview_text()
         self._update_overview_buttons()
-        # 时效复核导航：有目标站才显示，文案常显当前位置（i/N）
-        has_focus = bool(self._focus_queries)
-        self._focus_nav_label.setVisible(has_focus)
-        self._focus_next_button.setVisible(has_focus)
-        if has_focus:
-            self._focus_nav_label.setText(
-                f"过期复核 {self._focus_index + 1}/{len(self._focus_queries)}")
+        # 「待复核」范围按钮带剩余数（已复核进度文字由 _update_overview_text 给出）
+        if "review" in self._scope_buttons:
+            self._scope_buttons["review"].setText(f"待复核 ({len(self._session.stale_hits)})")
 
     def _update_overview_text(self) -> None:
         """总览条文字、表格可见性与空态提示。"""
         if self._scope == "pending":
             done = self._total - len(self._pending)
             self._progress.setVisible(True)
+            self._progress.setFormat("已完成 %v/%m")
             self._progress.setRange(0, max(self._total, 1))
             self._progress.setValue(done)
             set_tone(self._progress, TONE_SUCCESS if not self._pending else TONE_NEUTRAL)
@@ -559,6 +565,16 @@ class IndexRefinementDialog(QDialog):
                     text += f"（跳过 {self._skipped_count} 块）"
             else:
                 text = "全部完成，已无待精化条目"
+        elif self._scope == "review":
+            # 分母为登记的待复核块数：本次已复核的仍留在清单可回看，故不随处理缩小
+            stale_hits = self._session.stale_hits
+            total = len(self._session.review_blocks)
+            self._progress.setVisible(True)
+            self._progress.setFormat("已复核 %v/%m")
+            self._progress.setRange(0, max(total, 1))
+            self._progress.setValue(total - len(stale_hits))
+            set_tone(self._progress, TONE_SUCCESS if not stale_hits else TONE_NEUTRAL)
+            text = review_overview_text(stale_hits, total)
         elif self._scope == "curated":
             self._progress.setVisible(False)
             manual = sum(1 for b in self._curated if b.method == "manual")
@@ -573,6 +589,9 @@ class IndexRefinementDialog(QDialog):
             if self._scope == "curated":
                 self._empty_state.title_label.setText("还没有已精化条目")
                 self._empty_state.set_description("去「待精化」处理并保存后，精化成果会出现在这里。")
+            elif self._scope == "review":
+                self._empty_state.title_label.setText("没有待复核条目")
+                self._empty_state.set_description("官方调整技能或官网同步卡牌后，早于调整日期的精化会列在这里。")
             else:
                 self._empty_state.title_label.setText("没有待精化条目")
                 self._empty_state.set_description("卡牌/武将语料的索引字段已全部补全，重建语料不会被覆盖。")
@@ -615,6 +634,14 @@ class IndexRefinementDialog(QDialog):
             is_pending and bool(self._pending) and not batch_running)
         self._save_all_button.setEnabled(
             is_pending and bool(self._pending) and not batch_running)
+        # 待复核范围：「下一条待复核」仅在有剩余时出现；「确认仍有效」只对仍待复核、且编辑器
+        # 无未保存内容（无人工修改、未填入 LLM 建议）的当前块出现——有内容待落盘时走
+        # 「保存当前」，保存本身即刷新精化日期
+        self._review_next_button.setVisible(self._scope == "review" and bool(self._session.stale_hits))
+        self._editor_pane.confirm_valid_button.setVisible(
+            has_current and not self._dirty and not batch_running
+            and self._session.is_stale(self._current)
+            and not any(self._field_state(f) == "llm" for f in fields_for(self._current.kind)))
 
     # ---------------------------------------------------------------
     # LLM 建议
@@ -647,7 +674,7 @@ class IndexRefinementDialog(QDialog):
         generator = self._generator()
         if generator is None:
             return
-        logger.info("单块建议启动：%s", self._current.name)
+        logger.info("单块建议启动：%s", self._current.label)
         self._controller.start([self._current], generator, single=True)
         # 「建议中…」文字与禁用态统一在 _update_overview_buttons 收口，
         # finished/取消两路径都经 _update_overview 到此恢复
@@ -694,7 +721,7 @@ class IndexRefinementDialog(QDialog):
             self._suggest_progress_dialog.update_progress(
                 self._controller.done, self._controller.total,
                 len(self._controller.failed),
-                block.name if update is not None else None)
+                block.label if update is not None else None)
         # 已离开待精化清单的块（运行中被跳过/保存）丢弃结果，防止 row_states 回写"复活"；
         # 单块建议在已精化/全部模式下针对 curated 块，经"仍是当前块"放行
         is_current = (
@@ -711,7 +738,7 @@ class IndexRefinementDialog(QDialog):
         elif is_single:
             QMessageBox.warning(
                 self, "建议失败",
-                f"无法为「{block.name}」生成建议（API 失败或解析失败），请重试或人工填写。")
+                f"无法为「{block.label}」生成建议（API 失败或解析失败），请重试或人工填写。")
         self._update_overview()
 
     def _on_suggest_finished(self, is_single: bool) -> None:
@@ -758,7 +785,7 @@ class IndexRefinementDialog(QDialog):
                   if self._session.is_pending(block.block_id)]
         total = self._controller.total
         if failed:
-            names = "、".join(block.name for block in failed[:8])
+            names = "、".join(block.label for block in failed[:8])
             logger.warning("批量建议完成：成功 %d 块，失败 %d 块",
                            total - len(failed), len(failed))
             QMessageBox.warning(
@@ -791,13 +818,14 @@ class IndexRefinementDialog(QDialog):
             show_toast(self, "无修改，未保存")
             return
         block = self._current
+        was_stale = self._session.is_stale(block)
         saved_row = next((i for i, visible in enumerate(self._visible)
                           if visible.block_id == block.block_id), 0)
         _, errors = self._session.apply_updates({block.corpus: {block.block_id: update}})
         if errors:
             QMessageBox.critical(self, "保存失败", errors[block.corpus])
             return
-        logger.info("保存精化 %s（%s）", block.name, update.method)
+        logger.info("保存精化 %s（%s）", block.label, update.method)
         self._dirty = False
         self._current = None
         self._refresh_table()
@@ -808,7 +836,33 @@ class IndexRefinementDialog(QDialog):
                          if visible.block_id == block.block_id), None)
             row = same if same is not None else min(saved_row, len(self._visible) - 1)
             self._select_visible_row(row)
-        show_toast(self, f"已保存「{block.name}」（{update.method}）")
+        message = f"已保存「{block.label}」（{update.method}）"
+        if was_stale and self._scope == "review":
+            # 复核流转：处理后自动到下一条待复核；没有剩余时留在原块并宣告完成
+            self._goto_next_stale(after_current=True)
+            if not self._session.stale_hits:
+                message += "，待复核项已全部处理"
+        show_toast(self, message)
+
+    def _confirm_still_valid(self) -> None:
+        """「确认仍有效」：官方调整不影响索引字段时，内容不动、只把精化日期记为今天。"""
+        if self._current is None:
+            return
+        block = self._current
+        _, errors = self._session.mark_reviewed(block)
+        if errors:
+            QMessageBox.critical(self, "保存失败", errors[block.corpus])
+            return
+        logger.info("确认精化仍有效 %s（%s）", block.label, block.block_id)
+        self._refresh_table()  # 当前块仍在清单：选中行不变，行状态与说明列回到已精化
+        if self._current is block:  # 当前块未被筛选挤出可见清单
+            self._load_current(block)  # 条目头的精化日期徽标与复核依据随之刷新
+        message = f"已确认「{block.label}」的精化仍然有效"
+        if self._scope == "review":
+            self._goto_next_stale(after_current=True)
+            if not self._session.stale_hits:
+                message += "，待复核项已全部处理"
+        show_toast(self, message)
 
     def _save_all(self) -> None:
         """保存全部（仅待精化范围）：当前选中块用编辑器内容，其余块用已生成的 LLM 建议（baseline）；
@@ -863,7 +917,7 @@ class IndexRefinementDialog(QDialog):
         if answer != QMessageBox.StandardButton.Yes:
             return
         block = self._current
-        logger.info("跳过精化条目 %s（%s）", block.name, block.block_id)
+        logger.info("跳过精化条目 %s（%s）", block.label, block.block_id)
         self._session.skip_block(block)
         self._dirty = False
         self._current = None
@@ -876,7 +930,7 @@ class IndexRefinementDialog(QDialog):
         block = self._current
         answer = QMessageBox.question(
             self, "取消精化",
-            f"将删除「{block.name}」的 curated 字段，"
+            f"将删除「{block.label}」的 curated 字段，"
             "该块将退回待精化池（字段有空缺）或转为普通块，是否继续？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -892,7 +946,7 @@ class IndexRefinementDialog(QDialog):
         self._dirty = False
         self._current = None
         self._refresh_table()
-        show_toast(self, f"已取消精化「{block.name}」")
+        show_toast(self, f"已取消精化「{block.label}」")
 
     def reject(self) -> None:
         # 建议进行中（单块或批量）：中止 worker 并释放 generator 后关闭（#22）；

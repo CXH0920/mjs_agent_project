@@ -674,7 +674,9 @@ def test_card_curated_stale_detects_sync_after_refinement(tmp_path) -> None:
 
     hits = collect_stale_card_curated(tmp_path)
 
-    assert hits == [{"card": "多多益善", "curated_at": "2026-08-15", "changed_at": "2026-09-14"}]
+    # 命中带 block_id：索引精化「待复核」范围据此把命中对回语料块
+    assert hits == [{"card": "多多益善", "curated_at": "2026-08-15", "changed_at": "2026-09-14",
+                     "block_id": "card_3_多多益善"}]
 
 
 def test_card_curated_stale_ignores_fresh_or_uncurated_blocks(tmp_path) -> None:
