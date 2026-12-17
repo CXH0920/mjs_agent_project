@@ -94,7 +94,7 @@ _MAX_RUN_TEXT_CHARS = 100_000
 _RULE_DOC_SCRIPT_LABELS = {
     "audit_rule_doc": "元规则文档检查",
     "sync_rule_stats": "元规则数据同步",
-    "propose_rule_changes": "生成元规则提案",
+    "propose_rule_changes": "元规则分诊起草",
     "apply_rule_proposal": "合入元规则提案",
 }
 
@@ -329,6 +329,7 @@ class RagMaintenancePanel(QWidget):
         "curated_stale": "去复核",
         "curated_stale_possible": "去复核",
         "card_curated_stale": "去复核",
+        "rule_doc_triage_backlog": "去分诊",
     }
     # 时效类条目 → 索引精化「待复核」范围的起始定位级别（命中的 level）
     _STALE_REVIEW_LEVELS = {
@@ -402,7 +403,10 @@ class RagMaintenancePanel(QWidget):
         if self._workspace.has_source(key):
             self._workspace.select_source(key)
         kind = issue.kind
-        if kind == "unclassified_hero":
+        if kind == "rule_doc_triage_backlog":
+            # 分诊欠账直达提案工作台（横幅「去分诊」）
+            self._rule_doc.focus_proposal()
+        elif kind == "unclassified_hero":
             self._classification.focus_unclassified()
         elif kind in ("unknown_hero", "missing_settlement") and issue.target:
             self._special_cards.focus_item(*issue.target)

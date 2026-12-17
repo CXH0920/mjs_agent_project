@@ -705,3 +705,41 @@ def test_index_meta_opens_viewer(tmp_path: Path, monkeypatch) -> None:
     assert "状态：最新" in opened[0].meta_label.text()
     assert "data_level0.bin" in opened[0].body.toPlainText()
     panel.close()
+
+
+def test_triage_backlog_issue_leads_banner_and_jumps_to_proposal_tab(tmp_path: Path) -> None:
+    """分诊欠账进审计横幅并排首位；「去分诊」切到元规则母本的提案工作台。"""
+    _app()
+    root = _make_root(tmp_path)
+    baseline = [{"id": 1, "name": "乐广"}, {"id": 2, "name": "张华"}]
+    _write(root / "data" / "backups" / "heroes-20261213-225359-153445.json", baseline)
+    _write(root / "data" / "heroes.json", [
+        {"id": 1, "name": "乐广"},
+        {"id": 2, "name": "张华", "skills": [
+            {"name": "约言析理", "description": "回合结束时，你可以摸牌", "settlement": ""}]},
+        {"id": 3, "name": "王弘", "skills": [
+            {"name": "琅琊王氏", "description": "每轮开始时获得牌", "settlement": ""}]},
+    ])
+
+    issues = audit_summary(root)
+    backlog = issues[0]
+    assert backlog.kind == "rule_doc_triage_backlog"
+    assert "2 条武将数据变更未分诊（2 条疑似机制）" in backlog.message
+    assert backlog.target_tab == "元规则母本维护"
+
+    panel = _panel(root)
+    assert panel._ISSUE_BUTTON_TEXT["rule_doc_triage_backlog"] == "去分诊"
+    panel._jump_to_issue(backlog)
+    assert panel._workspace.current_source_key() == "元规则母本"
+    assert panel._rule_doc._tabs.currentWidget() is panel._rule_doc._proposal_tab
+    panel.close()
+
+
+def test_triage_backlog_absent_without_changes_or_baseline(tmp_path: Path) -> None:
+    """无数据变化、或没有任何基线时不出欠账提示（无从界定范围不冒充"无变更"结论）。"""
+    root = _make_root(tmp_path)
+    assert not any(i.kind == "rule_doc_triage_backlog" for i in audit_summary(root))
+    _write(root / "data" / "backups" / "heroes-20261213-225359-153445.json",
+           [{"id": 1, "name": "乐广"}, {"id": 2, "name": "张华"}])
+    assert not any(i.kind == "rule_doc_triage_backlog" for i in audit_summary(root))
+

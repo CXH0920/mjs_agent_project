@@ -69,6 +69,7 @@ class RuleDocPanel(QWidget):
     script_started = Signal()
     script_output = Signal(bytes)
     script_finished = Signal(int)
+    _last_exit_code = 0  # 最近一次脚本退出码（完成回调区分成功与业务失败码）
 
     def __init__(self, root: Path, parent=None, *,
                  external_busy_check: Callable[[], bool] | None = None):
@@ -204,7 +205,11 @@ class RuleDocPanel(QWidget):
         self.refresh_diffs()
 
     def _on_generate_done(self) -> None:
-        self._proposal_tab.refresh_proposals()
+        if self._last_exit_code != 0:
+            # 脚本失败（通道不可用/无基线）时没有新提案，不能报成"无新变更"
+            self._proposal_tab.refresh_proposals()
+            return
+        self._proposal_tab.on_generate_finished(self._proposal_ids_before_generate)
 
     def _on_apply_proposal_done(self) -> None:
         self._proposal_tab.refresh_proposals()
@@ -254,12 +259,24 @@ class RuleDocPanel(QWidget):
         """
         self._refresh_button.setEnabled(enabled)
 
+    def focus_proposal(self) -> None:
+        """切到提案工作台（知识库维护横幅「去分诊」的落点）。"""
+        self._tabs.setCurrentWidget(self._proposal_tab)
+        self._proposal_tab.load_detail()
+
     def _generate_proposal(self) -> None:
-        self._run_script(["propose_rule_changes.py", "--no-llm"], self._on_generate_done)
+        # 退出码 3 = 大模型通道不可用（未配置档案或开头判定全部失败），脚本已给出指引
+        self._proposal_ids_before_generate = self._proposal_tab.proposal_ids()
+        self._run_script(["propose_rule_changes.py"], self._on_generate_done,
+                         failure_codes={3: "大模型通道不可用，未生成分诊提案：请确认「配置 → API 配置」中启用的档案可用；"
+                                           "若为限流（HTTP 429）请稍后重试或更换档案"})
 
     def _apply_proposal(self, path: str) -> None:
+        # 退出码 2 = 合入前置校验未过（母本既有问题，未写回文档），与合入后被回滚区分
         self._run_script(["apply_rule_proposal.py", "--proposal", str(path)],
-                         self._on_apply_proposal_done)
+                         self._on_apply_proposal_done,
+                         failure_codes={2: "合入前置校验未通过：母本存在与提案无关的既有问题（常见为数据段漂移），"
+                                           "请先在「文档状态 / 数据段差异」处理后再合入"})
 
     def _run_apply_json(self, path) -> None:
         self._run_script(
@@ -345,6 +362,7 @@ class RuleDocPanel(QWidget):
             or bool(sentinel_codes and code in sentinel_codes)
             or bool(failure_codes and code in failure_codes)
         )
+        self._last_exit_code = code
         try:
             on_finished()
         except Exception as exc:

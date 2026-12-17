@@ -223,3 +223,155 @@ def test_doc_lines_non_utf8_returns_none(tmp_path) -> None:
 
     assert rds._doc_lines(doc) is None
     rds._DOC_LINES_CACHE.clear()
+
+
+# ---------------------------------------------------------------------------
+# 母本落位位置与提案项校验（起草前置校验与确认对话框共用）
+# ---------------------------------------------------------------------------
+
+_DOC_FULL = """# 元规则整理（完整版）
+
+## 0. 游戏体系总览
+
+### 0.3 区域清单（统一）
+| 区域 | 说明 | 来源 |
+|---|---|---|
+| 手牌区 | 角色手中的牌 | 卡牌 53 |
+
+## 1. 术语表
+
+### 1.3 状态定义
+| 状态 | 定义/要点 | 来源 |
+|---|---|---|
+| 流血 | 回合结束时失去1点体力 | 朱亥 |
+
+## 3. 时机系统
+
+### 3.5 次数限制体系
+| 限制 | 含义 | 示例 |
+|---|---|---|
+| 每回合限1次 | 每个回合限1次 | 甲 |
+
+## 4. 通用结算原则
+
+### 4.1 打出杀 vs 使用杀
+1. 所有"打出杀"都是打出杀
+
+## 5. 常见裁定汇总（FAQ 语料）
+
+### 5.1 卡牌类裁定
+| # | 裁定 | 来源 |
+|---|---|---|
+| 1 | 只有打出的杀有目标才执行伤害 | 卡牌 8 |
+
+### 5.2 武将类裁定
+| # | 裁定 | 来源 |
+|---|---|---|
+| 17 | 新获得的技能是全新技能 | 王元姬躬执纺绩 |
+"""
+
+
+@pytest.fixture
+def full_doc(tmp_path):
+    path = tmp_path / "元规则整理-完整版.md"
+    _write(path, _DOC_FULL)
+    return path
+
+
+def test_doc_target_catalog(full_doc):
+    catalog = rds.doc_target_catalog(full_doc)
+    assert catalog["0.3"]["columns"] == ["区域", "说明", "来源"]
+    assert catalog["5.2"] == {"title": "5.2 武将类裁定", "columns": ["#", "裁定", "来源"]}
+    # 章级条目：范围内最后一张表的表头；只有小节没有表的章为 None
+    assert catalog["4"]["columns"] is None
+    assert set(catalog) == {"0", "0.3", "1", "1.3", "3", "3.5", "4", "4.1", "5", "5.1", "5.2"}
+
+
+def test_doc_faq_rulings_and_table_first_cells(full_doc):
+    assert rds.doc_faq_rulings(full_doc) == {
+        1: "只有打出的杀有目标才执行伤害", 17: "新获得的技能是全新技能"}
+    assert rds.doc_table_first_cells(full_doc, "1.3") == ["流血"]
+    assert rds.doc_table_first_cells(full_doc, "9.9") == []
+
+
+@pytest.mark.parametrize("item, expected", [
+    ({"type": "none", "target": "-", "suggested_text": ""}, None),
+    ({"type": "none", "target": "-", "suggested_text": "任意"}, None),
+    ({"type": "triage_failed", "target": "-", "suggested_text": "x"}, "判定失败的条目需先改判类型，或直接驳回"),
+    ({"type": "bogus", "target": "-", "suggested_text": "x"}, "未知类型：bogus"),
+    ({"type": "faq_new", "target": "5.2", "suggested_text": ""}, "缺少合入文本"),
+    ({"type": "faq_new", "target": "5.2", "suggested_text": "含|竖线"}, "裁定文本含竖线会破坏表格行"),
+    ({"type": "faq_new", "target": "5.2", "suggested_text": "士族牌堆为全场共用区域"}, None),
+    ({"type": "faq_new", "target": "1.3", "suggested_text": "不是 FAQ 表"}, "目标位置 1.3 不是 FAQ 表（应为 5.1 或 5.2）"),
+    ({"type": "faq_new", "target": "5.2", "suggested_text": "新获得的技能是全新技能"}, "与既有 FAQ 裁定重复"),
+    ({"type": "faq_revise", "target": "faq_017", "suggested_text": "修订后"}, None),
+    ({"type": "faq_revise", "target": "faq_999", "suggested_text": "修订后"}, "目标 faq_999 不是既有 FAQ（应为 faq_编号）"),
+    ({"type": "term_new", "target": "1.3", "suggested_text": "| 士族 | 定义 | 来源 |"}, None),
+    ({"type": "term_new", "target": "1.3", "suggested_text": "士族 | 定义 | 来源"}, "需为完整表格行（以 | 开头和结尾）"),
+    ({"type": "term_new", "target": "1.3", "suggested_text": "| 士族 | 两列 |"},
+     "列数 2 与目标表不一致（该表 3 列：状态 | 定义/要点 | 来源）"),
+    ({"type": "term_new", "target": "1.3", "suggested_text": "| 流血 | 重复定义 | x |"}, "「流血」在 1.3 已存在，应走修订流程"),
+    ({"type": "term_new", "target": "9.9", "suggested_text": "| a | b | c |"}, "找不到目标章节 9.9，或该章节没有可追加的表格"),
+    # 回放实测：LLM 把新的限次口径追加到 3.5（sync_rule_stats 维护的统计表）
+    ({"type": "term_new", "target": "3.5", "suggested_text": "| 每个字数限1次 | 按牌名字数记录 | 武将 X |"},
+     "3.5 是 sync_rule_stats 自动同步的数据统计段，不能手工追加表格行"),
+    ({"type": "row_revise", "target": "3.5", "suggested_text": "| 每回合限1次 | 改 | 乙 |"},
+     "3.5 是 sync_rule_stats 自动同步的数据统计段，不能手工追加表格行"),
+    ({"type": "section_new", "target": "4", "suggested_text": "### 4.2 新机制\n\n- 说明"}, None),
+    ({"type": "section_new", "target": "9", "suggested_text": "### 9.1 x"}, "找不到目标章 9"),
+    ({"type": "revise_manual", "target": "faq_017", "suggested_text": "建议改成"}, None),
+    ({"type": "revise_manual", "target": "1.3", "suggested_text": "流血定义需补充"}, None),
+    ({"type": "revise_manual", "target": "faq_999", "suggested_text": "x"}, "目标 faq_999 不存在（需为 faq_编号 或小节号）"),
+])
+def test_validate_proposal_item(full_doc, item, expected):
+    assert rds.validate_proposal_item(item, full_doc) == expected
+
+
+def test_stats_sections_match_sync_rule_stats():
+    """漂移守护：sync_rule_stats 接管的小节集合变化时，提案校验的禁落集合必须同步
+    （5.2 仅数据类 FAQ 行受管，裁定行仍可手工追加，故排除）。"""
+    from src.scripts import sync_rule_stats
+    assert set(sync_rule_stats.SECTION_NAMES) - {"5.2"} == rds.STATS_SECTIONS
+
+
+def test_validate_proposal_item_without_doc_only_checks_text():
+    """无文档上下文（doc_path=None）：只做不依赖文档的文本检查。"""
+    assert rds.validate_proposal_item({"type": "faq_new", "suggested_text": "x"}) is None
+    assert rds.validate_proposal_item({"type": "faq_new", "suggested_text": ""}) == "缺少合入文本"
+    assert rds.validate_proposal_item({"type": "term_new", "suggested_text": "| a | b |"}) is None
+
+
+def test_validate_proposal_item_source_cross_reference(full_doc):
+    """来源引用未知武将/技能 → 拦截：来源须可追溯到现有武将/技能（母本来源列规范 §4.3）。
+    匹配口径与 audit 交叉引用一致（前缀命中即通过，数字开头不校验）。"""
+    item = {"type": "faq_new", "target": "5.2", "suggested_text": "新裁定", "source": "武将 王弘"}
+    assert rds.validate_proposal_item(item, full_doc, {"华佗"}) == (
+        "来源引用未知武将/技能「王弘」（母本要求来源可追溯到现有武将/技能）")
+    assert rds.validate_proposal_item(item, full_doc, {"华佗", "王弘"}) is None
+    assert rds.validate_proposal_item(dict(item, source="公告 2026-12-09"), full_doc, {"华佗"}) is None
+    # 与 audit 口径一致：以数字开头的引用（版本号等）不校验
+    assert rds.validate_proposal_item(dict(item, source="武将 2"), full_doc, {"华佗"}) is None
+    # 未提供名单（界面确认场景）时不做交叉引用，交给合入后的 audit 兜底
+    assert rds.validate_proposal_item(item, full_doc) is None
+
+
+def test_list_proposals_counts_none_separately(tmp_path):
+    d = tmp_path / "docs" / "archive" / "proposals"
+    _write(d / "CP-2026-12-16-01.json", {"items": [
+        {"id": "P-01", "type": "none", "status": "pending"},
+        {"id": "P-02", "type": "faq_new", "status": "pending"},
+        {"id": "P-03", "type": "none", "status": "approved"}]})
+    props = rds.list_proposals(tmp_path)
+    assert (props[0]["total"], props[0]["none"], props[0]["approved"]) == (3, 2, 1)
+
+
+def test_update_proposal_item_reclassifies_type_and_target(tmp_path):
+    path = _write_proposal(tmp_path)
+    rds.update_proposal_item(tmp_path, path, "P-01", "approved", "新裁定", "faq_new", "5.2")
+    item = json.loads(path.read_text(encoding="utf-8"))["items"][0]
+    assert (item["type"], item["target"], item["status"], item["edited_text"]) == (
+        "faq_new", "5.2", "approved", "新裁定")
+    # 未传 new_type/new_target 时保持原值
+    rds.update_proposal_item(tmp_path, path, "P-01", "rejected")
+    item = json.loads(path.read_text(encoding="utf-8"))["items"][0]
+    assert (item["type"], item["target"], item["status"]) == ("faq_new", "5.2", "rejected")

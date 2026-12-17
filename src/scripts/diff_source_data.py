@@ -20,29 +20,14 @@ import json
 import os
 import sys
 
+from src.business.rag.source_data_lexicon import FIELD_LABELS, MECH_KEYWORDS, is_mechanism_like
 from src.config.env import PROJECT_ROOT as ROOT
 
 DATA_DIR = os.path.join(ROOT, 'data')
 BACKUP_DIR = os.path.join(DATA_DIR, 'backups')
 DOC = os.path.join(ROOT, 'docs', '元规则整理-完整版.md')
 
-# 机制关键词（启发式；与完整版术语表并集使用）
-MECH_KEYWORDS = [
-    '时机', '触发', '状态', '区域', '资源', '牌型', '判定', '首次', '每轮', '回合开始时',
-    '出牌阶段', '上限', '移除', '标记', '印记', '点数', '花色', '转化', '复制', '交换',
-    '获得', '失去', '继承', '附加', '锁定', '限定', '濒死', '阵亡', '亡语', '卜卦',
-    '烧毁', '销毁', '弃置', '装备', '距离', '伤害', '回复', '摸牌', '弃牌', '重铸',
-    '洗牌', '查看', '放置', '移出', '结算', '同时', '插入', '响应', '识破', '增伤',
-    '减伤', '叠加', '计数', '连用', '专属', '战法', '削弱', '增强', '资源', '印记',
-]
-
-FIELD_LABELS = {
-    'max_hp': '体力', 'max_hand': '手牌上限', 'faction': '阵营', 'position': '定位',
-    'title': '称号', 'gender': '性别', 'last_updated': '更新时间',
-    'card_desc': '描述', 'card_detail': '详情', 'card_amount': '张数', 'card_type': '类型',
-    'attack_range': '攻击范围', 'distance_mod': '距离修正', 'subtype': '细分', 'note': '备注',
-    'suit': '花色', 'point': '点数', 'effect': '效果', 'settlement': '结算', 'hero': '归属武将',
-}
+# 机制关键词与字段中文名已下沉 source_data_lexicon（与元规则分诊服务共用）
 
 
 def load_lexicon():
@@ -55,15 +40,6 @@ def load_lexicon():
     except Exception:
         pass
     return words
-
-
-def is_mechanism_like(text, words):
-    if not text:
-        return False
-    for w in words:
-        if w and w in text:
-            return True
-    return False
 
 
 def load_json(path):

@@ -71,7 +71,8 @@ def cmd_weekly(args) -> int:
 
     print(f"\n{'─' * 30}")
     print("[人工步骤提醒] 步骤 1 获取新数据｜步骤 4 LLM 精化（可选）｜"
-          "步骤 5 人工审阅变更清单｜步骤 6 更新 changelog——如本轮有变更请手动完成")
+          "步骤 5 人工审阅变更清单 + 元规则分诊（知识库维护 → 元规则母本 → 提案工作台 → 分诊并起草）｜"
+          "步骤 6 更新 changelog——如本轮有变更请手动完成")
     print(f"{'─' * 30}")
 
     duration = time.monotonic() - started

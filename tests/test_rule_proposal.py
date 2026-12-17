@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from src.business.rag import rule_doc_service as rds  # noqa: E402
 from src.scripts import apply_rule_proposal as arp  # noqa: E402
 from src.scripts import propose_rule_changes as prc  # noqa: E402
 
@@ -127,30 +128,250 @@ def test_next_proposal_id_increments(tmp_path):
     assert pid == f"CP-{today}-03"
 
 
-def test_generate_items_placeholder_without_llm():
-    rows = [{"type": "新增", "file": "heroes.json", "object": 1, "name": "东方朔",
-             "summary": "新增武将（2 个技能）", "mechanism": "疑似新机制"}]
-    items = prc.generate_proposal_items(rows, DOC, None)
-    assert items[0]["type"] == "none"
-    assert items[0]["status"] == "pending"
+# ---------------------------------------------------------------------------
+# 分诊起草：提示词、LLM 输出解析、逐条降级、前置校验
+# ---------------------------------------------------------------------------
+
+def _change(**overrides):
+    change = {"cid": "C-01", "kind": "skill_changed", "file": "heroes.json", "object": 1, "name": "X",
+              "skill": "技能甲", "summary": "技能:技能甲 描述/结算变更", "mechanism": "疑似新机制",
+              "evidence": {
+                  "hero": {"name": "X", "faction": "", "max_hp": 4, "max_hand": 5, "position": "",
+                           "title": "", "last_updated": "2026-12-13"},
+                  "old": {"name": "技能甲", "description": "旧描述", "settlement": "旧结算"},
+                  "new": {"name": "技能甲", "description": "新描述", "settlement": "新结算"},
+                  "siblings": [{"name": "技能乙", "description": "联动描述", "settlement": "联动结算"}]}}
+    change.update(overrides)
+    return change
 
 
 class FakeGenerator:
-    def complete(self, messages, temperature=0.7):
-        return {"content": json.dumps({"items": [
-            {"type": "faq_new", "target": "5.2", "suggested_text": "新裁定",
-             "source": "人工确认", "basis": "b", "suggested_status": "待确认",
-             "rationale": "r"}
-        ]}, ensure_ascii=False)}
+    """按顺序返回预设结果的生成器；元素为 dict（正常响应）或 Exception（调用抛出）。"""
+
+    model = "fake-model"
+
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def complete(self, messages, temperature=0.7, label="chat"):
+        self.calls.append(messages)
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
-def test_generate_items_parses_llm_output():
-    rows = [{"type": "新增", "file": "heroes.json", "object": 1, "name": "X",
-             "summary": "s", "mechanism": "m"}]
-    items = prc.generate_proposal_items(rows, DOC, FakeGenerator())
-    assert items[0]["type"] == "faq_new"
-    assert items[0]["target"] == "5.2"
-    assert items[0]["status"] == "pending"
+def _response(payload) -> dict:
+    return {"content": json.dumps(payload, ensure_ascii=False)}
+
+
+_NONE = {"verdict": "none", "rationale": "纯数值调整", "drafts": []}
+
+
+@pytest.fixture
+def doc_path(tmp_path):
+    path = tmp_path / "doc.md"
+    path.write_text(DOC, encoding="utf-8")
+    return path
+
+
+def test_system_prompt_injects_full_doc_and_targets():
+    """母本全文进提示词且不截断（旧行为截断 12000 字符，5.2/第 4 章被切掉）；
+    数据统计段不作为可落位位置提供。"""
+    catalog = {"1.1": {"title": "1.1 牌的类型", "columns": ["类型", "定义", "具体牌/备注"]},
+               "3.5": {"title": "3.5 次数限制体系", "columns": ["限制", "含义", "示例"]},
+               "5.2": {"title": "5.2 武将类裁定", "columns": ["#", "裁定", "来源"]},
+               "4": {"title": "4. 通用结算原则", "columns": None}}
+    prompt = prc.build_system_prompt(DOC * 300, catalog)
+    assert prompt.count("| 17 | 新获得的技能是全新技能 | 王元姬躬执纺绩 |") == 300
+    assert "1.1 牌的类型｜列：类型 | 定义 | 具体牌/备注" in prompt
+    assert "5.2 常见裁定表｜列：# | 裁定 | 来源" in prompt
+    assert "section_new 可追加小节的章：4" in prompt
+    assert "3.5 次数限制" not in prompt
+
+
+def test_change_prompt_carries_old_new_and_sibling_text():
+    """判定输入必须含变更技能新旧全文与同武将其他技能全文，不能只有摘要。"""
+    prompt = prc.build_change_prompt(_change())
+    assert "【变更技能·修改前】" in prompt and "旧描述" in prompt and "旧结算" in prompt
+    assert "【变更技能·修改后】" in prompt and "新描述" in prompt and "新结算" in prompt
+    assert "技能乙" in prompt and "联动结算" in prompt
+    new_hero = prc.build_change_prompt(_change(kind="new_hero", skill="", evidence={
+        "hero": {"name": "X", "faction": "", "max_hp": 4, "max_hand": 5, "position": "", "title": "",
+                 "last_updated": ""},
+        "skills": [{"name": "琅琊王氏", "description": "士族。", "settlement": "牌堆独立。"}]}))
+    assert "【全部技能（均为新增）】" in new_hero and "牌堆独立。" in new_hero
+
+
+def test_draft_proposals_one_call_per_change(doc_path):
+    """逐条独立调用；条目与变更按 change_id 绑定，不靠输出顺序对齐。"""
+    generator = FakeGenerator([
+        _response(_NONE),
+        _response({"verdict": "mechanism", "rationale": "新区域", "drafts": [
+            {"type": "term_new", "target": "1.1", "text": "| 士族牌堆 | 全场共用 | 武将 X |", "source": "武将 X"},
+            {"type": "faq_new", "target": "5.2", "text": "士族牌堆为全场共用的特殊区域", "source": "武将 X"}]}),
+    ])
+    items, succeeded = prc.draft_proposals(
+        generator, [_change(), _change(cid="C-02", name="Y")], "SYS", doc_path, {"X", "Y"})
+    assert succeeded == 2
+    assert [(it["type"], it["change_id"]) for it in items] == [
+        ("none", "C-01"), ("term_new", "C-02"), ("faq_new", "C-02")]
+    assert [it["id"] for it in items] == ["P-01", "P-02", "P-03"]
+    assert all(it["status"] == "pending" for it in items)
+    assert "validation_error" not in items[1] and "validation_error" not in items[2]
+    assert len(generator.calls) == 2
+    assert generator.calls[0][0] == {"role": "system", "content": "SYS"}
+    assert "旧描述" in generator.calls[1][1]["content"]
+
+
+def test_draft_proposals_flags_hallucinated_target_and_keeps_item(doc_path):
+    """幻觉目标位置 / 未知来源武将：草案保留并标出校验错误，不静默丢弃也不放行。"""
+    generator = FakeGenerator([_response({"verdict": "ruling", "rationale": "r", "drafts": [
+        {"type": "faq_new", "target": "9.9", "text": "幻觉目标", "source": "武将 X"},
+        {"type": "faq_new", "target": "5.2", "text": "来源虚构", "source": "武将 不存在"}]})])
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, {"X"})
+    assert succeeded == 1 and len(items) == 2
+    assert "不是 FAQ 表" in items[0]["validation_error"]
+    assert "来源引用未知武将/技能" in items[1]["validation_error"]
+
+
+def test_draft_proposals_degrades_single_failure_to_manual_judgement(doc_path):
+    """单条调用失败只降级本条，且记为「判定失败」而非「无需动母本」（未判定不能伪装成已判定）。"""
+    generator = FakeGenerator([RuntimeError("boom"), RuntimeError("boom"), _response(_NONE)])
+    items, succeeded = prc.draft_proposals(
+        generator, [_change(), _change(cid="C-02", name="Y")], "SYS", doc_path, None)
+    assert succeeded == 1
+    assert items[0]["type"] == "triage_failed" and "需人工判定" in items[0]["rationale"]
+    assert items[1]["type"] == "none"
+    assert "validation_error" not in items[0]
+
+
+def test_draft_proposals_retries_malformed_output_once(doc_path):
+    generator = FakeGenerator([{"content": "不是 JSON"}, _response(_NONE)])
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, None)
+    assert succeeded == 1 and items[0]["type"] == "none"
+    assert len(generator.calls) == 2
+
+
+def test_draft_proposals_rejects_actionable_verdict_without_drafts(doc_path):
+    """判定为需处理却没有草案：视为无效输出，降级为人工判定；模型的判断与理由要带进
+    占位条目（回放实测弱模型会这样返回，丢掉理由等于让人工从零看起）。"""
+    generator = FakeGenerator([_response({"verdict": "mechanism", "rationale": "引入新时机", "drafts": []})] * 2)
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, None)
+    assert succeeded == 0 and items[0]["type"] == "triage_failed"
+    assert "没有给出草案" in items[0]["rationale"]
+    assert "新机制" in items[0]["rationale"] and "引入新时机" in items[0]["rationale"]
+
+
+def test_invalid_output_logs_raw_response(doc_path, monkeypatch):
+    """内容不合法时记录模型原始返回：否则无法区分解析缺口与模型违约。"""
+
+    class _Recorder:
+        lines = []
+
+        def warning(self, fmt, *args):
+            self.lines.append(fmt % args)
+
+    recorder = _Recorder()
+    monkeypatch.setattr(prc, "logger", recorder)
+    generator = FakeGenerator([{"content": "不是 JSON，模型跑题了"}, _response(_NONE)])
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, None)
+    assert succeeded == 1
+    assert any("不是 JSON，模型跑题了" in line for line in recorder.lines)
+
+
+def test_draft_proposals_all_invalid_outputs_degrade_instead_of_aborting(doc_path):
+    """全部是内容不合法（非通道故障）：逐条降级为判定失败，不中止整轮。"""
+    generator = FakeGenerator([_response({"verdict": "mechanism", "rationale": "r", "drafts": []})] * 4)
+    items, succeeded = prc.draft_proposals(
+        generator, [_change(), _change(cid="C-02")], "SYS", doc_path, None)
+    assert succeeded == 0
+    assert [it["type"] for it in items] == ["triage_failed", "triage_failed"]
+
+    # 提取不到 JSON（extract_json 抛原生 ValueError）同属内容问题：单条变更的一周也不中止
+    generator = FakeGenerator([{"content": "抱歉，我无法处理该请求。"}] * 2)
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, None)
+    assert succeeded == 0 and items[0]["type"] == "triage_failed"
+
+
+def test_draft_proposals_single_change_channel_failure_aborts(doc_path):
+    """一周只有一条变更且调用异常：等同全部失败，按通道不可用中止。"""
+    generator = FakeGenerator([RuntimeError("401")] * 2)
+    with pytest.raises(prc.LlmUnavailable):
+        prc.draft_proposals(generator, [_change()], "SYS", doc_path, None)
+
+
+def test_draft_proposals_aborts_when_leading_changes_all_fail(doc_path):
+    """开头连续两条都失败：判定通道不可用，整轮中止（不空耗后续调用）。"""
+    generator = FakeGenerator([RuntimeError("401")] * 4)
+    with pytest.raises(prc.LlmUnavailable):
+        prc.draft_proposals(generator, [_change(), _change(cid="C-02"), _change(cid="C-03")],
+                            "SYS", doc_path, None)
+
+
+def test_draft_proposals_without_generator_marks_all_failed(doc_path):
+    items, succeeded = prc.draft_proposals(None, [_change()], "SYS", doc_path, None)
+    assert succeeded == 0
+    assert items[0]["type"] == "triage_failed" and "--no-llm" in items[0]["rationale"]
+
+
+@pytest.fixture(autouse=True)
+def _no_llm_wait(monkeypatch):
+    """限流冷却与放慢间隔在测试中归零（真实值 60 秒 / 30 秒）。"""
+    monkeypatch.setattr(prc, "RATE_LIMIT_COOLDOWN_SECONDS", 0.0)
+    monkeypatch.setattr(prc, "THROTTLED_CALL_INTERVAL_SECONDS", 0.0)
+
+
+def test_as_table_row_completes_missing_outer_pipes():
+    """模型常写出单元格分隔符却漏首尾竖线：机械补齐；没有分隔符的文本原样留给校验拦截。"""
+    assert prc._as_table_row("士族 | 定义 | 武将 王弘") == "| 士族 | 定义 | 武将 王弘 |"
+    assert prc._as_table_row("| 士族 | 定义 |") == "| 士族 | 定义 |"
+    assert prc._as_table_row("没有分隔符的文本") == "没有分隔符的文本"
+    assert prc._as_table_row("") == ""
+
+
+def test_term_new_row_without_outer_pipes_is_repaired_then_validated(doc_path):
+    generator = FakeGenerator([_response({"verdict": "term", "rationale": "新状态", "drafts": [
+        {"type": "term_new", "target": "1.1", "text": "士族牌堆 | 全场共用 | 武将 X"}]})])
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, {"X"})
+    assert succeeded == 1
+    assert items[0]["suggested_text"] == "| 士族牌堆 | 全场共用 | 武将 X |"
+    assert "validation_error" not in items[0]  # 补齐后列数与 1.1 表一致，放行
+
+
+def test_draft_into_synced_stats_section_is_flagged(tmp_path):
+    """回放实测：LLM 把新的限次口径追加到 3.5（sync_rule_stats 维护的统计表）——
+    可落位位置不提供统计段，模型仍选到时由前置校验标出。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC + "\n\n## 3. 时机系统\n\n### 3.5 次数限制体系\n"
+                  "| 限制 | 含义 | 示例 |\n|---|---|---|\n| 每回合限1次 | 每个回合限1次 | 甲 |\n",
+                  encoding="utf-8")
+    prompt = prc.build_system_prompt("DOC", rds.doc_target_catalog(doc))
+    assert "3.5 次数限制体系｜列" not in prompt and "5.2 常见裁定表" in prompt
+    generator = FakeGenerator([_response({"verdict": "term", "rationale": "新限次口径", "drafts": [
+        {"type": "term_new", "target": "3.5", "text": "| 每个字数限1次 | 按牌名字数记录 | 武将 X |"}]})])
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc, {"X"})
+    assert succeeded == 1
+    assert "自动同步的数据统计段" in items[0]["validation_error"]
+
+
+def test_no_response_cools_down_then_retries_same_change(doc_path, capsys):
+    """生成器重试耗尽（多为 429 限流）：冷却后重试本条，成功则不算失败。"""
+    generator = FakeGenerator([None, _response(_NONE)])
+    items, succeeded = prc.draft_proposals(generator, [_change()], "SYS", doc_path, None)
+    assert succeeded == 1 and items[0]["type"] == "none"
+    assert len(generator.calls) == 2 and "冷却" in capsys.readouterr().out
+
+
+def test_throttling_slows_down_following_calls(doc_path):
+    """触发过限流后其余调用放慢；持续无响应仍按通道不可用中止。"""
+    generator = FakeGenerator([None, _response(_NONE), _response(_NONE), _response(_NONE)])
+    items, succeeded = prc.draft_proposals(
+        generator, [_change(), _change(cid="C-02")], "SYS", doc_path, None)
+    assert succeeded == 2
+    with pytest.raises(prc.LlmUnavailable):
+        prc.draft_proposals(FakeGenerator([None] * 4), [_change(), _change(cid="C-02")], "SYS", doc_path, None)
 
 
 # ---------------------------------------------------------------------------
@@ -236,10 +457,11 @@ def test_main_merge_writes_doc_via_atomic_write(monkeypatch, tmp_path):
 
 
 def test_main_rolls_back_doc_atomically_when_audit_fails(monkeypatch, tmp_path):
-    """audit 失败必须回滚母本原文，且回滚同样走原子写。"""
+    """合入后 audit 失败必须回滚母本原文，且回滚同样走原子写（前置校验通过、合入后才失败）。"""
     doc = tmp_path / "doc.md"
     doc.write_text(DOC, encoding="utf-8")
-    monkeypatch.setattr(arp, "run_audit_strict", lambda _p: (False, "模拟校验失败"))
+    audits = iter([(True, ""), (False, "模拟校验失败")])
+    monkeypatch.setattr(arp, "run_audit_strict", lambda _p: next(audits))
     monkeypatch.setattr(arp, "append_changelog", lambda *a, **k: True)
     monkeypatch.setattr(arp, "archive_proposal", lambda *a: None)
     calls = _spy_atomic_write(monkeypatch)
@@ -252,6 +474,41 @@ def test_main_rolls_back_doc_atomically_when_audit_fails(monkeypatch, tmp_path):
     assert exc.value.code == 1
     assert doc.read_text(encoding="utf-8") == DOC
     assert str(doc) in calls
+
+
+def test_main_preflight_failure_writes_nothing(monkeypatch, tmp_path):
+    """合入前置校验未过（母本既有问题，如数据段漂移）：退出码 2、文档一字未动。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    monkeypatch.setattr(arp, "run_audit_strict",
+                        lambda _p: (False, "[WARN] 数据段一致性：8 处全自动差异"))
+    calls = _spy_atomic_write(monkeypatch)
+    monkeypatch.setattr("sys.argv", ["apply_rule_proposal", "--proposal",
+                                     str(_approved_proposal(tmp_path)),
+                                     "--doc", str(doc), "--skip-maintain"])
+    with pytest.raises(SystemExit) as exc:
+        arp.main()
+
+    assert exc.value.code == 2
+    assert calls == []
+    assert doc.read_text(encoding="utf-8") == DOC
+
+
+def test_non_merge_types_skipped_even_when_approved():
+    """无需动母本 / 修订指引 / 判定失败的条目即使被确认也不落文档（旧行为报"未知类型"整单失败）。"""
+    proposal = {"items": [
+        {"id": "P-01", "type": "none", "status": "approved"},
+        {"id": "P-02", "type": "revise_manual", "target": "faq_017", "status": "approved",
+         "suggested_text": "建议改成"},
+        {"id": "P-03", "type": "triage_failed", "status": "approved"},
+        {"id": "P-04", "type": "faq_new", "target": "5.2", "status": "approved",
+         "suggested_text": "真实草案", "source": "人工确认"},
+    ]}
+    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    assert applied == ["P-04"]
+    assert errors == []
+    assert "| 19 | 真实草案 | 人工确认 |" in new_text
+    assert "建议改成" not in new_text
 
 
 def test_append_changelog_writes_atomically_and_appends(monkeypatch, tmp_path):
@@ -269,3 +526,123 @@ def test_append_changelog_writes_atomically_and_appends(monkeypatch, tmp_path):
     text = changelog.read_text(encoding="utf-8")
     assert "| 日期 |" in text and "CP-test" in text and "P-01" in text
     assert calls == [str(changelog)]
+
+# ---------------------------------------------------------------------------
+# 分诊脚本 main：基线推进、通道不可用、回放模式、md 不含技能原文
+# ---------------------------------------------------------------------------
+
+from src.business.rag import rule_doc_triage_service as ts  # noqa: E402
+
+_SKILL_TEXT = "每轮开始时，你查看士族牌堆顶的5张牌，并且选择获得其中2张牌。"
+
+
+def _dump(path, payload):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(payload if isinstance(payload, str)
+                    else json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+
+def _triage_root(tmp_path, monkeypatch):
+    """临时项目根：最新写前快照为旧基线，当前数据含 1 个技能变更 + 1 个新增武将。"""
+    old_hero = {"id": 1, "name": "X", "skills": [
+        {"name": "技能甲", "description": "旧描述", "settlement": "旧结算"}]}
+    new_heroes = [
+        {"id": 1, "name": "X", "last_updated": "2026-12-13", "skills": [
+            {"name": "技能甲", "description": "新描述", "settlement": "新结算"}]},
+        {"id": 2, "name": "王弘", "skills": [
+            {"name": "琅琊王氏", "description": _SKILL_TEXT, "settlement": "牌堆独立"}]},
+    ]
+    root = tmp_path / "proj"
+    _dump(root / "data" / "backups" / "heroes-20261213-225359-153445.json", [old_hero])
+    _dump(root / "data" / "heroes.json", new_heroes)
+    _dump(root / "replay" / "old" / "heroes.json", [old_hero])
+    _dump(root / "replay" / "new" / "heroes.json", new_heroes)
+    doc = root / "docs" / "元规则整理-完整版.md"
+    _dump(doc, DOC)
+    out_dir = root / "docs" / "archive" / "proposals"
+    monkeypatch.setattr(prc, "ROOT", root)
+    monkeypatch.setattr(prc, "DEFAULT_DOC", str(doc))
+    monkeypatch.setattr(prc, "DEFAULT_PROPOSAL_DIR", str(out_dir))
+    monkeypatch.setattr(prc, "setup_stdout", lambda: None)
+    monkeypatch.setattr(prc, "install_crash_logger", lambda _name: lambda: None)
+    return root, out_dir
+
+
+def test_main_no_api_profile_exits_3_without_touching_baseline(tmp_path, monkeypatch):
+    """未配置档案：退出码 3、不写提案、不推进基线（不会把未判定的变更记成已分诊）。"""
+    root, out_dir = _triage_root(tmp_path, monkeypatch)
+    monkeypatch.setattr("src.business.rag.refinement_service.build_generator", lambda: None)
+    monkeypatch.setattr("sys.argv", ["propose_rule_changes"])
+    with pytest.raises(SystemExit) as exc:
+        prc.main()
+    assert exc.value.code == prc.EXIT_LLM_UNAVAILABLE
+    assert not out_dir.exists()
+    assert not (root / ts.BASELINE_PATH).exists()
+
+
+def test_main_all_calls_failed_writes_nothing(tmp_path, monkeypatch):
+    """开头判定全部失败：视为通道不可用，不生成全是占位条目的提案单。"""
+    root, out_dir = _triage_root(tmp_path, monkeypatch)
+    generator = FakeGenerator([RuntimeError("401")] * 4)
+    monkeypatch.setattr("src.business.rag.refinement_service.build_generator", lambda: generator)
+    monkeypatch.setattr("sys.argv", ["propose_rule_changes"])
+    with pytest.raises(SystemExit) as exc:
+        prc.main()
+    assert exc.value.code == prc.EXIT_LLM_UNAVAILABLE
+    assert not out_dir.exists()
+    assert not (root / ts.BASELINE_PATH).exists()
+
+
+def test_main_success_writes_proposal_and_advances_baseline(tmp_path, monkeypatch):
+    root, out_dir = _triage_root(tmp_path, monkeypatch)
+    generator = FakeGenerator([_response(_NONE), _response(_NONE)])
+    monkeypatch.setattr("src.business.rag.refinement_service.build_generator", lambda: generator)
+    monkeypatch.setattr("sys.argv", ["propose_rule_changes"])
+    prc.main()
+
+    json_files = sorted(out_dir.glob("CP-*.json"))
+    assert len(json_files) == 1
+    proposal = json.loads(json_files[0].read_text(encoding="utf-8"))
+    assert proposal["triage"]["baseline"].startswith("最新写前快照")  # 首次分诊回落到写前快照
+    assert proposal["triage"]["changes"] == 2 and proposal["triage"]["none"] == 2
+    assert (root / ts.BASELINE_PATH).read_bytes() == (root / "data" / "heroes.json").read_bytes()
+
+    # 再次分诊：基线已推进到当前数据，无新变更、不再调用 LLM、不再生成提案
+    prc.main()
+    assert len(list(out_dir.glob("CP-*.json"))) == 1
+    assert len(generator.calls) == 2
+
+
+def test_main_md_never_contains_skill_text(tmp_path, monkeypatch):
+    """入库的 md 只放变更摘要与草案文本；技能原文只进被 .gitignore 忽略的 json。"""
+    _root, out_dir = _triage_root(tmp_path, monkeypatch)
+    generator = FakeGenerator([_response(_NONE), _response({
+        "verdict": "mechanism", "rationale": "新区域",
+        "drafts": [{"type": "faq_new", "target": "5.2", "text": "士族牌堆为全场共用区域",
+                    "source": "武将 王弘"}]})])
+    monkeypatch.setattr("src.business.rag.refinement_service.build_generator", lambda: generator)
+    monkeypatch.setattr("sys.argv", ["propose_rule_changes"])
+    prc.main()
+
+    data = json.loads(next(out_dir.glob("CP-*.json")).read_text(encoding="utf-8"))
+    md = next(out_dir.glob("CP-*.md")).read_text(encoding="utf-8")
+    assert _SKILL_TEXT in json.dumps(data, ensure_ascii=False)
+    assert _SKILL_TEXT not in md and "旧描述" not in md and "新结算" not in md
+    assert "士族牌堆为全场共用区域" in md            # 草案文本仍进 md
+    assert "王弘：新增武将（1 个技能）" in md        # 清单只有摘要
+    assert "1 条建议处理（P-02）" in md              # 汇总条进 md 头部
+
+
+def test_main_replay_dirs_do_not_advance_baseline(tmp_path, monkeypatch):
+    """回放历史周（显式指定目录）：产物落指定目录，真实分诊基线不动。"""
+    root, out_dir = _triage_root(tmp_path, monkeypatch)
+    generator = FakeGenerator([_response(_NONE), _response(_NONE)])
+    monkeypatch.setattr("src.business.rag.refinement_service.build_generator", lambda: generator)
+    replay_out = tmp_path / "replay_out"
+    monkeypatch.setattr("sys.argv", [
+        "propose_rule_changes", "--old-dir", str(root / "replay" / "old"),
+        "--new-dir", str(root / "replay" / "new"), "--out-dir", str(replay_out)])
+    prc.main()
+    assert len(list(replay_out.glob("CP-*.json"))) == 1
+    assert not out_dir.exists()
+    assert not (root / ts.BASELINE_PATH).exists()

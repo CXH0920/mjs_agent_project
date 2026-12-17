@@ -11,9 +11,15 @@
 合入后自动链：audit_rule_doc.py --strict（失败中止且不写 changelog）→
 maintain_rag.py --only 元规则 → changelog 追加 → 提案归档。
 
+只审阅、不落文档的条目类型（none / revise_manual / triage_failed）即使被确认也跳过：
+它们是分诊判定与修订指引，没有可合入的文档内容。
+
 用法：
     python -m src.scripts.apply_rule_proposal --proposal docs/archive/proposals/CP-xxx.json
     python -m src.scripts.apply_rule_proposal --proposal xxx.json --doc docs/元规则整理-完整版.md
+
+退出码：0 成功或无可合入项；1 提案自身有错误或合入后校验失败（已回滚）；
+2 合入前置校验未通过（母本存在与提案无关的既有问题，未写回文档）。
 """
 import argparse
 import io
@@ -23,7 +29,7 @@ import re
 import subprocess
 import sys
 
-from src.business.rag.rule_doc_service import build_faq_revise_row
+from src.business.rag.rule_doc_service import NON_MERGE_TYPES, build_faq_revise_row
 from src.config.env import PROJECT_ROOT as ROOT
 from src.data.json_repository import atomic_write_text
 from src.scripts.rag_script_io import HEADING_RE, SEPARATOR_RE, install_crash_logger, setup_stdout
@@ -210,6 +216,8 @@ def apply_proposal(doc_text, proposal):
         status = item.get('status', 'pending')
         if status not in ('approved', 'revised'):
             continue  # pending/rejected 跳过
+        if item.get('type') in NON_MERGE_TYPES:
+            continue  # 分诊判定/修订指引：确认只是审阅留痕，没有可落文档的内容
         applier = APPLYERS.get(item.get('type'))
         if applier is None:
             errors.append('%s: 未知类型 %s' % (item['id'], item.get('type')))
@@ -306,6 +314,17 @@ def main():
     if not applied:
         print('无可合入的提案项（需 status=approved/revised）。')
         sys.exit(0)
+
+    # 前置校验：先确认未改动的母本本身能过严格校验。--strict 下任一既有问题（常见为
+    # 数据段漂移）都会让合入被回滚，而回滚信息里看不出"该先去修哪里"；在此把"与提案
+    # 无关的既有问题"和"提案自身引入的问题"分开，前者给出明确指引
+    if not args.skip_audit:
+        pre_ok, pre_out = run_audit_strict(args.doc)
+        if not pre_ok:
+            print('合入前置校验未通过：以下问题在合入前已存在（与本次提案无关），未写回文档。')
+            print(pre_out[-2000:])
+            print('请先处理：「文档状态」查看明细；数据段差异请走「数据段差异」页签应用后再合入。')
+            sys.exit(2)
 
     # 母本与 changelog 一律原子写：sync_rule_stats 对同一文档已约定
     # 「唯一权威文档且无备份兜底，必须原子写」，本链不得例外

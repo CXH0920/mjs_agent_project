@@ -79,6 +79,25 @@ def confirmed_diff_path(root: Path) -> Path:
 # ---------------------------------------------------------------------------
 # 提案读写
 # ---------------------------------------------------------------------------
+# 提案条目类型：可合入草案 / 指引型（既有条目需人工修订，不合入）/
+# 判定失败（需人工判定）/ 无需动母本。row_revise、faq_revise 为手工提案的既有类型。
+DRAFT_TYPES = ("faq_new", "term_new", "section_new")
+GUIDE_TYPE = "revise_manual"
+FAILED_TYPE = "triage_failed"
+NONE_TYPE = "none"
+# 只审阅、不落文档的条目类型：合入器跳过；其中 none 连待确认也不计
+# （否则平静周会永远显示"提案 N 条待确认"），其余两类仍需人工处置
+NON_MERGE_TYPES = frozenset({NONE_TYPE, GUIDE_TYPE, FAILED_TYPE})
+# sync_rule_stats 自动同步的数据统计小节：表格行类草案不得落位（回放实测 LLM 会把新限次口径
+# 追加到 3.5，手工加行会被同步脚本判为漂移）。5.2 仅数据类 FAQ 行受管，裁定行仍可手工追加。
+STATS_SECTIONS = frozenset({"0.1", "0.2", "3.1", "3.2", "3.5"})
+# 提案类型 → 中文（提案工作台的表格、详情与确认对话框共用）
+PROPOSAL_TYPE_LABELS = {
+    "faq_new": "新增FAQ", "faq_revise": "修订FAQ", "term_new": "新增表格行",
+    "row_revise": "修订表格行", "section_new": "新增小节", GUIDE_TYPE: "需人工修订",
+    FAILED_TYPE: "判定失败", NONE_TYPE: "无需动母本",
+}
+
 
 def list_proposals(root: Path) -> list[dict]:
     """列出 docs/archive/proposals 下 CP-*.json（按编号倒序）。"""
@@ -97,6 +116,7 @@ def list_proposals(root: Path) -> list[dict]:
             "proposal_id": data.get("proposal_id", p.stem),
             "created_at": data.get("created_at", ""),
             "total": len(items),
+            "none": sum(1 for i in items if i.get("type") == NONE_TYPE),
             "approved": sum(1 for i in items if i.get("status") in ("approved", "revised")),
             "rejected": sum(1 for i in items if i.get("status") == "rejected"),
         })
@@ -228,14 +248,162 @@ def doc_context_around(doc_path: Path | str, line_no: int, radius: int = 3) -> s
     return "\n".join(lines[start:end])
 
 
+# ---------------------------------------------------------------------------
+# 母本落位位置与提案项校验（起草前置校验与确认对话框共用同一口径）
+# ---------------------------------------------------------------------------
+# 与 scripts/rag_script_io 的 HEADING_RE / SEPARATOR_RE 同口径（业务层不得 import scripts）
+_HEADING_RE = re.compile(r"^(#{2,3})\s+(.*)$")
+_SEPARATOR_RE = re.compile(r"^\|\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|$")
+_SECTION_NO_RE = re.compile(r"^(\d+(?:\.\d+)*)\.?\s")
+_FAQ_ROW_RE = re.compile(r"^\|\s*(\d+)\s*\|")
+# 与 audit_rule_doc 交叉引用校验同口径：来源列"武将 X"的 X 须是真实武将/技能名
+_HERO_REF_RE = re.compile(r"武将\s+([^，,、+（(/等]+)")
+
+
+def _split_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _doc_lines_of(doc_path: Path | str) -> list[str]:
+    return _doc_lines(Path(doc_path)) or []
+
+
+def _doc_sections(lines: list[str]) -> list[tuple[str, int, int]]:
+    """按标题切出带编号的章节：[(章节号, 标题行号, 结束行号(不含))]。
+
+    结束于下一个级别不高于自身的标题（含无编号标题）；章节正文含下级小节。
+    """
+    heads = []
+    for i, ln in enumerate(lines):
+        m = _HEADING_RE.match(ln)
+        if m:
+            no = _SECTION_NO_RE.match(m.group(2).strip())
+            heads.append((i, len(m.group(1)), no.group(1) if no else None))
+    return [
+        (no, start, next((h[0] for h in heads[idx + 1:] if h[1] <= level), len(lines)))
+        for idx, (start, level, no) in enumerate(heads) if no is not None
+    ]
+
+
+def _last_table_columns(lines: list[str], start: int, end: int) -> list[str] | None:
+    """章节范围内最后一张表的表头单元格——追加表格行（term_new）的实际落位表。"""
+    columns = None
+    in_table = False
+    for ln in lines[start + 1:end]:
+        if not ln.startswith("|"):
+            in_table = False
+        elif not in_table:
+            in_table = True
+            if not _SEPARATOR_RE.match(ln):
+                columns = _split_cells(ln)
+    return columns
+
+
+def doc_target_catalog(doc_path: Path | str) -> dict[str, dict]:
+    """母本可落位位置：章节号 → {"title": 标题, "columns": 表头单元格或 None}。
+
+    键为 "N"（章）与 "N.M"（小节）；columns 取章节范围内最后一张表的表头
+    （无表格为 None），columns[0] == "#" 即 FAQ 表（5.1 / 5.2）。
+    """
+    lines = _doc_lines_of(doc_path)
+    return {no: {"title": lines[start].lstrip("#").strip(), "columns": _last_table_columns(lines, start, end)}
+            for no, start, end in _doc_sections(lines)}
+
+
+def doc_faq_rulings(doc_path: Path | str) -> dict[int, str]:
+    """FAQ 表全部裁定 {编号: 裁定正文}；扫描口径与合入器 max_faq_no 一致（首列为数字的表行）。"""
+    rows = [_split_cells(ln) for ln in _doc_lines_of(doc_path) if _FAQ_ROW_RE.match(ln)]
+    return {int(cells[0]): cells[1] if len(cells) > 1 else "" for cells in rows}
+
+
+def doc_table_first_cells(doc_path: Path | str, section_no: str) -> list[str]:
+    """指定章节各表的数据行首列（表头与分隔线除外），用于新增行重名检查。"""
+    lines = _doc_lines_of(doc_path)
+    for no, start, end in _doc_sections(lines):
+        if no == str(section_no):
+            return [_split_cells(ln)[0] for ln in lines[start + 1:end]
+                    if ln.startswith("|") and not _SEPARATOR_RE.match(ln)][1:]
+    return []
+
+
+def validate_proposal_item(item: dict, doc_path: Path | str | None = None,
+                           hero_names: set[str] | None = None) -> str | None:
+    """校验一条提案项能否合入；返回错误信息，None 表示通过。
+
+    约束与合入器、audit --strict 同口径，把会在合入时才暴露的问题前移到起草与确认：
+    目标章节/FAQ 必须存在；FAQ 正文不得含竖线、不得与既有裁定重复；表格行须完整
+    且列数与落位表一致、术语不得重名、不得落到自动同步的统计段；来源引用的武将/技能
+    须真实存在（母本来源列规范）。doc_path 为 None 时只做不依赖文档的文本检查。
+    """
+    ptype = str(item.get("type") or "")
+    text = (item.get("edited_text") or item.get("suggested_text") or "").strip()
+    if ptype == NONE_TYPE:
+        return None
+    if not ptype:
+        return "请先选择改判类型"
+    if ptype == FAILED_TYPE:
+        return "判定失败的条目需先改判类型，或直接驳回"
+    if ptype not in (*DRAFT_TYPES, GUIDE_TYPE, "faq_revise", "row_revise"):
+        return "未知类型：%s" % ptype
+    if not text:
+        return "缺少合入文本"
+    if ptype in ("faq_new", "faq_revise") and "|" in text:
+        return "裁定文本含竖线会破坏表格行"
+    if doc_path is None:
+        return None
+    target = str(item.get("target") or "").strip()
+    catalog = doc_target_catalog(doc_path)
+    rulings = doc_faq_rulings(doc_path)
+    if ptype == "faq_new":
+        if (catalog.get(target, {}).get("columns") or [""])[0] != "#":
+            return "目标位置 %s 不是 FAQ 表（应为 5.1 或 5.2）" % (target or "空")
+        if any(ruling.strip() == text for ruling in rulings.values()):
+            return "与既有 FAQ 裁定重复"
+    elif ptype == "faq_revise":
+        no = re.match(r"faq_(\d+)", target)
+        if not no or int(no.group(1)) not in rulings:
+            return "目标 %s 不是既有 FAQ（应为 faq_编号）" % (target or "空")
+    elif ptype in ("term_new", "row_revise"):
+        columns = catalog.get(target, {}).get("columns")
+        if not columns:
+            return "找不到目标章节 %s，或该章节没有可追加的表格" % (target or "空")
+        if target in STATS_SECTIONS:
+            return "%s 是 sync_rule_stats 自动同步的数据统计段，不能手工追加表格行" % target
+        if not (text.startswith("|") and text.endswith("|")):
+            return "需为完整表格行（以 | 开头和结尾）"
+        cells = _split_cells(text)
+        if len(cells) != len(columns):
+            return "列数 %d 与目标表不一致（该表 %d 列：%s）" % (
+                len(cells), len(columns), " | ".join(columns))
+        if ptype == "term_new" and cells[0] in doc_table_first_cells(doc_path, target):
+            return "「%s」在 %s 已存在，应走修订流程" % (cells[0], target)
+    elif ptype == "section_new":
+        if target not in catalog:
+            return "找不到目标章 %s" % (target or "空")
+    elif ptype == GUIDE_TYPE:
+        no = re.match(r"faq_(\d+)", target)
+        if not ((no and int(no.group(1)) in rulings) or target in catalog):
+            return "目标 %s 不存在（需为 faq_编号 或小节号）" % (target or "空")
+    if hero_names and item.get("source"):
+        for m in _HERO_REF_RE.finditer(str(item["source"])):
+            chunk = m.group(1).strip()
+            if chunk and not chunk[0].isdigit() and "|" not in chunk \
+                    and not any(chunk.startswith(name) for name in hero_names):
+                return "来源引用未知武将/技能「%s」（母本要求来源可追溯到现有武将/技能）" % chunk
+    return None
+
+
 VALID_PROPOSAL_STATUSES = {"pending", "approved", "revised", "rejected"}
 
 
 def update_proposal_item(root: Path, proposal_path: str, item_id: str,
-                         status: str, edited_text: str | None = None) -> dict:
+                         status: str, edited_text: str | None = None,
+                         new_type: str | None = None, new_target: str | None = None) -> dict:
     """原位更新提案 JSON 中指定条目的 status/edited_text（临时文件 + os.replace 原子写）。
 
-    非法 status / 未知 item_id → ValueError；写失败抛 OSError（原文件不变）。
+    new_type/new_target：确认时改判类型与目标位置（大模型判"无需动母本"或判定失败、
+    人工改判为具体草案时写入）。非法 status / 未知 item_id → ValueError；
+    写失败抛 OSError（原文件不变）。
     """
     if status not in VALID_PROPOSAL_STATUSES:
         raise ValueError("非法提案状态：%s（可选 %s）" % (status, "、".join(sorted(VALID_PROPOSAL_STATUSES))))
@@ -246,6 +414,10 @@ def update_proposal_item(root: Path, proposal_path: str, item_id: str,
             item["status"] = status
             if edited_text is not None:
                 item["edited_text"] = edited_text
+            if new_type is not None:
+                item["type"] = new_type
+            if new_target is not None:
+                item["target"] = new_target
             break
     else:
         raise ValueError("找不到提案项 %s（%s）" % (item_id, path.name))

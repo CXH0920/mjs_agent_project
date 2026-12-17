@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog
 from src.ui.maintenance.rule_doc_panel import RuleDocPanel
 
 
@@ -613,3 +613,289 @@ def test_diff_tab_corrupt_report_degrades_to_empty_table(tmp_path):
 
     assert panel._diff_tab._diffs == []
     assert panel._diff_tab._table.rowCount() == 0
+
+
+# ---------------------------------------------------------------------------
+# 分诊：汇总条与沉底、API 引导、脚本接线、完成回调、改判确认、变更原文
+# ---------------------------------------------------------------------------
+
+_EVIDENCE = {
+    "hero": {"name": "王戎", "faction": "", "max_hp": 4, "max_hand": 5, "position": "",
+             "title": "", "last_updated": "2026-12-13"},
+    "old": {"name": "道旁苦李", "description": "旧描述文本", "settlement": ""},
+    "new": {"name": "道旁苦李", "description": "新描述文本", "settlement": ""},
+    "siblings": [],
+}
+_TRIAGE_SUMMARY = "3 条变更：1 条无需动母本，2 条建议处理（P-02、P-03）"
+
+
+def _triage_proposal(root: Path) -> Path:
+    path = root / "docs" / "archive" / "proposals" / "CP-2026-12-16-01.json"
+    _write(path, {
+        "proposal_id": "CP-2026-12-16-01", "created_at": "2026-12-16",
+        "changes": [
+            {"cid": "C-01", "kind": "skill_changed", "name": "华佗", "skill": "刮骨疗毒",
+             "summary": "技能:刮骨疗毒 描述/结算变更"},
+            {"cid": "C-02", "kind": "skill_changed", "name": "王戎", "skill": "道旁苦李",
+             "summary": "技能:道旁苦李 描述/结算变更", "evidence": _EVIDENCE},
+            {"cid": "C-03", "kind": "new_hero", "name": "王弘", "skill": "",
+             "summary": "新增武将（3 个技能）"},
+        ],
+        "items": [
+            {"id": "P-01", "type": "none", "target": "-", "suggested_text": "", "status": "pending",
+             "change_id": "C-01", "rationale": "限次口径调整"},
+            {"id": "P-02", "type": "revise_manual", "target": "faq_075", "suggested_text": "建议新文本",
+             "status": "pending", "change_id": "C-02", "rationale": "既有 FAQ 过时"},
+            {"id": "P-03", "type": "faq_new", "target": "5.2", "suggested_text": "士族牌堆为全场共用区域",
+             "source": "武将 王弘", "status": "pending", "change_id": "C-03", "rationale": "新区域"},
+        ]})
+    return path
+
+
+def _write_faq_doc(root: Path) -> Path:
+    doc = root / "docs" / "元规则整理-完整版.md"
+    _write(doc, "### 1.3 状态定义\n| 状态 | 定义/要点 | 来源 |\n|---|---|---|\n| 流血 | 定义 | 朱亥 |\n\n"
+                "### 5.2 武将类裁定（15 条）\n| # | 裁定 | 来源 |\n|---|---|---|\n| 17 | 既有裁定 | 来源 |\n")
+    return doc
+
+
+def test_triage_summary_bar_and_none_sinks_to_bottom(tmp_path):
+    """分诊提案：汇总条可见、需处理在前、无需动母本沉底且不计入待确认。"""
+    _app()
+    root = _make_root(tmp_path)
+    _triage_proposal(root)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    assert tab._triage_label.text() == _TRIAGE_SUMMARY and not tab._triage_label.isHidden()
+    assert [tab._table.item(r, 0).text() for r in range(tab._table.rowCount())] == ["P-02", "P-03", "P-01"]
+    assert tab._table.item(0, 1).text() == "需人工修订"
+    assert tab._table.item(2, 1).text() == "无需动母本"
+    assert tab._table.item(2, 4).text() == "已判定"  # 不是待办，状态列不显示"待确认"
+    assert tab._table.item(0, 4).text() == "待确认"
+    assert "待确认 2 · 已确认 0 · 已驳回 0" in tab._summary_label.text()
+    assert tab.pending_count == 2  # 另一份旧提案的 1 条已确认不计
+    # JSON 条目顺序不变（合入按原序），只有展示顺序调整
+    data = json.loads(Path(tab._combo.currentData()).read_text(encoding="utf-8"))
+    assert [it["id"] for it in data["items"]] == ["P-01", "P-02", "P-03"]
+
+
+def test_legacy_proposal_hides_triage_summary(tmp_path):
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    assert tab._triage_label.isHidden()
+    assert "待确认 0 · 已确认 1 · 已驳回 0" in tab._summary_label.text()
+
+
+def test_generate_without_api_profile_guides_to_settings(tmp_path, monkeypatch):
+    """无可用档案：不启动脚本、引导打开「API 配置」；配置可用才发分诊请求。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    tab = panel._proposal_tab
+    emitted, asked, opened = [], [], []
+    tab.generate_requested.connect(lambda: emitted.append(True))
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.has_available_api_profile", lambda: False)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: (asked.append(a), QMessageBox.StandardButton.No)[1])
+    class _FakeSettings:
+        def __init__(self, parent=None):
+            opened.append(parent)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.SettingsDialog", _FakeSettings)
+    tab._generate()
+    assert emitted == [] and asked and "API 配置" in asked[0][2]
+    assert opened == []  # 答否：不开配置窗
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    tab._generate()
+    assert opened and emitted == []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.has_available_api_profile", lambda: True)
+    tab._generate()
+    assert emitted == [True]
+
+
+def test_panel_runs_triage_with_llm_and_maps_exit_codes(tmp_path, monkeypatch):
+    """「分诊并起草」不再硬编码 --no-llm；通道不可用(3)与前置校验未过(2)有定制提示。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.has_available_api_profile", lambda: True)
+    runs = []
+    monkeypatch.setattr(panel, "_run_script", lambda args, cb, **kw: runs.append((args, kw)))
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+    panel._proposal_tab._generate()
+    panel._proposal_tab._apply()
+    assert runs[0][0] == ["propose_rule_changes.py"]
+    assert set(runs[0][1]["failure_codes"]) == {3} and "API 配置" in runs[0][1]["failure_codes"][3]
+    assert runs[1][0][:2] == ["apply_rule_proposal.py", "--proposal"]
+    assert set(runs[1][1]["failure_codes"]) == {2} and "数据段差异" in runs[1][1]["failure_codes"][2]
+
+
+def test_generate_finished_selects_new_proposal_and_reports_summary(tmp_path, monkeypatch):
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    before = tab.proposal_ids()
+    toasts = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda parent, message, tone=None: toasts.append(message))
+    tab.on_generate_finished(before)
+    assert toasts == ["自上次分诊以来无武将数据变更"]  # 没有新提案
+
+    _triage_proposal(root)  # 模拟脚本完成落盘
+    tab.on_generate_finished(before)
+    assert tab._combo.currentIndex() == 0 and tab._table.rowCount() == 3
+    assert toasts[-1] == "分诊完成：" + _TRIAGE_SUMMARY
+
+
+def test_generate_script_failure_not_reported_as_no_change(tmp_path, monkeypatch):
+    """脚本失败（通道不可用等）没有新提案，不能被报成"无新变更"。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    toasts = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda parent, message, tone=None: toasts.append(message))
+    monkeypatch.setattr(panel, "_run_script", lambda *a, **k: None)
+    panel._generate_proposal()
+    panel._on_finished(3, None, panel._on_generate_done, failure_codes={3: "通道不可用"})
+    assert toasts == []
+    panel._on_finished(0, None, panel._on_generate_done)
+    assert toasts == ["自上次分诊以来无武将数据变更"]
+
+
+def test_confirm_none_item_with_reclassification_writes_type_and_target(tmp_path, monkeypatch):
+    """大模型判"无需动母本"而人工改判为草案：类型、目标、合入文本一并写回提案 JSON。"""
+    _app()
+    root = _make_root(tmp_path)
+    path = _triage_proposal(root)
+    _write_faq_doc(root)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+
+    class _StubDialog:
+        def __init__(self, item, parent=None, doc_path=None):
+            self.item = item
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def choice(self):
+            return "approved", "人工补写的裁定"
+
+        def reclassified(self):
+            return "faq_new", "5.2"
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.ProposalItemConfirmDialog", _StubDialog)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast", lambda *a, **k: None)
+    tab._open_confirm_dialog(2)  # 沉底的 P-01（none）
+    item = next(it for it in json.loads(path.read_text(encoding="utf-8"))["items"] if it["id"] == "P-01")
+    assert (item["type"], item["target"], item["status"], item["edited_text"]) == (
+        "faq_new", "5.2", "approved", "人工补写的裁定")
+    assert tab._table.item(2, 1).text() == "新增FAQ"
+
+
+def test_confirm_dialog_reclassify_from_none_requires_valid_target(tmp_path, monkeypatch):
+
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    doc = _write_faq_doc(_make_root(tmp_path))
+    warned = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_confirm_dialog.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a[2]))
+    dialog = ProposalItemConfirmDialog(
+        {"id": "P-01", "type": "none", "target": "-", "suggested_text": ""}, doc_path=doc)
+    dialog._type_combo.setCurrentIndex(dialog._type_combo.findData("faq_new"))
+    dialog._target_edit.setText("9.9")
+    dialog._text_edit.setPlainText("人工补写的裁定")
+    dialog._choose("approved")
+    assert warned == ["目标位置 9.9 不是 FAQ 表（应为 5.1 或 5.2）"] and dialog._status == ""
+    dialog._target_edit.setText("5.2")
+    dialog._choose("approved")
+    assert dialog.choice() == ("approved", "人工补写的裁定")
+    assert dialog.reclassified() == ("faq_new", "5.2")
+
+
+def test_confirm_dialog_none_approval_needs_no_text(tmp_path):
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    dialog = ProposalItemConfirmDialog({"id": "P-01", "type": "none", "target": "-", "suggested_text": ""})
+    dialog._choose("approved")
+    assert dialog.choice() == ("approved", None) and dialog.reclassified() is None
+    assert dialog._type_combo is not None
+    # 保持「无需动母本」时没有"修改后通过"；改判为草案后恢复，通过按钮文案随之变化
+    assert dialog._revise_button.isHidden() and dialog._primary_button.text() == "确认无需变更"
+    dialog._type_combo.setCurrentIndex(dialog._type_combo.findData("faq_new"))
+    assert not dialog._revise_button.isHidden() and dialog._primary_button.text() == "通过"
+    draft = ProposalItemConfirmDialog({"id": "P-02", "type": "faq_new", "target": "5.2", "suggested_text": "x"})
+    assert draft._type_combo is None
+
+
+def test_confirm_dialog_term_new_accepts_full_row_with_matching_columns(tmp_path, monkeypatch):
+    """term_new 的合入文本本就是整行表格：旧 UI 一律禁竖线，导致该类型永远无法通过确认。"""
+
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    doc = _write_faq_doc(_make_root(tmp_path))
+    warned = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_confirm_dialog.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a[2]))
+    good = ProposalItemConfirmDialog(
+        {"id": "P-01", "type": "term_new", "target": "1.3", "suggested_text": "| 士族 | 定义 | 武将 王弘 |"},
+        doc_path=doc)
+    good._choose("approved")
+    assert good.choice() == ("approved", None) and warned == []
+    bad = ProposalItemConfirmDialog(
+        {"id": "P-02", "type": "term_new", "target": "1.3", "suggested_text": "| 士族 | 两列 |"}, doc_path=doc)
+    bad._choose("approved")
+    assert warned == ["列数 2 与目标表不一致（该表 3 列：状态 | 定义/要点 | 来源）"] and bad._status == ""
+
+
+def test_confirm_dialog_failed_item_cannot_be_approved_as_is(tmp_path, monkeypatch):
+
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    warned = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_confirm_dialog.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a[2]))
+    dialog = ProposalItemConfirmDialog({"id": "P-01", "type": "triage_failed", "target": "-", "suggested_text": ""})
+    # 类型下拉停在占位项（不得默认落到"无需动母本"）：直接通过被拦截
+    assert dialog._type_combo.currentData() == ""
+    dialog._choose("approved")
+    assert warned == ["请先选择改判类型"] and dialog._status == ""
+    dialog._choose("rejected")
+    assert dialog.choice() == ("rejected", None)
+
+
+def test_detail_dialog_shows_change_evidence_tab(tmp_path):
+    """详情对话框「变更原文」页签展示该条判定依据的技能新旧全文；旧版提案给出占位说明。"""
+    _app()
+    root = _make_root(tmp_path)
+    from src.ui.maintenance.rule_doc.proposal_tab import ProposalDetailDialog
+
+    change = {"cid": "C-02", "kind": "skill_changed", "name": "王戎", "skill": "道旁苦李",
+              "summary": "技能:道旁苦李 描述/结算变更", "evidence": _EVIDENCE}
+    dialog = ProposalDetailDialog(root, {"id": "P-02", "type": "revise_manual", "target": "1.3",
+                                         "suggested_text": "建议新文本"}, change=change)
+    assert dialog._tabs.count() == 3 and dialog._tabs.tabText(0) == "变更原文"
+    evidence = dialog._evidence_browser.toPlainText()
+    assert "旧描述文本" in evidence and "新描述文本" in evidence and "技能调整" in evidence
+    assert "不会自动合入" in dialog._diff_browser.toPlainText()
+    dialog.close()
+
+    legacy = ProposalDetailDialog(root, {"id": "P-01", "type": "none", "target": "-"})
+    assert "不是由分诊生成" in legacy._evidence_browser.toPlainText()
+    assert "无需动母本" in legacy._diff_browser.toPlainText()
+    legacy.close()

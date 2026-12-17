@@ -713,7 +713,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # rule_doc/ 子包（第二轮第 15 批审查 P2，页签行数见台账登记）
     # 337 → 356：双运行器互斥——external_busy_check 入口拦截、
     # is_script_running/set_scripts_enabled 公共方法（P1-3）
-    "ui/maintenance/rule_doc_panel.py": 356,
+    # 356 → 374：元规则分诊接线——去掉 propose 的 --no-llm 硬编码、分诊/合入的
+    # 业务失败码定制提示（3 通道不可用 / 2 前置校验未过）、focus_proposal 落点与
+    # 完成回调按退出码区分"脚本失败"和"无新变更"（分诊本体在 rule_doc_triage_service）
+    "ui/maintenance/rule_doc_panel.py": 374,
     # 953 → 781：清单/编辑构建与纯渲染拆入 refinement_list_pane / refinement_editor_pane
     # （审计 G4 切片 4.3；字段 34 → 12，方法数经 property 桥说明见 CLASS_BUDGETS 注释）
     # 790 → 806：构造加 focus_query 参数与 _apply_focus_query 定位（P1-1 审计
@@ -999,7 +1002,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 585 → 615：时效命中补 block_id 与变更明细 changes（日期/类型/公告标题与链接、
     # 技能修改前后文本或文字说明，逐次列出精化之后的调整）——供索引精化「待复核」
     # 对回语料块并展示复核依据
-    "business/rag/audit_service.py": 615,
+    # 615 → 626：元规则分诊欠账条目（横幅「N 条武将数据变更未分诊」，统计在
+    # rule_doc_triage_service.triage_backlog，此处只做条目装配）
+    "business/rag/audit_service.py": 626,
     # 首次入册（实测 548 越过 500 绊线）：向量索引新鲜度（index_state 判定 +
     # 左栏第 11 项 ↻ 分派 _run_index，P0-1）与审计横幅展开/收起（P1-3）——
     # 两者均为本面板既有职责（语料状态计算与审计提示）的自然延伸
@@ -1008,7 +1013,8 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 「执行与语料状态的呈现职责」在本面板内的延伸，查看器本体已出仓到
     # readonly_viewer_dialog.py；706 → 723：审计时效跳转携带结构化命中定位
     # （P1-1，_open_refinement(focus) + 搜索词提取）
-    "ui/maintenance/rag_maintenance_panel.py": 641,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除
+    # 641 → 645：分诊欠账「去分诊」按钮文案与跳转（切元规则母本并定位提案工作台）
+    "ui/maintenance/rag_maintenance_panel.py": 645,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除
     # 首次入册（实测 505 越过 500 绊线）：公告检查失败的收尾不再用空占位 diff 覆盖上次
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处

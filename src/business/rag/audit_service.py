@@ -20,6 +20,7 @@ from pathlib import Path
 
 from src.business.rag.corpus_freshness import collect_stale_hero_corpus
 from src.business.rag.refinement_service import list_pending
+from src.business.rag.rule_doc_triage_service import triage_backlog
 
 logger = logging.getLogger(__name__)
 from src.data.card_points_repository import (
@@ -582,6 +583,16 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             kind="timeline_risk",
             message="；".join(timeline_messages),
             severity="warning",
+        ))
+    # 元规则分诊欠账：当前武将数据相对分诊基线存在未分诊变更，放在首位——它是每周
+    # 必做且处置后即消失的待办；无基线时不提示（无从界定范围，不冒充"无变更"结论）
+    backlog = triage_backlog(root)
+    if backlog["total"]:
+        issues.insert(0, AuditIssue(
+            kind="rule_doc_triage_backlog",
+            message=f"{backlog['total']} 条武将数据变更未分诊（{backlog['mechanism']} 条疑似机制），"
+                    f"请在元规则母本「提案工作台」分诊并起草",
+            target_tab="元规则母本维护",
         ))
     return issues
 
