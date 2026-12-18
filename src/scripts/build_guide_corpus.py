@@ -117,9 +117,10 @@ def split_sections(t):
 
 blocks = []
 skipped = []
-# 旧语料的 (as_of, content_md5)：攻略文本未变则保留原语料时间，变了重置基线
+# 旧语料的 (as_of, content_md5, validity)：攻略文本未变则保留原语料时间与人工有效性判定
 _old_blocks = load_json(CORPUS / '武将攻略RAG语料.json', required=False) or []
-_prev_meta = {b.get('block_id'): (b.get('as_of'), b.get('content_md5')) for b in _old_blocks}
+_prev_meta = {b.get('block_id'): (b.get('as_of'), b.get('content_md5'), b.get('validity'))
+              for b in _old_blocks}
 timeline = load_timeline()
 for md in sorted(GUIDES.glob('*.md')):
     hero = NAME_FIX.get(md.stem, md.stem)
@@ -136,9 +137,10 @@ for md in sorted(GUIDES.glob('*.md')):
             'block_id': bid, 'hero': hero, 'section': title,
             'text': txt, 'related': [f'武将:{hero}'],
         }
-        prev_as_of, prev_md5 = _prev_meta.get(bid, (None, None))
+        prev_as_of, prev_md5, prev_validity = _prev_meta.get(bid, (None, None, None))
         blocks.append(stamp_guide_block(block, prev_as_of=prev_as_of,
-                                        prev_md5=prev_md5, timeline=timeline))
+                                        prev_md5=prev_md5, prev_validity=prev_validity,
+                                        timeline=timeline))
 
 print(f'guides 处理: {len(blocks)} 块  | 跳过(文件名非武将): {skipped}')
 stale = [b for b in blocks if b.get('is_current') == 'false']

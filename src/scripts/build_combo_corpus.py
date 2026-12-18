@@ -4,6 +4,7 @@
 块结构（indexer _norm_combo 消费）：
   block_id = combo_{A}_{B}（武将名排序保证唯一；孟尝君+黄月英深解按曲拆 _1..4）
   hero_a / hero_b / highlight(csv亮点/手录) / mechanism(md深解) / bv / pub_date / source_md / related
+  content_md5(正文指纹；人工有效性判定 validity 正文未变时沿它沿用)
 设计点 A：组合块不贴 hero（_norm_combo 不设 hero 元数据）
 设计点 C：强力组合多选展开、盘点按搭档拆、孟尝君深解按曲拆、csv一行一块
 设计点 D：同武将对合并（csv亮点+md深解+手录），block_id 唯一
@@ -12,6 +13,7 @@ import csv
 import re
 from pathlib import Path
 
+from src.data.hero_timeline import stamp_combo_block
 from src.scripts.rag_script_io import CORPUS, install_crash_logger, load_json, project_path, save_json, setup_stdout
 
 setup_stdout()
@@ -276,6 +278,13 @@ print(f'总块数: {len(blocks)}  | 合并(csv+md): {merged}  | csv独有: {csv_
 # block_id 唯一性校验
 ids = [b['block_id'] for b in blocks.values()]
 assert len(ids) == len(set(ids)), f'block_id 重复: {set([x for x in ids if ids.count(x)>1])}'
+
+# 版本戳：记正文指纹；正文未变时沿用旧语料同块的人工有效性判定（文本变了判定作废）
+_prev_blocks = {b.get('block_id'): b
+                for b in (load_json(CORPUS / '组合RAG语料.json', required=False) or [])}
+for b in blocks.values():
+    stamp_combo_block(b, _prev_blocks.get(b['block_id']))
+print(f"版本戳: 人工判定沿用 {sum(1 for b in blocks.values() if 'validity' in b)} 条")
 
 # 输出 json
 blocks_list = list(blocks.values())

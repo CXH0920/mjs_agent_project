@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.business.rag.corpus_freshness import collect_stale_hero_corpus
+from src.business.rag.corpus_validity_service import pending_validity
 from src.business.rag.refinement_service import list_pending
 from src.business.rag.rule_doc_triage_service import triage_backlog
 
@@ -563,6 +564,21 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             message=f"{len(card_stale_hits)} 个卡牌块的精化早于该卡最近官网同步：{examples}{more}，建议在索引精化中复核",
             target_tab="索引精化",
             target=card_stale_hits,  # 卡牌命中（card/日期），供「去复核」进待复核范围定位
+        ))
+    # 语料有效性待判定：攻略/配队在基线后有官方调整、等人工确认是否仍有效（统计在
+    # corpus_validity_service，此处只装配条目；语料未构建时为空、静默跳过）
+    validity = pending_validity(root)
+    if validity["guide"]:
+        issues.append(AuditIssue(
+            kind="guide_validity_pending",
+            message=f"攻略语料待判定 {validity['guide']} 个武将（基线后有官方调整），请确认是否仍有效",
+            target_tab="武将攻略",
+        ))
+    if validity["combo"]:
+        issues.append(AuditIssue(
+            kind="combo_validity_pending",
+            message=f"配队语料待判定 {validity['combo']} 对（基线后有官方调整），请确认是否仍有效",
+            target_tab="组合语料",
         ))
     # 武将语料内容落后于 heroes.json（文本过期/缺失/多余技能块）：处置是重建武将语料，无跳转页签。
     # 示例把文本过期的排前面——它是会盖住最新技能描述的那一类

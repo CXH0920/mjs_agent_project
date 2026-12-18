@@ -113,6 +113,8 @@ src/business/rag/                 # 业务层（10 文件，本模块全部）
 ├── task_defs.py                  # 语料任务单一事实源（10 任务）
 ├── corpus_freshness.py           # 语料新鲜度判定单一事实源（task_states / index_state /
 │                                 #   stale_summary 欠账摘要 / rag_generation_enabled，1acaa76 新增）
+├── corpus_validity_service.py    # 语料有效性判定（攻略/配队待判定推导、判定证据装配、判定写回，
+│                                 #   2026-12-17 新增）
 ├── retrieval_diagnostic.py       # 检索诊断业务服务（diagnose 纯 dict + QThread worker）
 ├── refinement_service.py         # 索引精化纯函数（扫描 / 建议 / 写回）
 ├── refinement_session.py         # 索引精化会话状态（三池 + 双基线）
@@ -136,6 +138,10 @@ src/ui/maintenance/               # 维护工作台 UI（全部）
 ├── refinement_vocab.py           # 索引精化渲染词汇表（字段标签/提示/状态色，对话框与 pane 共用）
 ├── refinement_list_pane.py       # 清单区 pane（搜索/筛选/表格填充，纯渲染）
 ├── refinement_editor_pane.py     # 编辑区 pane（条目头/原文/字段卡片构建，纯渲染）
+├── corpus_validity_dialog.py     # 语料有效性判定对话框（总览/类型切换 + 清单/详情编排，2026-12-17 新增）
+├── validity_list_pane.py         # 判定页清单区 pane（搜索/武将/状态筛选 + 表格，纯渲染）
+├── validity_detail_pane.py       # 判定页详情区 pane（基线横幅/调整对比/正文/判定操作，纯渲染）
+├── validity_vocab.py             # 判定页渲染词汇表（状态文案/总览文案/证据 HTML）
 ├── rule_doc_panel.py             # 元规则母本四个子页签
 ├── card_points_panel.py          # 卡牌点数维护面板
 └── equip_attrs_panel.py          # 装备属性维护面板
@@ -172,6 +178,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 - `stamp_hero_block(block, hero, timeline)` —— 武将语料块由当前 `heroes.json` 构建，恒为当前版本（`is_current="true"` / `as_of=CORPUS_BASE_DATE`）；另写 `last_change_date` 供审计比对 heroes.json 是否跟得上公告，该字段不入检索元数据。
 - `stamp_guide_block(block, prev_as_of, prev_md5, timeline)` —— 攻略块先算 `content_md5`：文本未变则沿用旧 `as_of`，变了重置到基线（避免整批攻略因一次重建被误判过时）。再取 `changes_after(hero, as_of)` 之后的变更并**排除 `change_type="新增"`**——"新增"是武将登场本身而非技能调整，登场后生成的攻略必然提及登场技能名，若计入会导致新武将攻略被永久排除出检索。块文本提及被改技能名则 `is_current="false"` 并写 `staleness_reason`（硬证据，检索默认排除）；仅有武将级时间漂移则 `is_current="true"` 并写 `staleness_hint`（软提示，仍参与召回）。
+- **人工有效性判定优先于自动判定**（2026-12-17）：块上绑定于当前正文指纹的 `validity`（见 3.11）生效时，`stamp_guide_block(..., prev_validity=)` 的比较基线取 `max(as_of, reviewed_at)`——确认过有效的块不再被旧调整自动打回过时；判失效的块恒 `is_current="false"`（`staleness_reason="人工判定失效(日期)[：备注]"`），直到人工翻案。登场「新增」事件的排除口径抽为 `adjustments_after()`，攻略版本戳与待判定推导共用。组合语料块由 `stamp_combo_block(block, prev_block)` 记 `content_md5`（内容字段 md5），正文未变沿用旧块判定。
 
 `indexer.load_all_blocks()` 对所有语料块统一兜底注入 `is_current` / `as_of`（缺省 `CORPUS_BASE_DATE`），`retriever.build_search_where()` 默认叠加 `is_current='true'` 硬过滤，因此检索**默认只召当前版本**。
 
@@ -331,6 +338,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | `curated_stale` | 技能块精化早于该技能最近调整（时间轴点名技能，确证复核项）；`target` 挂结构化命中清单（bd0ee62） | 索引精化工作台（定位到具体精化块） |
 | `curated_stale_possible` | 精化早于武将级调整记录（公告未注明技能，存疑兜底）；`target` 挂武将级命中清单（bd0ee62） | 索引精化工作台（按武将名定位） |
 | `card_curated_stale` | 卡牌精化早于官网同步变更记录（`data/card_changes.json`，block_id 按 `card_{id}_{name}` 前缀反解卡牌 id）；`target` 挂卡牌命中清单（bd0ee62） | 索引精化工作台（按卡牌名定位） |
+| `guide_validity_pending` / `combo_validity_pending` | 攻略 / 配队语料在基线后有官方调整、等人工确认是否仍有效（统计在 `corpus_validity_service.pending_validity`，2026-12-17） | 语料有效性判定页（左栏「武将攻略」/「组合语料」，见 3.11） |
 | `*_unreadable` / `heroes_source_unavailable` | 数据源缺失或无法解析 | 对应面板 |
 
 **精化时效复核**（2026-09 新增）：
@@ -372,12 +380,26 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 模块刻意不 import `audit_service`（其经 `refinement_service` 拉入 `src.scraper` 重依赖链），`CORPUS_DIR` 同值自带。
 
+### 3.11 语料有效性判定（2026-12-17）
+
+武将攻略语料与组合语料（配队）按历史版本撰写，官方调整后是否仍有效由人工确认——武将语料技能块与卡牌语料已有「索引精化·待复核」判定流，本节补齐攻略 / 配队的人工确认层。数据面在 `src/business/rag/corpus_validity_service.py`（纯函数、无 Qt），页面在 `corpus_validity_dialog.py` + `validity_list_pane.py` / `validity_detail_pane.py` / `validity_vocab.py`，版本戳沿用规则在 `src/data/hero_timeline.py`（见 3.1）。
+
+**数据模型**：人工判定写在语料块上，`validity = {verdict: valid|invalid, reviewed_at, note, content_md5}`，只在 `content_md5` 等于块当前正文指纹时绑定生效（`block_validity`）；失效另写 `is_current="false"` + `staleness_reason="人工判定失效(日期)[：备注]"`，复用检索层既有的三处版本过滤，有效写 `is_current="true"` 并清除自动过时的 `staleness_reason` / `staleness_hint`（`stamp_validity`）。组合语料块此前没有任何版本戳字段，`build_combo_corpus.py` 自本次起写 `content_md5`（`combo_content_md5`：hero_a / hero_b / highlight / mechanism / song 的 md5）。
+
+**判定单元与待判定推导**：攻略按武将组（该武将全部块）、配队按武将对（含按曲拆的 `_1..4` 块）。`load_validity(root)` 读两份语料 + 时间轴，产出 `ValidityUnit` 列表（`kind` / `label` / `heroes` / `blocks` / `status` / `baseline` / `last_change` / `changes` / `reviewed_at` / `note` / `meta`）。**待判定是运行时推导、不落盘**（`_assess`，与 `stamp_guide_block` 同规）：判失效的块恒为失效；其余块以「内容基线（攻略块 `as_of`；配对 `pub_date`，无视频来源取 `CORPUS_BASE_DATE`）与最近有效判定日期的较晚者」为基线，相关武将在基线之后有调整即待判定——登场「新增」事件不算（`adjustments_after`）。单元状态：全部块失效 → 失效；任一块待判定 → 待判定；否则有效。组内全部块绑定同一判定才算「已判定」（`reviewed_at` 非空），文本变化使部分块判定作废时不算。语料缺失 / 损坏 / 畸形块（缺武将名）一律容错（空或跳过），因为审计每次刷新都会调用 `pending_validity(root)`。`sort_units`：待判定在前（最近调整越新越靠前），其余按名称。
+
+**判定写回** `judge_validity(root, unit, verdict, note, today) -> int`：读-改-写全程持模块级 `_VALIDITY_LOCK`；按 `block_id` 定位单元的全部块，块已不在（判定页打开期间语料被重建）则拒绝写入；写前 `snapshot_to_backups`（快照失败即本次判定失败），`atomic_write_json(indent=1)`；返回**检索版本戳（`is_current`）发生变化的块数**。`validity` 字段本身不进索引，只有 `is_current` 变化（失效排除 / 翻案恢复）才影响注入——此时作废进程内 Retriever 单例（`rag_prompt.reset_retriever()`）：`hero_blocks` 与关键词兜底读的是构造时加载一次的内存块索引，不作废则要到重启应用才反映。
+
+**页面与闭环**：左栏「武将攻略」「组合语料」（`VALIDITY_KIND_BY_KEY` → `_open_validity(kind)`）与审计横幅两类条目的「去判定」共用入口，入口只决定初始语料类型。对话框关闭时若 `dialog.index_outdated`（本次有版本戳变化）则询问是否重建向量索引——向量检索读的是索引内存储的版本戳，必须重建才生效；选是走现有 `_run_index()`（底部日志实时输出），选否则左栏「向量索引」仍显示待同步。仅确认有效而块本就在注入中时不询问、不作废缓存。判定详情、确认弹窗、重载快照与「跳到下一条待判定」都在对话框内完成（判定前先记下下一条待判定，重载后定位过去）。
+
+**重建存活**：`build_guide_corpus.py` 把旧块 `validity` 随 `(as_of, content_md5)` 一并传入 `stamp_guide_block`；`build_combo_corpus.py` 写盘前逐块 `stamp_combo_block(b, 旧块)`。正文指纹相同才沿用，变了即作废、回到按日期推导的状态。
+
 **知识库维护台执行日志历史回看与只读查看器（6db5355）**：
 
 - **执行历史内存快照**：`_log_runs` 列表（上限 `_MAX_LOG_RUNS=10` 丢最旧，单次正文 `_MAX_RUN_TEXT_CHARS=100_000` 字符截断防长会话膨胀），语料/索引重建（路① `_run_module`，命令行与友好名 `_friendly_label()`：`重建向量索引` / `重建语料+索引` / `重建<任务名>` / `语料维护`）与元规则脚本（路② `rule_doc_panel` 输出转发，封口时从快照正文首行正则解析脚本名映射 `_RULE_DOC_SCRIPT_LABELS` 四条友好名）两路输出各留一条执行记录；条目收尾追加 ✔/✘ 与耗时。
 - **历史下拉**：底部日志头部新增 `log_history_combo`（`MaintenanceWorkspace.history_selected = Signal(int)`，仅用户点选上报——程序重建 `blockSignals` 防误弹），倒序喂入最新在上，选中弹 `ReadonlyViewerDialog` 回看该次完整输出（命令行、开始时间、退出码与耗时），解决执行前清屏导致的历史不可回溯。
 - **`readonly_viewer_dialog.py`**（96 行）：只读长文本查看对话框——头部元信息可选中复制、可选警示行、正文用只读 `QPlainTextEdit`（语料正文实测 408KB/6471 行，惰性布局适合长文档，且不走 `render_markdown` 的 2 万字符渲染上限）、简易查找框**到尾回绕续找**（先 `find()`，失败光标移到开头再找一次，仍无则提示「无匹配」），供语料内容查看与执行历史弹窗共用。
-- **只读语料左栏行点击升级为内容查看器**：`_show_corpus_meta()` 由 QMessageBox 元信息升级为 `ReadonlyViewerDialog`——正文优先读与 json 同批生成的 `.md` 伴文件全文（附字符数），伴文件缺失降级 json 前 50 块 `block_id` 摘要不显示空白；武将攻略语料如实标注「前 150 字预览（构建截断）」（`build_guide_corpus.py` 构建时截断，不冒充全量）。连带修复：向量索引左栏行点击此前静默无反应（`READONLY_TASK_BY_KEY` 缺该 key 致 `_show_corpus_meta` 早退断链）——现补 `_show_index_meta()` 弹索引元信息（状态/上次构建时间/目录总大小）与段文件清单。
+- **只读语料左栏行点击升级为内容查看器**：`_show_corpus_meta()` 由 QMessageBox 元信息升级为 `ReadonlyViewerDialog`——正文优先读与 json 同批生成的 `.md` 伴文件全文（附字符数），伴文件缺失降级 json 前 50 块 `block_id` 摘要不显示空白；武将攻略语料如实标注「前 150 字预览（构建截断）」（`build_guide_corpus.py` 构建时截断，不冒充全量）。2026-12-17 起「武将攻略」「组合语料」两项改开语料有效性判定页（见 3.11，直接展示全文），150 字预览提示随之移除。连带修复：向量索引左栏行点击此前静默无反应（`READONLY_TASK_BY_KEY` 缺该 key 致 `_show_corpus_meta` 早退断链）——现补 `_show_index_meta()` 弹索引元信息（状态/上次构建时间/目录总大小）与段文件清单。
 
 ---
 
@@ -556,6 +578,19 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 |------|------|
 | `load_hero_briefs(root, fallback_names=None)` | 返回 `(names: set[str], positions: dict[str,str], skills: dict[str,str])`；`heroes.json` 缺失时用传入回退集合，技能文本按行拼接 |
 
+**`corpus_validity_service.py`**（2026-12-17 新增，语料有效性判定，见 3.11）
+
+| 接口 | 说明 |
+|------|------|
+| `KIND_GUIDE` / `KIND_COMBO` / `CORPUS_FILES` | 判定对象语料：kind → `武将攻略RAG语料.json` / `组合RAG语料.json` |
+| `STATUS_PENDING` / `STATUS_VALID` / `STATUS_INVALID` | 条目状态：待判定（运行时推导）/ 有效 / 失效 |
+| `VERDICT_VALID` / `VERDICT_INVALID` | 人工判定结论（写入块 `validity.verdict`） |
+| `ValidityChange` / `ValidityBlock` / `ValidityUnit` | 冻结数据类：一次官方调整的证据（hero/date/change_type/title/ref/note/skills）/ 单元内语料块的只读视图 / 判定单元（攻略武将组、配队武将对） |
+| `load_validity(root)` | 两份语料的全部判定单元（攻略在前、配对在后，各按语料块序）；语料缺失/损坏按空处理并告警，畸形块跳过 |
+| `pending_validity(root)` / `pending_counts(units)` | `{"guide": 武将组数, "combo": 武将对数}` 的待判定数（审计横幅与总览文案用） |
+| `sort_units(units)` | 待判定在前（最近调整越新越靠前），其余按名称 |
+| `judge_validity(root, unit, verdict, note, today)` | 判定写回单元全部块（持锁 + 写前快照 + 原子写）；返回 `is_current` 变化的块数，>0 时作废进程内 Retriever 单例；失败抛 `OSError` / `ValueError`，不留半写状态 |
+
 **`retrieval_diagnostic.py`（2081b5b 新增）**
 
 | 接口 | 说明 |
@@ -581,7 +616,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | 文件 | 关键接口 |
 |------|---------|
 | `maintenance_workspace.py` | `MaintenanceSourceNav`（`WIDTH=230`；信号 `source_selected` / `rebuild_requested` / `meta_requested`；`add_group` / `add_source` / `select` / `set_selected` / `set_task_states` / `item_keys` / `status_text`；状态词 → 色调映射含 `待同步`=warning / `未构建`=danger，`待同步`与`待重建`同亮 ↻ 单项重建按钮）；`MaintenanceWorkspace`（`LOG_COLLAPSED_HEIGHT=32` / `LOG_EXPANDED_HEIGHT=180`；`add_group` / `add_source` / `select_source` / `has_source` / `current_source_key` / `set_interactive` / `expand_log` / `collapse_log` / `is_log_expanded` / `on_log_output` / `reset_unread` / `set_log_meta` / `set_log_history(items)` 历史下拉刷新——`history_selected = Signal(int)` 仅用户点选上报） |
-| `rag_maintenance_panel.py` | `RagMaintenancePanel`（信号 `data_changed`——预留信号，当前全仓无消费方，注释说明未来组合根桥接方向；`refresh()` / `reload_data()` / `_run_module(module, extra_args)`（`_run` / `_run_index` 薄包装；忙守卫含 `self._rule_doc.is_script_running()` 跨运行器互斥，f27dfe3）/ `_jump_to_issue(issue)` / `_show_corpus_meta(key)` / `_show_index_meta()` / `_open_diagnostic()`——打开只读检索诊断抽屉，关闭不触发 `refresh()`；`_open_refinement(review_level="")` 最近一次审计的时效命中清单 → 待复核范围定位）；左栏 11 项（`EDITABLE_SOURCE_ITEMS` 5 + `READONLY_CORPUS_ITEMS` 5 + `INDEX_TASK_NAME` 向量索引）；`task_states` / `index_state` / `INDEX_TASK_NAME` / `INDEX_DIR` 顶部 re-export 自 `corpus_freshness`（模块级名字兼容）；执行历史快照 `_log_runs`（`_MAX_LOG_RUNS=10` / `_MAX_RUN_TEXT_CHARS=100_000`）+ `_begin_log_run` / `_finish_log_run` / `_sync_history_combo` / `_show_log_run`；审计横幅 `_banner_expanded` 展开状态跨刷新保留 + `_toggle_audit_banner()` |
+| `rag_maintenance_panel.py` | `RagMaintenancePanel`（信号 `data_changed`——预留信号，当前全仓无消费方，注释说明未来组合根桥接方向；`refresh()` / `reload_data()` / `_run_module(module, extra_args)`（`_run` / `_run_index` 薄包装；忙守卫含 `self._rule_doc.is_script_running()` 跨运行器互斥，f27dfe3）/ `_jump_to_issue(issue)` / `_show_corpus_meta(key)` / `_show_index_meta()` / `_open_diagnostic()`——打开只读检索诊断抽屉，关闭不触发 `refresh()`；`_open_refinement(review_level="")` 最近一次审计的时效命中清单 → 待复核范围定位 / `_open_validity(kind)` 语料有效性判定页入口（左栏「武将攻略」「组合语料」与横幅「去判定」共用，关闭时按注入状态是否变化询问重建向量索引，2026-12-17））；左栏 11 项（`EDITABLE_SOURCE_ITEMS` 5 + `READONLY_CORPUS_ITEMS` 5 + `INDEX_TASK_NAME` 向量索引）；`task_states` / `index_state` / `INDEX_TASK_NAME` / `INDEX_DIR` 顶部 re-export 自 `corpus_freshness`（模块级名字兼容）；执行历史快照 `_log_runs`（`_MAX_LOG_RUNS=10` / `_MAX_RUN_TEXT_CHARS=100_000`）+ `_begin_log_run` / `_finish_log_run` / `_sync_history_combo` / `_show_log_run`；审计横幅 `_banner_expanded` 展开状态跨刷新保留 + `_toggle_audit_banner()` |
 | `readonly_viewer_dialog.py` | `ReadonlyViewerDialog(title, subtitle, meta_text, body, *, note="", parent)`（6db5355 新增，96 行）：只读长文本查看器——元信息可选中复制、可选 ⚠ 警示行、只读 `QPlainTextEdit` 正文（408KB 级语料惰性布局，不走 2 万字符 Markdown 渲染上限）、查找框回车/「下一个」到尾回绕续找（`_find_next`），「无匹配」状态提示；供语料内容查看与执行历史弹窗共用 |
 | `suggest_progress_dialog.py` | `SuggestProgressDialog(total, parent)`（dc377e6 新增，79 行）：批量 LLM 建议非模态进度小窗——进度条「建议中 %v/%m」、状态行「失败 N · 最新完成：X」（失败块传 `latest_name=None` 只累计失败不冲掉成功记录）、去掉标题栏关闭按钮只留「取消」（`cancelled = Signal()` 交宿主善后，退出路径不绕开宿主）；宿主逐块结果回调经 `update_progress(done, total, failed, latest_name)` 喂数 |
 | `retrieval_diagnostic_dialog.py` | `RetrievalDiagnosticDialog`（880×560 只读抽屉，2081b5b 新增）：查询框（回车触发）+ `top_k` 下拉（5/8/12/20）+ 9 列候选去向表（排序开启、首列 Stretch）；`DROP_LABELS` 剔除原因中文映射；填充前 `setSortingEnabled(False)` 填完恢复（防逐 setItem 即时重排串行）；`closeEvent` 只摘引用 + `worker.wait(2000)`，不 deleteLater 运行中线程（`LIVE_WORKERS` 兜底） |
@@ -995,3 +1030,11 @@ TASKS: list[dict] = [
 - **发版门禁 RAG 指纹双端校验**（`4e86393`，工具链变更记录于 [打包发版指南.md](../../打包发版指南.md) 与 [`./summary.md`](./summary.md)）：`verify_rag_index_consistency` 同步核验集合 `encoder_fingerprint` 与当前编码器一致并写入发版清单；`verify_rag_artifacts` 只读 sqlite3 复核包内 `chroma.sqlite3` 指纹与包内 `model.onnx` 匹配——拦截 `--skip-build` 路径漏放旧版缺指纹或异源索引，对齐 `3c19e7e` 建立的「语料-索引-编码器同源」契约
 - 公告解析加固（`ac7ef30` / `4a614a1`）的爬虫侧正则变更记录于 [`./module_scraper.md`](./module_scraper.md)、时间轴侧 `event_skill_names` 记录于 [`./module_data.md`](./module_data.md)
 - `src/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/scripts/` 语料构建与元规则链路本轮无代码变更
+
+## 本轮文档校准（2026-12-17）
+
+自基线 `a5eca65`（2026-12-07 校准）以来（含 `90e1fba` 元规则分诊与本次语料有效性判定改动），本模块受影响项：
+
+- **语料有效性判定**（本次新增，见 3.11 / §4.2 / §4.4 与 spec 第七节）：新增 `src/business/rag/corpus_validity_service.py`（332 行，判定数据面）与判定页四件（`corpus_validity_dialog.py` 274 行只留编排 / `validity_list_pane.py` 191 行 / `validity_detail_pane.py` 225 行 / `validity_vocab.py` 111 行）；`hero_timeline` 新增 `adjustments_after` / `guide_content_md5` / `combo_content_md5` / `bound_validity` / `block_validity` / `stamp_validity` / `stamp_combo_block`，`stamp_guide_block` 增 `prev_validity` 参数并让人工判定优先于自动过时判定；`build_guide_corpus.py` / `build_combo_corpus.py` 接线判定沿用（组合块自本次起带 `content_md5`）；`rag_prompt.reset_retriever()` 作废进程内 Retriever 单例；`audit_service` 新增 `guide_validity_pending` / `combo_validity_pending` 两类条目（预算 626 → 642）；`rag_maintenance_panel` 左栏「武将攻略」「组合语料」改开判定页并新增 `_open_validity`（预算 645 → 679），只读查看器的攻略 150 字预览提示分支移除
+- 元规则分诊起草器与提案工作台（`90e1fba`）：`rule_doc_triage_service.py`（分诊基线快照、逐技能变更证据、欠账统计）与 `rule_doc/` 子包的 `proposal_confirm_dialog.py` / `proposal_evidence.py` 拆出，审计 `rule_doc_triage_backlog` 条目与横幅「去分诊」
+- 测试：新增 `tests/test_corpus_validity_service.py`（12 用例）/ `tests/test_corpus_validity_dialog.py`（12 用例，含证据区贴合内容且与正文首尾相接的布局回归），`test_hero_timeline.py` +11、`test_rag_maintenance_panel.py` +3（改写 1）、`test_audit_service.py` +2

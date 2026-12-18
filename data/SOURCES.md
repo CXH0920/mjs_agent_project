@@ -10,7 +10,7 @@
 | 卡牌数据 cards.json / special_cards.json | 官网卡牌页 | 2026-08 | 文案为官方原文 |
 | 武将头像 images/（186 张） | 官网静态资源 | 随武将采集 | — |
 | 攻略整理 raw_guides/jinxia/ | B 站 UP 主「讲者」名将杀攻略系列，视频清单见同目录 bilibili_videos_weijiang.csv | 2026-06 ~ 08 | 对视频讲解的文字化整理，非原文转载 |
-| RAG 语料 rag_corpus/ | 官方规则文本 + 自研精化（curated） | 持续 | 武将/卡牌两文件含人工精化成果 |
+| RAG 语料 rag_corpus/ | 官方规则文本 + 自研精化（curated） | 持续 | 武将/卡牌两文件含人工精化成果；武将攻略/组合两文件含人工有效性判定（validity，重建不覆盖） |
 | 公告/百科快照 announcements.json、baike_snapshot.json | 官网公告页 | 随检查更新 | 公告 diff 基线 |
 | 卡牌点数花色 card_points.json | 官方卡牌的点数/花色（部分自归档 xlsx 导入） | 2026-08 起维护 | 「卡牌点数维护」页维护 |
 | 装备属性 equip_attrs.json | 官方装备的距离/范围修正 | 2026-08 起维护 | 「装备属性维护」页维护 |

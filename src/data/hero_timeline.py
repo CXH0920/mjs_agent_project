@@ -4,7 +4,8 @@
 唯一事实源 = A 类全量快照一次性初始化注入（import_hero_adjustments.py）
 + 公告捕获增量追加（AnnouncementService 检查时落地，按 ref/(date, hero) 幂等去重）。
 build_* 脚本据此给语料块打 as_of/is_current 版本戳（检索层默认只召当前版本），
-并显性化攻略"部分过时"状态。
+并显性化攻略"部分过时"状态。人工有效性判定（块上 validity 字段）优先于时间轴的
+自动判定：确认过有效的块不再被旧调整自动打回，判失效的块保持排除直到翻案。
 
 事件 schema（change_type ∈ {新增, 增强, 削弱, 调整, 重做}）：
   {"date": "2026-01-08", "hero": "法正", "change_type": "调整",
@@ -32,6 +33,12 @@ CORPUS_BASE_DATE = "2026-08-28"
 
 VALID_CHANGE_TYPES = {"新增", "增强", "削弱", "调整", "重做"}
 _CHANGE_TYPE_ALIASES = {"加强": "增强", "修改": "调整"}
+
+# 人工有效性判定（块上 validity.verdict）的合法结论
+VERDICTS = ("valid", "invalid")
+
+# 组合块进检索文本的全部内容字段（indexer._norm_combo 拼接用到的字段）
+_COMBO_CONTENT_FIELDS = ("hero_a", "hero_b", "highlight", "mechanism", "song")
 
 
 def normalize_change_type(raw: object) -> str:
@@ -141,6 +148,15 @@ def changes_after(hero: str, as_of: str, timeline: dict | None = None) -> list[d
     return sorted(found, key=lambda e: e["date"])
 
 
+def adjustments_after(hero: str, since: str, timeline: dict | None = None) -> list[dict]:
+    """该武将 since（不含）之后的调整事件（登场「新增」不算），按日期升序。
+
+    攻略/配队内容必然产生于武将登场之后，登场事件不能作为过时或待判定依据；
+    攻略版本戳与语料有效性判定共用本口径。
+    """
+    return [e for e in changes_after(hero, since, timeline) if e.get("change_type") != "新增"]
+
+
 def _events(timeline: dict | None) -> list[dict]:
     if timeline is None:
         timeline = load_timeline()
@@ -163,23 +179,72 @@ def stamp_hero_block(block: dict, hero: str, timeline: dict | None = None) -> di
     return block
 
 
+def guide_content_md5(block: dict) -> str:
+    """攻略块正文指纹（章节正文 text）。"""
+    return hashlib.md5(str(block.get("text", "")).encode("utf-8")).hexdigest()
+
+
+def combo_content_md5(block: dict) -> str:
+    """组合块正文指纹：覆盖进检索文本的全部内容字段，与字段书写顺序无关。"""
+    payload = {key: str(block.get(key) or "") for key in _COMBO_CONTENT_FIELDS}
+    return hashlib.md5(json.dumps(payload, ensure_ascii=False, sort_keys=True)
+                       .encode("utf-8")).hexdigest()
+
+
+def bound_validity(validity: object, digest: str) -> dict | None:
+    """仍绑定于正文指纹 digest 的人工判定；指纹不符（文本已改）或结构不合法即作废。"""
+    if (isinstance(validity, dict) and validity.get("verdict") in VERDICTS
+            and validity.get("content_md5") == digest):
+        return validity
+    return None
+
+
+def block_validity(block: dict) -> dict | None:
+    """语料块上仍绑定于当前正文的人工判定（块无指纹或指纹不符返回 None）。"""
+    digest = str(block.get("content_md5") or "")
+    return bound_validity(block.get("validity"), digest) if digest else None
+
+
+def stamp_validity(block: dict, validity: dict) -> dict:
+    """按人工判定写检索版本戳：失效→排除注入并注明原因；有效→恢复当前版本、清自动过时痕迹。"""
+    if validity["verdict"] == "invalid":
+        block["is_current"] = "false"
+        reason = f"人工判定失效({validity.get('reviewed_at', '')})"
+        note = str(validity.get("note") or "").strip()
+        block["staleness_reason"] = f"{reason}：{note}" if note else reason
+    else:
+        block["is_current"] = "true"
+        block.pop("staleness_reason", None)
+    block.pop("staleness_hint", None)
+    return block
+
+
 def stamp_guide_block(block: dict, prev_as_of: str | None = None,
-                      prev_md5: str | None = None, timeline: dict | None = None) -> dict:
+                      prev_md5: str | None = None, timeline: dict | None = None,
+                      prev_validity: dict | None = None) -> dict:
     """攻略语料块版本戳：文本未变保留原 as_of，变了重置基线；再判过时。
 
-    硬证据（is_current=false）：as_of 之后该武将有调整且块文本提及被改技能名，
+    硬证据（is_current=false）：基线之后该武将有调整且块文本提及被改技能名，
     检索默认排除；软提示（staleness_hint）：仅武将级时间漂移，文本未涉及变更技能。
+
+    prev_validity：旧语料同块的人工判定，正文指纹相同才沿用。沿用后比较基线取
+    as_of 与判定日期的较晚者——确认过有效的块不会被旧调整再次自动打回过时；
+    判失效的块保持排除，直到人工翻案。
     """
     text = str(block.get("text", ""))
-    digest = hashlib.md5(text.encode("utf-8")).hexdigest()
+    digest = guide_content_md5(block)
     block["content_md5"] = digest
     as_of = prev_as_of if (prev_as_of and prev_md5 == digest) else CORPUS_BASE_DATE
     block["as_of"] = as_of
+    validity = bound_validity(prev_validity, digest)
+    if validity:
+        block["validity"] = validity
+        if validity["verdict"] == "invalid":
+            return stamp_validity(block, validity)
+        as_of = max(as_of, str(validity.get("reviewed_at") or ""))
     hero = str(block.get("hero", ""))
-    # "新增"事件是登场本身而非技能变更：登场后生成的攻略必然提及登场技能名，
-    # 不能作为过时依据，否则新武将攻略会被永久排除出检索
-    changes = [e for e in changes_after(hero, as_of, timeline)
-               if e.get("change_type") != "新增"]
+    # 登场「新增」事件不作过时依据，见 adjustments_after
+    changes = adjustments_after(hero, as_of, timeline)
     if not changes:
         block["is_current"] = "true"
         return block
@@ -197,6 +262,20 @@ def stamp_guide_block(block: dict, prev_as_of: str | None = None,
         types = "、".join(sorted({e.get("change_type", "") for e in changes}))
         block["is_current"] = "true"
         block["staleness_hint"] = f"武将{hero}于{dates}有{types}记录，本块未涉及变更技能"
+    return block
+
+
+def stamp_combo_block(block: dict, prev_block: dict | None = None) -> dict:
+    """组合语料块版本戳：记正文指纹，正文未变则沿用旧块的人工判定。
+
+    组合语料不做时间轴自动过时判定（配对内容不属于单一武将），只有人工判定
+    影响检索：沿用到的判定按 stamp_validity 写回版本戳。
+    """
+    block["content_md5"] = combo_content_md5(block)
+    validity = bound_validity((prev_block or {}).get("validity"), block["content_md5"])
+    if validity:
+        block["validity"] = validity
+        stamp_validity(block, validity)
     return block
 
 

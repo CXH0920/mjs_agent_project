@@ -7,16 +7,22 @@ import hashlib
 import pytest
 from src.data.hero_timeline import (
     CORPUS_BASE_DATE,
+    adjustments_after,
     append_announcement_events,
+    block_validity,
+    bound_validity,
     changes_after,
+    combo_content_md5,
     event_skill_names,
     hero_last_change,
     load_timeline,
     normalize_change_type,
     parse_skill_entry,
     save_timeline,
+    stamp_combo_block,
     stamp_guide_block,
     stamp_hero_block,
+    stamp_validity,
 )
 
 
@@ -244,3 +250,139 @@ def test_event_skill_names_skips_none_and_blank_entries():
     )
     assert block["is_current"] == "true"
     assert "staleness_hint" in block
+
+
+# ---------------------------------------------------------------
+# 人工有效性判定：绑定、沿用与对自动过时判定的优先级
+# ---------------------------------------------------------------
+
+def _validity(verdict: str, digest: str, reviewed_at: str = "2026-12-17", note: str = "") -> dict:
+    return {"verdict": verdict, "reviewed_at": reviewed_at, "note": note, "content_md5": digest}
+
+
+def test_adjustments_after_excludes_debut_events():
+    """登场「新增」不是调整：攻略版本戳与待判定共用同一口径。"""
+    assert adjustments_after("苏武", CORPUS_BASE_DATE, FIXTURE_TIMELINE) == []
+    changes = adjustments_after("如姬", CORPUS_BASE_DATE, FIXTURE_TIMELINE)
+    assert [e["change_type"] for e in changes] == ["增强"]
+    assert adjustments_after("法正", CORPUS_BASE_DATE, FIXTURE_TIMELINE) == []  # 基线前
+
+
+def test_stamp_guide_block_keeps_invalid_verdict_excluded():
+    text = "窃符救赵是如姬的核心技能。"
+    block = {"block_id": "guide_如姬_1", "hero": "如姬", "text": text}
+    stamp_guide_block(block, timeline=FIXTURE_TIMELINE,
+                      prev_validity=_validity("invalid", _md5(text), note="机制已重做"))
+    assert block["is_current"] == "false"
+    assert block["staleness_reason"] == "人工判定失效(2026-12-17)：机制已重做"
+    assert block["validity"]["verdict"] == "invalid"
+    assert "staleness_hint" not in block
+
+
+def test_stamp_guide_block_invalid_verdict_survives_later_adjustment():
+    """判失效是终态：判定之后的新调整不会让块自动回到当前版本。"""
+    text = "窃符救赵是如姬的核心技能。"
+    block = {"block_id": "guide_如姬_1", "hero": "如姬", "text": text}
+    stamp_guide_block(block, timeline=FIXTURE_TIMELINE,
+                      prev_validity=_validity("invalid", _md5(text), reviewed_at="2026-09-01"))
+    assert block["is_current"] == "false"
+    assert block["staleness_reason"] == "人工判定失效(2026-09-01)"
+
+
+def test_stamp_guide_block_valid_verdict_prevents_auto_stale():
+    """人工确认有效后，重建不再被同一批调整自动打回过时（需求 §9.2）。"""
+    text = "窃符救赵是如姬的核心技能，出牌阶段开始时查看手牌。"
+    block = {"block_id": "guide_如姬_1", "hero": "如姬", "text": text}
+    stamp_guide_block(block, timeline=FIXTURE_TIMELINE,
+                      prev_validity=_validity("valid", _md5(text)))
+    assert block["is_current"] == "true"
+    assert "staleness_reason" not in block
+    assert "staleness_hint" not in block
+    assert block["validity"]["verdict"] == "valid"
+
+
+def test_stamp_guide_block_valid_verdict_does_not_cover_later_adjustment():
+    """判定日期早于调整：判定不覆盖这次调整，自动过时判定照常生效。"""
+    text = "窃符救赵是如姬的核心技能，出牌阶段开始时查看手牌。"
+    block = {"block_id": "guide_如姬_1", "hero": "如姬", "text": text}
+    stamp_guide_block(block, timeline=FIXTURE_TIMELINE,
+                      prev_validity=_validity("valid", _md5(text), reviewed_at="2026-09-05"))
+    assert block["is_current"] == "false"
+    assert "窃符救赵" in block["staleness_reason"]
+
+
+def test_stamp_guide_block_voids_verdict_when_text_changed():
+    """正文变了：旧判定作废，回到自动判定（本例未提及变更技能 → 软提示）。"""
+    block = {"block_id": "guide_如姬_2", "hero": "如姬", "text": "重写后的如姬运营思路。"}
+    stamp_guide_block(block, timeline=FIXTURE_TIMELINE,
+                      prev_validity=_validity("invalid", _md5("旧正文")))
+    assert "validity" not in block
+    assert block["is_current"] == "true"
+    assert "staleness_hint" in block
+
+
+def test_bound_validity_rejects_unbound_or_malformed():
+    digest = _md5("x")
+    assert bound_validity(_validity("valid", digest), digest)["verdict"] == "valid"
+    assert bound_validity(_validity("valid", "其他指纹"), digest) is None
+    assert bound_validity(_validity("maybe", digest), digest) is None
+    assert bound_validity(None, digest) is None
+    assert bound_validity("valid", digest) is None
+
+
+def test_block_validity_reads_only_bound_verdict():
+    digest = _md5("x")
+    assert block_validity({"content_md5": digest, "validity": _validity("valid", digest)})
+    assert block_validity({"content_md5": "变了", "validity": _validity("valid", digest)}) is None
+    assert block_validity({"validity": _validity("valid", digest)}) is None  # 块无指纹
+    assert block_validity({}) is None
+
+
+def test_stamp_validity_writes_and_clears_version_marks():
+    block = {"staleness_hint": "旧提示"}
+    stamp_validity(block, _validity("invalid", "x", note="  配队已不成立  "))
+    assert block["is_current"] == "false"
+    assert block["staleness_reason"] == "人工判定失效(2026-12-17)：配队已不成立"
+    assert "staleness_hint" not in block
+
+    stamp_validity(block, _validity("invalid", "x"))  # 无备注不带冒号
+    assert block["staleness_reason"] == "人工判定失效(2026-12-17)"
+
+    block["staleness_hint"] = "旧提示"
+    stamp_validity(block, _validity("valid", "x"))
+    assert block["is_current"] == "true"
+    assert "staleness_reason" not in block
+    assert "staleness_hint" not in block
+
+
+def _combo(**overrides) -> dict:
+    block = {"block_id": "combo_主父偃_陈到", "hero_a": "主父偃", "hero_b": "陈到",
+             "highlight": "相互递牌增伤组合", "bv": "BV1", "pub_date": "2026-08-18",
+             "mechanism": "", "song": "", "related": ["武将:主父偃"]}
+    block.update(overrides)
+    return block
+
+
+def test_combo_content_md5_covers_content_fields_only():
+    base = combo_content_md5(_combo())
+    assert combo_content_md5(_combo(bv="BV9", pub_date="2026-09-01")) == base
+    assert combo_content_md5(_combo(highlight="改写")) != base
+    assert combo_content_md5(_combo(mechanism="机制：递牌")) != base
+
+
+def test_stamp_combo_block_carries_verdict_only_for_same_content():
+    digest = combo_content_md5(_combo())
+    prev = dict(_combo(), validity=_validity("invalid", digest, note="陈到已重做"))
+    block = stamp_combo_block(_combo(), prev)
+    assert block["content_md5"] == digest
+    assert block["validity"]["verdict"] == "invalid"
+    assert block["is_current"] == "false"
+    assert block["staleness_reason"] == "人工判定失效(2026-12-17)：陈到已重做"
+
+    changed = stamp_combo_block(_combo(highlight="亮点改写"), prev)
+    assert "validity" not in changed
+    assert "is_current" not in changed  # 回到 indexer 默认的当前版本
+
+    fresh = stamp_combo_block(_combo())
+    assert fresh["content_md5"] == digest
+    assert "validity" not in fresh

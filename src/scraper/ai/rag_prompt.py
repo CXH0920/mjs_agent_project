@@ -40,6 +40,16 @@ def _get_retriever():
     return _retriever_instance
 
 
+def reset_retriever() -> None:
+    """作废进程内 Retriever 单例：语料写盘后调用，下次检索重新加载内存块索引。
+
+    内存块索引（hero_blocks 与关键词兜底的数据源）构造时读一次语料就不再刷新，
+    不作废则语料的人工改动要到重启应用才反映到 RAG 注入。
+    """
+    global _retriever_instance
+    _retriever_instance = None
+
+
 def _drop_stale_skill_blocks(blocks: list[dict], hero: dict) -> list[dict]:
     """剔除落后于 heroes.json 的本将技能块（语料未重建时旧文本不得盖住最新技能）。
 

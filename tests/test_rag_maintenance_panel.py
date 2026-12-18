@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 from src.business.maintenance.maintenance_repositories import build
 from src.business.rag.audit_service import AuditIssue, audit_summary
 from src.ui.maintenance import rag_maintenance_panel as rag_panel
@@ -673,11 +673,7 @@ def test_corpus_meta_opens_content_viewer(tmp_path: Path, monkeypatch) -> None:
     assert "输出块数" in dialog.meta_label.text()
     assert "武将RAG语料.md" in dialog.meta_label.text()
     assert dialog.body.toPlainText() == "# 武将RAG语料.json 正文"
-    assert not hasattr(dialog, "note_label")  # 非攻略语料无截断提示
-    # 攻略语料的 .md 构建时按块截断，头部如实标注预览属性
-    panel._show_corpus_meta("武将攻略")
-    assert len(opened) == 2
-    assert opened[1].note_label.text().startswith("⚠ 本语料正文为前 150 字预览")
+    assert not hasattr(dialog, "note_label")  # 查看器不再带警示行
     panel.close()
 
 
@@ -704,6 +700,79 @@ def test_index_meta_opens_viewer(tmp_path: Path, monkeypatch) -> None:
     assert len(opened) == 1
     assert "状态：最新" in opened[0].meta_label.text()
     assert "data_level0.bin" in opened[0].body.toPlainText()
+    panel.close()
+
+
+def _fake_validity(monkeypatch, *, outdated: bool = False) -> list[dict]:
+    """拦截语料有效性判定页：记录 (root, 初始语料类型)，exec 不真正模态。"""
+    opened: list[dict] = []
+
+    class _FakeDialog:
+        def __init__(self, root, parent=None, *, kind="guide"):
+            self.index_outdated = outdated
+            opened.append({"root": root, "kind": kind})
+
+        def resize(self, *_args) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr(rag_panel, "CorpusValidityDialog", _FakeDialog)
+    return opened
+
+
+def test_validity_corpus_rows_open_validity_dialog(tmp_path: Path, monkeypatch) -> None:
+    """左栏「武将攻略」「组合语料」改开判定页（入口只决定初始语料类型），不再弹只读查看器。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = _panel(root)
+    viewers = _capture_viewer(monkeypatch)
+    opened = _fake_validity(monkeypatch)
+    panel._show_corpus_meta("武将攻略")
+    panel._show_corpus_meta("组合语料")
+    assert opened == [{"root": root, "kind": "guide"}, {"root": root, "kind": "combo"}]
+    assert viewers == []  # 其余只读语料仍走查看器（见 test_corpus_meta_opens_content_viewer）
+    panel.close()
+
+
+def test_validity_issue_jumps_to_dialog_with_matching_kind(tmp_path: Path, monkeypatch) -> None:
+    """审计横幅两类待判定条目「去判定」：按条目语料类型打开判定页。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    opened = _fake_validity(monkeypatch)
+    for kind, tab in (("guide", "武将攻略"), ("combo", "组合语料")):
+        issue = AuditIssue(kind=f"{kind}_validity_pending", message="x", target_tab=tab)
+        assert panel._ISSUE_BUTTON_TEXT[issue.kind] == "去判定"
+        panel._jump_to_issue(issue)
+    assert [item["kind"] for item in opened] == ["guide", "combo"]
+    panel.close()
+
+
+def test_open_validity_prompts_index_rebuild_only_when_outdated(tmp_path: Path, monkeypatch) -> None:
+    """只有判定改变了注入状态才询问重建向量索引：选是走现有重建流程，选否/无变化只刷新。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    rebuilt: list[int] = []
+    refreshed: list[int] = []
+    monkeypatch.setattr(panel, "_run_index", lambda: rebuilt.append(1))
+    monkeypatch.setattr(panel, "refresh", lambda: refreshed.append(1))
+    asked: list[str] = []
+    answers = iter([QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda _p, _t, text, *_a, **_k: asked.append(text) or next(answers))
+
+    _fake_validity(monkeypatch, outdated=True)
+    panel._open_validity("guide")
+    assert rebuilt == [1] and refreshed == []  # 选是：重建结束后由 _on_finished 统一刷新
+    panel._open_validity("guide")
+    assert rebuilt == [1] and refreshed == [1]  # 选否：只刷新，左栏「向量索引」仍显示待同步
+    assert len(asked) == 2 and "重建向量索引" in asked[0]
+
+    _fake_validity(monkeypatch, outdated=False)
+    panel._open_validity("guide")
+    assert len(asked) == 2 and refreshed == [1, 1]  # 无注入状态变化：不询问
     panel.close()
 
 

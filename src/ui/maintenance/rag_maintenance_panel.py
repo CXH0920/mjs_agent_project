@@ -6,7 +6,8 @@
 （复用现有 5 个面板）+ 底部折叠执行日志。本面板只保留业务逻辑：语料与索引
 状态计算、审计提示、索引精化与本地一键执行 scripts/maintain_rag.py /
 src.rag.indexer（ScriptRunner，实时输出日志；面板只显示当前执行，历史留
-内存快照经下拉弹窗回看）、只读语料内容查看（readonly_viewer_dialog）。
+内存快照经下拉弹窗回看）、只读语料内容查看（readonly_viewer_dialog）、攻略/配队
+语料的有效性判定页入口（corpus_validity_dialog）。
 """
 
 from __future__ import annotations
@@ -36,11 +37,13 @@ from src.business.rag.corpus_freshness import (  # noqa: F401 — re-export，�
     index_state,
     task_states,
 )
+from src.business.rag.corpus_validity_service import KIND_COMBO, KIND_GUIDE
 from src.business.rag.hero_brief import load_hero_briefs
 from src.business.rag.refinement_service import list_pending
 from src.business.rag.task_defs import TASKS as _RAG_TASKS
 from src.config.env import PROJECT_ROOT
 from src.ui.maintenance.card_points_panel import CardPointsPanel
+from src.ui.maintenance.corpus_validity_dialog import CorpusValidityDialog
 from src.ui.maintenance.equip_attrs_panel import EquipAttrsPanel
 from src.ui.maintenance.hero_classification_panel import HeroClassificationPanel
 from src.ui.maintenance.index_refinement_dialog import IndexRefinementDialog
@@ -83,6 +86,8 @@ READONLY_CORPUS_ITEMS: list[tuple[str, str]] = [
     ("武将攻略", "武将攻略语料"),
 ]
 READONLY_TASK_BY_KEY = dict(READONLY_CORPUS_ITEMS)
+# 进有效性判定页（兼顾浏览）的只读语料：左栏项 key（= 审计条目 target_tab）→ 判定页初始语料类型
+VALIDITY_KIND_BY_KEY = {"武将攻略": KIND_GUIDE, "组合语料": KIND_COMBO}
 
 PYTHON = sys.executable
 
@@ -330,6 +335,8 @@ class RagMaintenancePanel(QWidget):
         "curated_stale_possible": "去复核",
         "card_curated_stale": "去复核",
         "rule_doc_triage_backlog": "去分诊",
+        "guide_validity_pending": "去判定",
+        "combo_validity_pending": "去判定",
     }
     # 时效类条目 → 索引精化「待复核」范围的起始定位级别（命中的 level）
     _STALE_REVIEW_LEVELS = {
@@ -397,6 +404,10 @@ class RagMaintenancePanel(QWidget):
             # 时效类条目同入索引精化「待复核」范围并定位到该类第一条；待精化条目普通打开
             self._open_refinement(review_level)
             return
+        validity_kind = VALIDITY_KIND_BY_KEY.get(issue.target_tab)
+        if validity_kind and issue.kind == f"{validity_kind}_validity_pending":
+            self._open_validity(validity_kind)  # 横幅「去判定」：按条目语料类型打开判定页
+            return
         if not issue.target_tab:
             return
         key = issue.target_tab.removesuffix("维护")
@@ -416,6 +427,10 @@ class RagMaintenancePanel(QWidget):
         if key == INDEX_TASK_NAME:
             self._show_index_meta()
             return
+        if key in VALIDITY_KIND_BY_KEY:
+            # 攻略/配队语料进有效性判定页（兼顾浏览），不再弹只读内容查看器
+            self._open_validity(VALIDITY_KIND_BY_KEY[key])
+            return
         row = self._task_rows.get(READONLY_TASK_BY_KEY.get(key, ""))
         if row is None:
             return
@@ -429,21 +444,20 @@ class RagMaintenancePanel(QWidget):
                 built = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(path.stat().st_mtime))
                 break
         count = "—" if row["count"] is None else str(row["count"])
-        body, note, body_meta = self._load_corpus_text(row, key)
+        body, body_meta = self._load_corpus_text(row)
         meta_text = (
             f"任务：{row['name']}｜状态：{row['status']}｜输出块数：{count}（期望 {expect_text}）\n"
             f"来源文件：{'、'.join(row['sources'])}\n"
             f"上次构建：{built or '尚未构建'}{body_meta}"
         )
         dialog = ReadonlyViewerDialog(
-            f"语料内容 · {key}", row["name"], meta_text, body, note=note, parent=self)
+            f"语料内容 · {key}", row["name"], meta_text, body, parent=self)
         dialog.exec()
 
-    def _load_corpus_text(self, row: dict, key: str) -> tuple[str, str, str]:
+    def _load_corpus_text(self, row: dict) -> tuple[str, str]:
         """读语料正文：优先同名 .md 伴文件（与 json 同次构建生成），缺失降级 json 摘要。
 
-        返回 (body, note, body_meta)；武将攻略语料的 .md 构建时按块截断至 150 字
-        （build_guide_corpus.py），如实标注不冒充全量。
+        返回 (body, body_meta)。
         """
         rel = row["outputs"][0]
         md_path = self._root / CORPUS_DIR / (rel.rsplit(".", 1)[0] + ".md")
@@ -451,23 +465,22 @@ class RagMaintenancePanel(QWidget):
             body = md_path.read_text(encoding="utf-8")
         except OSError:
             return self._summarize_corpus_json(rel)
-        note = "本语料正文为前 150 字预览（构建时截断），完整内容见同名 json" if key == "武将攻略" else ""
-        return body, note, f"\n正文：{len(body)} 字符（{md_path.name}）"
+        return body, f"\n正文：{len(body)} 字符（{md_path.name}）"
 
-    def _summarize_corpus_json(self, rel: str) -> tuple[str, str, str]:
+    def _summarize_corpus_json(self, rel: str) -> tuple[str, str]:
         """.md 伴文件缺失/不可读时的降级：json 前 50 块的 block_id 摘要。"""
         path = self._root / CORPUS_DIR / rel
         try:
             blocks = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
-            return f"（正文不可读：{error}）", "", "\n正文：读取失败"
+            return f"（正文不可读：{error}）", "\n正文：读取失败"
         lines = [
             f"{block.get('block_id', '?')}｜"
             f"{block.get('name') or block.get('hero') or block.get('skill') or ''}"
             for block in blocks[:50] if isinstance(block, dict)
         ]
         body = "\n".join(lines) or "（语料为空）"
-        return body, "", "\n正文：json 前 50 块摘要（.md 伴文件缺失）"
+        return body, "\n正文：json 前 50 块摘要（.md 伴文件缺失）"
 
     def _show_index_meta(self) -> None:
         """向量索引左栏行点击：弹索引元信息与段目录文件清单。"""
@@ -510,6 +523,27 @@ class RagMaintenancePanel(QWidget):
         # 撑大（感知为"小窗一闪再变大"）；按主窗口大小预置尺寸，一次到位不跳变
         dialog.resize(self.window().size())
         dialog.exec()
+        self.refresh()
+
+    def _open_validity(self, kind: str) -> None:
+        """打开语料有效性判定页（左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口）。
+
+        判定写的是语料里的版本戳：按武将召回与关键词兜底路径已随写盘作废缓存；向量
+        检索读的是索引内存储的版本戳，需重建向量索引才生效——关闭时若本次有判定
+        改变了检索版本戳，询问一次是否现在重建（选否则左栏「向量索引」仍显示待同步）。
+        """
+        dialog = CorpusValidityDialog(self._root, self, kind=kind)
+        # 与索引精化同款：按主窗口大小预置尺寸，否则工作台最小尺寸会把小窗撑到整屏
+        dialog.resize(self.window().size())
+        dialog.exec()
+        if dialog.index_outdated and QMessageBox.question(
+                self, "重建向量索引",
+                "本次判定改变了语料的注入状态，需重建向量索引后才对向量检索生效"
+                "（分钟级）。现在重建？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            self._run_index()  # 结束后由 _on_finished 统一 refresh
+            return
         self.refresh()
 
     def _open_diagnostic(self) -> None:

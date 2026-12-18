@@ -1004,7 +1004,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 对回语料块并展示复核依据
     # 615 → 626：元规则分诊欠账条目（横幅「N 条武将数据变更未分诊」，统计在
     # rule_doc_triage_service.triage_backlog，此处只做条目装配）
-    "business/rag/audit_service.py": 626,
+    # 626 → 642：语料有效性待判定条目（攻略 / 配队两类，统计在
+    # corpus_validity_service.pending_validity，此处同样只做条目装配）
+    "business/rag/audit_service.py": 642,
     # 首次入册（实测 548 越过 500 绊线）：向量索引新鲜度（index_state 判定 +
     # 左栏第 11 项 ↻ 分派 _run_index，P0-1）与审计横幅展开/收起（P1-3）——
     # 两者均为本面板既有职责（语料状态计算与审计提示）的自然延伸
@@ -1014,7 +1016,7 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # readonly_viewer_dialog.py；706 → 723：审计时效跳转携带结构化命中定位
     # （P1-1，_open_refinement(focus) + 搜索词提取）
     # 641 → 645：分诊欠账「去分诊」按钮文案与跳转（切元规则母本并定位提案工作台）
-    "ui/maintenance/rag_maintenance_panel.py": 645,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除
+    "ui/maintenance/rag_maintenance_panel.py": 679,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）
     # 首次入册（实测 505 越过 500 绊线）：公告检查失败的收尾不再用空占位 diff 覆盖上次
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处

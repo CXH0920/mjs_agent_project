@@ -1,0 +1,111 @@
+# -*- coding: utf-8 -*-
+"""语料有效性判定页的渲染词汇表：状态文案与颜色、类型标签、总览与说明文案、判定证据 HTML。
+
+对话框与 ValidityListPane / ValidityDetailPane 共用，避免 pane 反向 import 对话框模块。
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from html import escape
+
+from src.business.rag.corpus_validity_service import (
+    KIND_COMBO,
+    KIND_GUIDE,
+    STATUS_INVALID,
+    STATUS_PENDING,
+    STATUS_VALID,
+    ValidityUnit,
+    pending_counts,
+)
+from src.ui.shared.rich_diff import build_diff_rows, rows_to_html
+from src.ui.shared.style import (
+    DANGER,
+    MUTED_TEXT,
+    SUCCESS,
+    TONE_DANGER,
+    TONE_NEUTRAL,
+    TONE_SUCCESS,
+    TONE_WARNING,
+    WARNING,
+)
+
+# 语料类型：(kind, 展示名)；顺序即类型切换按钮顺序
+KIND_LABELS = ((KIND_GUIDE, "武将攻略"), (KIND_COMBO, "组合语料"))
+UNIT_NOUN = {KIND_GUIDE: "个武将", KIND_COMBO: "对"}
+
+# 状态筛选：全部 / 待判定 / 已确认有效 / 已失效（all 为筛选专用值，不是块状态）
+STATUS_FILTERS = (("all", "全部"), (STATUS_PENDING, "待判定"),
+                  (STATUS_VALID, "已确认有效"), (STATUS_INVALID, "已失效"))
+
+# 「已确认有效」= 非待判定且非失效：含基线后无调整、未经人工确认的条目
+STATUS_TEXT = {STATUS_PENDING: "⚠ 待判定", STATUS_VALID: "✓ 有效", STATUS_INVALID: "✕ 已失效"}
+STATUS_COLOR = {STATUS_PENDING: WARNING, STATUS_VALID: SUCCESS, STATUS_INVALID: DANGER}
+STATUS_TONE = {STATUS_PENDING: TONE_WARNING, STATUS_VALID: TONE_SUCCESS, STATUS_INVALID: TONE_DANGER}
+
+
+def short_date(date: str) -> str:
+    """YYYY-MM-DD → MM-DD（省略年份，压进固定列宽）；其他长度原样返回。"""
+    return date[5:] if len(date) == 10 else date
+
+
+def detail_text(unit: ValidityUnit) -> str:
+    """清单「说明」列：待判定显示基线与最近调整，已判定显示判定日期。"""
+    if unit.status == STATUS_PENDING:
+        return f"基线 {short_date(unit.baseline)} · 调整 {short_date(unit.last_change)}"
+    if unit.reviewed_at:
+        label = "确认" if unit.status == STATUS_VALID else "失效"
+        return f"{label} {short_date(unit.reviewed_at)}"
+    return "基线内无调整" if unit.status == STATUS_VALID else "—"
+
+
+def overview_text(units: Iterable[ValidityUnit]) -> str:
+    """总览文案：待判定 N（攻略 x 个武将 · 配队 y 对）· 已判定 Z。"""
+    units = list(units)
+    pending = pending_counts(units)
+    judged = sum(1 for unit in units if unit.reviewed_at)
+    return (f"待判定 {sum(pending.values())}"
+            f"（攻略 {pending[KIND_GUIDE]} 个武将 · 配队 {pending[KIND_COMBO]} 对）· 已判定 {judged}")
+
+
+def banner(unit: ValidityUnit) -> tuple[str, str, str]:
+    """详情页基线横幅：(标题, 说明, 色调)——让判定依据一眼可见。"""
+    note = f"：{unit.note}" if unit.note else ""
+    if unit.status == STATUS_PENDING:
+        return ("基线之后有官方调整，请对照判断内容是否仍有效",
+                f"基线 {unit.baseline} · 最近调整 {unit.last_change} · 共 {len(unit.changes)} 次调整",
+                TONE_WARNING)
+    if unit.status == STATUS_INVALID:
+        return "已人工判定失效，不再注入 RAG", f"判定于 {unit.reviewed_at}{note}", TONE_DANGER
+    if unit.reviewed_at:
+        return "已人工确认有效", f"确认于 {unit.reviewed_at}，之后无新调整{note}", TONE_SUCCESS
+    return "基线之后无官方调整", f"基线 {unit.baseline}", TONE_NEUTRAL
+
+
+def evidence_html(unit: ValidityUnit) -> str:
+    """判定证据 HTML：逐次官方调整（日期·类型·公告标题）+ 各技能修改前后的字符级对比。
+
+    公告来源的技能条目有修改前/后全文，出字符级差异（同索引精化待复核）；A 类快照
+    只有文字说明时出说明行。配队的调整按武将名标注（两武将任一的调整都会触发）。
+    """
+    parts: list[str] = []
+    for change in unit.changes:
+        head = f"<b>{escape(short_date(change.date))} · {escape(change.change_type)}</b>"
+        extras = []
+        if unit.kind == KIND_COMBO and change.hero:
+            extras.append(escape(change.hero))
+        if change.title:
+            extras.append(f"公告《{escape(change.title)}》")
+        if extras:
+            head += f' <span style="color: {MUTED_TEXT};">{"　".join(extras)}</span>'
+        parts.append(f'<div style="margin-top: 8px;">{head}</div>')
+        if change.note and not change.skills:
+            parts.append(f'<div style="color: {MUTED_TEXT};">{escape(change.note)}</div>')
+        for skill in change.skills:
+            name = escape(skill["skill"]) or "（公告未注明技能）"
+            if skill["before"] and skill["after"]:
+                parts.append(f'<div style="margin-top: 4px;">{name}</div>')
+                parts.append(rows_to_html(build_diff_rows(skill["before"], skill["after"])))
+            else:
+                parts.append(f'<div style="margin-top: 4px;">{name}：{escape(skill["note"])}</div>')
+    return "".join(parts)

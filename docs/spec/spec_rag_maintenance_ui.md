@@ -78,3 +78,57 @@
 - 分层：`src/business/rag/retrieval_diagnostic.py`（纯 dict 输出 + worker）、
   `src/ui/maintenance/retrieval_diagnostic_dialog.py`（渲染）；UI 不直连 `src/rag`
   （importlinter ui-not-infra 分层收口方向）。
+
+## 七、语料有效性判定（2026-12-17 新增）
+
+- **背景**：武将攻略（357 块 / 45 武将）与配队（组合语料 509 块 / 505 武将对）按历史版本撰写，
+  官方调整后是否仍有效此前无人确认。武将语料技能块与卡牌语料已有「索引精化·待复核」判定流，
+  本节补齐攻略 / 配队的人工确认层。
+- **入口**：知识库维护左栏「语料与索引」下的「武将攻略」「组合语料」两项（原只读内容查看器
+  弹窗取消），以及审计横幅 `guide_validity_pending`（攻略语料待判定 N 个武将）/
+  `combo_validity_pending`（配队语料待判定 N 对）的「去判定」。三类入口打开同一个判定页，
+  入口只决定初始语料类型；其余只读语料与向量索引的内容查看器不变。
+- **判定单元与口径**：攻略按武将组（该武将全部块）、配队按武将对（含按曲拆的 `_1..4` 块）。
+  **待判定为运行时推导、不落盘**——单元内任一非失效块的相关武将在「基线日期」之后出现官方
+  调整即待判定；基线 = 内容基线（攻略块 `as_of` / 配对 `pub_date`，无发布日期取
+  `CORPUS_BASE_DATE`=2026-08-28）与最近一次人工判定日期的较晚者。登场「新增」事件不触发
+  （与攻略自动过时口径一致，`hero_timeline.adjustments_after`）。判「失效」为终态，之后的调整
+  不再触发，只能人工翻案。
+- **状态与筛选**：待判定 / 已确认有效（= 非待判定且非失效，含基线后无调整、未经人工确认的
+  条目）/ 已失效。默认筛选「全部」，排序待判定在前（最近调整越新越靠前）、其余按名称。
+  任意条目（不限于待判定）都可判定。
+- **对话框布局**（最小 1160×720，打开时按主窗口大小预置；objectName 复用 `indexRefine*`
+  样式钩子，零新增 QSS）：
+  - A 总览条：进度条「已判定 x/y」（两份语料合计，无待判定变绿）+ 统计文字
+    「待判定 N（攻略 x 个武将 · 配队 y 对）· 已判定 Z」+「下一条待判定 ▸」（可见清单内有
+    待判定才显示，环形定位）+ 语料类型切换（武将攻略 / 组合语料，右对齐）。
+  - B 清单区（`ValidityListPane`）：搜索框（名称 / 正文关键词，250ms 防抖）+ 武将下拉
+    （配队按武将名匹配任一武将）+ 状态筛选（全部 / 待判定 / 已确认有效 / 已失效）；
+    3 列表格（名称 / 说明 / 状态），列宽固定。说明列：待判定=「基线 MM-DD · 调整 MM-DD」、
+    已判定=「确认|失效 MM-DD」、其余=「基线内无调整」。
+  - C 详情区（`ValidityDetailPane`）：条目头（名称 + 状态徽标 + 块数 + 首个 block_id）→
+    基线横幅（待判定=基线与最近调整、调整次数；已失效=判定日期与备注；已确认有效=确认日期；
+    无调整=基线）→ 判定证据（逐次官方调整：日期·类型·公告标题 + 各技能修改前后的字符级
+    差异，复用 `rich_diff`；仅有文字说明时出说明行；限高可滚动）→ 语料正文（攻略逐块
+    「章节 + 正文」、配队「来源 / 曲名 + 亮点 / 深解」，附块级判定与自动过时提示）→
+    操作行（备注输入（可选）+ 判定有效（唯一 PRIMARY）+ 判定失效（DANGER））。
+  - D 底部：仅「关闭」。
+- **判定写回**（`corpus_validity_service.judge_validity`）：写单元内全部块的
+  `validity={verdict, reviewed_at, note, content_md5}`；失效另写 `is_current="false"` +
+  `staleness_reason="人工判定失效(日期)[：备注]"`，有效写 `is_current="true"` 并清除自动过时的
+  `staleness_reason` / `staleness_hint`。写前 `snapshot_to_backups`（`data/rag_corpus/backups/`），
+  `atomic_write_json(indent=1)`；失败不改内存、弹「判定未写入」。判失效需二次确认；成功后
+  重载快照、toast、自动跳到下一条待判定（判定前先记下，重载后定位）。
+- **下游效果**：`is_current` 变化的块（失效排除 / 翻案恢复）写盘后即作废进程内 Retriever
+  单例（`rag_prompt.reset_retriever`）——按武将召回与关键词兜底路径下次生成即生效；向量检索
+  读的是索引内版本戳，需重建向量索引——关闭判定页时若本次有版本戳变化，询问「是否现在重建
+  向量索引」，选是走现有重建流程（底部日志实时输出），选否则左栏「向量索引」仍显示待同步。
+  仅确认有效而块本就在注入中时，不询问、不作废缓存。
+- **重建存活**：`build_guide_corpus.py` 把旧块 `validity` 传入 `stamp_guide_block`（正文指纹
+  相同才沿用；沿用后比较基线取 `max(as_of, reviewed_at)`，人工确认过有效的块不再被旧调整自动
+  打回过时）；`build_combo_corpus.py` 经 `stamp_combo_block` 给组合块记 `content_md5`（内容
+  字段 md5）并沿用旧块判定。正文变化的块判定作废，回到按日期推导的状态。
+- **不覆盖**：武将语料技能块与卡牌语料的既有精化流；不联动重新抓取 / 重写；不做批量判定。
+- **配套测试**：`tests/test_corpus_validity_service.py` / `tests/test_corpus_validity_dialog.py` /
+  `tests/test_hero_timeline.py`（判定绑定与优先级）/ `tests/test_rag_maintenance_panel.py`
+  （入口与重建询问）/ `tests/test_audit_service.py`（两类条目）。

@@ -206,3 +206,44 @@ def test_audit_summary_no_stale_hero_corpus_when_in_sync(tmp_path: Path) -> None
         {"block_id": "hero_1_skill_奸雄", "hero": "曹操", "skill": "奸雄", "description": "描述"},
     ])
     assert not any(i.kind == "hero_corpus_stale" for i in audit_summary(root))
+
+
+# ---------------------------------------------------------------------------
+# 语料有效性待判定：攻略/配队在基线后有官方调整，等人工确认
+# ---------------------------------------------------------------------------
+
+def test_validity_pending_issues_follow_corpus_and_timeline(tmp_path: Path) -> None:
+    root = _make_root(tmp_path / "proj", [{"id": 1, "name": "曹操"}, {"id": 2, "name": "刘备"}])
+    _write(root / "data" / "mjs_adjustments.json", {"events": [
+        {"date": "2026-09-10", "hero": "曹操", "change_type": "增强",
+         "skills": [{"skill": "奸雄", "change": "手牌上限+1"}], "source": "init"},
+    ]})
+    _write(root / "data" / "rag_corpus" / "武将攻略RAG语料.json", [
+        {"block_id": "guide_曹操_1", "hero": "曹操", "text": "攻略", "as_of": "2026-08-28"},
+        {"block_id": "guide_刘备_1", "hero": "刘备", "text": "攻略", "as_of": "2026-08-28"},
+    ])
+    _write(root / "data" / "rag_corpus" / "组合RAG语料.json", [
+        {"block_id": "combo_刘备_曹操", "hero_a": "刘备", "hero_b": "曹操", "pub_date": "2026-09-01"},
+    ])
+    issues = {issue.kind: issue for issue in audit_summary(root)}
+    assert "audit_self_failed" not in issues
+    assert "攻略语料待判定 1 个武将" in issues["guide_validity_pending"].message
+    assert issues["guide_validity_pending"].target_tab == "武将攻略"  # 左栏项 key，点击打开判定页
+    assert "配队语料待判定 1 对" in issues["combo_validity_pending"].message
+    assert issues["combo_validity_pending"].target_tab == "组合语料"
+
+
+def test_validity_pending_issues_absent_without_corpus_or_triggers(tmp_path: Path) -> None:
+    root = _make_root(tmp_path / "proj", [{"id": 1, "name": "曹操"}])
+    kinds = [issue.kind for issue in audit_summary(root)]
+    assert not any(kind.endswith("_validity_pending") for kind in kinds)  # 语料未构建
+
+    _write(root / "data" / "mjs_adjustments.json", {"events": [
+        {"date": "2026-01-10", "hero": "曹操", "change_type": "增强",
+         "skills": [{"skill": "奸雄", "change": "手牌上限+1"}], "source": "init"},
+    ]})
+    _write(root / "data" / "rag_corpus" / "武将攻略RAG语料.json", [
+        {"block_id": "guide_曹操_1", "hero": "曹操", "text": "攻略", "as_of": "2026-08-28"},
+    ])
+    kinds = [issue.kind for issue in audit_summary(root)]
+    assert not any(kind.endswith("_validity_pending") for kind in kinds)  # 调整在基线前，不触发
