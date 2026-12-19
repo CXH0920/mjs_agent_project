@@ -110,10 +110,11 @@ def test_opens_as_maximized_window_when_too_narrow(tmp_path: Path) -> None:
 
 
 def test_reenter_reuses_instance_and_keeps_filters(tmp_path: Path) -> None:
-    """再次进入复用实例：搜索与选中保留；换一种语料类型进入是同一实例切类型。"""
+    """再次进入复用实例：搜索、清单分组与选中保留；换一种语料类型进入是同一实例切类型。"""
     host, workspace = _host(tmp_path)
     host.open_validity("combo")
     dialog = host._pages["validity"].widget
+    dialog._list_pane.mode_buttons["unit"].click()  # 按条目下按配对名搜索
     dialog._list_pane.search_edit.setText("韩信")
     dialog._list_pane.apply_filter()
     dialog.reject()  # 工作台自己的「关闭」
@@ -123,6 +124,7 @@ def test_reenter_reuses_instance_and_keeps_filters(tmp_path: Path) -> None:
     host.open_validity("combo")
     assert host._pages["validity"].widget is dialog
     assert dialog._list_pane.search_edit.text() == "韩信"
+    assert dialog._list_pane.mode_buttons["unit"].isChecked()  # 点过的分组不回落到默认
     assert _labels(dialog) and all("韩信" in label for label in _labels(dialog))
     assert workspace.stack.currentWidget() is host._pages["validity"].scroll
 
@@ -154,6 +156,7 @@ def test_zoom_toggle_moves_same_instance(tmp_path: Path) -> None:
     host.open_validity("combo")
     page = host._pages["validity"]
     page.widget._splitter.setSizes([480, 200])  # 用户拖过的比例
+    page.widget._list_pane.mode_buttons["unit"].click()  # 按条目下选中配对
     page.widget._select_label("如姬 + 韩信")
 
     host.toggle_zoom()

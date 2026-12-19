@@ -8,7 +8,9 @@
 - 人工判定写在语料块的 validity 字段并绑定正文指纹：重建后文本未变沿用、变了作废
   （build 脚本经 hero_timeline.stamp_guide_block / stamp_combo_block 沿用）。失效同时
   写 is_current=false，复用检索层既有的版本过滤排除注入；
-- 登场「新增」事件不触发待判定（hero_timeline.adjustments_after）。
+- 登场「新增」事件不触发待判定（hero_timeline.adjustments_after）；
+- 只改标点 / 空白的措辞级调整同样不触发（hero_timeline.is_wording_only），单列在
+  条目的 exempt_changes 里，供判定页说明「另有几次调整已自动豁免」。
 
 纯函数、无 Qt：判定页（corpus_validity_dialog）与审计横幅（audit_service）共用。
 """
@@ -18,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -30,6 +32,7 @@ from src.data.hero_timeline import (
     combo_content_md5,
     guide_content_md5,
     load_timeline,
+    split_wording_only,
     stamp_validity,
 )
 from src.data.json_repository import atomic_write_json, snapshot_to_backups
@@ -96,6 +99,49 @@ class ValidityUnit:
     reviewed_at: str = ""  # 组内全部块绑定同一判定时的判定日期，否则为空
     note: str = ""
     meta: dict = field(default_factory=dict)  # 配队附带信息：pub_date / bv / source_md
+    exempt_changes: tuple[ValidityChange, ...] = ()  # 基线后的措辞级调整：已自动豁免，只作说明
+
+
+@dataclass(frozen=True)
+class HeroGroup:
+    """按被调整武将归并的待判定单元：一名武将的调整触发的全部条目一起看。
+
+    清单区的读取接口与 ValidityUnit 对齐（label / heroes / status / blocks），
+    「按武将」行直接复用清单的筛选与搜索。
+    """
+
+    hero: str
+    units: tuple[ValidityUnit, ...]  # 该武将的调整触发的待判定单元（清单序）
+    changes: tuple[ValidityChange, ...]  # 该武将的调整：证据在武将详情只展示一次
+    status: str = field(default=STATUS_PENDING, init=False)
+
+    @property
+    def label(self) -> str:
+        return self.hero
+
+    @property
+    def heroes(self) -> tuple[str, ...]:
+        return (self.hero,)
+
+    @property
+    def blocks(self) -> tuple[ValidityBlock, ...]:
+        return tuple(block for unit in self.units for block in unit.blocks)
+
+    @property
+    def last_change(self) -> str:
+        """该武将最近一次调整日期（清单排序依据）。"""
+        return max((change.date for change in self.changes), default="")
+
+    @property
+    def whole(self) -> tuple[ValidityUnit, ...]:
+        """只由该武将的调整触发的单元：可整将判定有效。"""
+        return tuple(unit for unit in self.units
+                     if all(change.hero == self.hero for change in unit.changes))
+
+    @property
+    def mixed(self) -> tuple[ValidityUnit, ...]:
+        """另有其他武将的调整触发的单元：整将判定不覆盖，需逐条确认。"""
+        return tuple(unit for unit in self.units if unit not in self.whole)
 
 
 # ---------------------------------------------------------------
@@ -121,21 +167,24 @@ def _content_baseline(block: dict, kind: str) -> str:
 
 
 def _assess(block: dict, heroes: list[str], kind: str,
-            events_by_hero: dict[str, list[dict]]) -> tuple[str, str, list[dict]]:
-    """块状态与触发事件（与 hero_timeline.stamp_guide_block 同规），返回 (状态, 内容基线, 触发事件)。
+            events_by_hero: dict[str, list[dict]]) -> tuple[str, str, list[dict], list[dict]]:
+    """块状态与触发事件（与 hero_timeline.stamp_guide_block 同规），返回
+    (状态, 内容基线, 触发事件, 措辞级调整)。
 
     判失效的块恒为失效；其余块以「内容基线与最近有效判定日期的较晚者」为基线，
-    任一相关武将在基线之后有调整即待判定。
+    任一相关武将在基线之后有调整即待判定。只改标点 / 空白的措辞级调整不作依据
+    （与 adjustments_after 的默认口径一致），单列出来供判定页留痕。
     """
     baseline = _content_baseline(block, kind)
     validity = block_validity(block)
     if validity:
         if validity["verdict"] == "invalid":
-            return STATUS_INVALID, baseline, []
+            return STATUS_INVALID, baseline, [], []
         baseline = max(baseline, str(validity.get("reviewed_at") or ""))
-    triggers = [event for hero in heroes for event in events_by_hero.get(hero, ())
-                if str(event.get("date") or "") > baseline]
-    return (STATUS_PENDING if triggers else STATUS_VALID), baseline, triggers
+    after = [event for hero in heroes for event in events_by_hero.get(hero, ())
+             if str(event.get("date") or "") > baseline]
+    triggers, exempt = split_wording_only(after)
+    return (STATUS_PENDING if triggers else STATUS_VALID), baseline, triggers, exempt
 
 
 def _block_view(block: dict, kind: str, status: str, baseline: str,
@@ -182,22 +231,31 @@ def _change_view(event: dict) -> ValidityChange:
         note=str(event.get("note") or ""), skills=tuple(skills))
 
 
+def _unique_events(group: list[tuple], column: int) -> list[dict]:
+    """合并组内各块的第 column 列事件，按日期升序。
+
+    同一武将的多个块被同一事件触发只列一次。
+    """
+    seen: set[int] = set()
+    events: list[dict] = []
+    for row in group:
+        for event in row[column]:
+            if id(event) not in seen:
+                seen.add(id(event))
+                events.append(event)
+    events.sort(key=lambda event: (str(event.get("date") or ""), str(event.get("hero") or "")))
+    return events
+
+
 def _build_unit(kind: str, label: str, heroes: list[str],
-                group: list[tuple[dict, ValidityBlock, list[dict]]]) -> ValidityUnit:
-    views = [view for _, view, _ in group]
+                group: list[tuple[dict, ValidityBlock, list[dict], list[dict]]]) -> ValidityUnit:
+    views = [view for _, view, _, _ in group]
     statuses = {view.status for view in views}
     if statuses == {STATUS_INVALID}:
         status = STATUS_INVALID
     else:
         status = STATUS_PENDING if STATUS_PENDING in statuses else STATUS_VALID
-    changes: list[dict] = []
-    seen: set[int] = set()
-    for _, _, triggers in group:
-        for event in triggers:
-            if id(event) not in seen:  # 同一武将的多个块被同一事件触发只列一次
-                seen.add(id(event))
-                changes.append(event)
-    changes.sort(key=lambda event: (str(event.get("date") or ""), str(event.get("hero") or "")))
+    changes = _unique_events(group, 2)
     # 组内全部块绑定同一判定才算已判定：文本变化使部分块判定作废时不算
     judged = (views[0] if all(view.verdict for view in views)
               and len({(view.verdict, view.reviewed_at) for view in views}) == 1 else None)
@@ -214,12 +272,13 @@ def _build_unit(kind: str, label: str, heroes: list[str],
         reviewed_at=judged.reviewed_at if judged else "",
         note=next((view.note for view in views if view.note), "") if judged else "",
         meta=meta,
+        exempt_changes=tuple(_change_view(event) for event in _unique_events(group, 3)),
     )
 
 
 def _group_units(blocks: list[dict], kind: str,
                  events_by_hero: dict[str, list[dict]]) -> list[ValidityUnit]:
-    groups: dict[tuple[str, ...], list[tuple[dict, ValidityBlock, list[dict]]]] = {}
+    groups: dict[tuple[str, ...], list[tuple[dict, ValidityBlock, list[dict], list[dict]]]] = {}
     for block in blocks:
         if kind == KIND_GUIDE:
             heroes = [str(block.get("hero") or "")]
@@ -227,10 +286,10 @@ def _group_units(blocks: list[dict], kind: str,
             heroes = sorted({str(block.get("hero_a") or ""), str(block.get("hero_b") or "")})
         if not all(heroes):
             continue  # 畸形块（缺武将名）无从判定
-        status, baseline, triggers = _assess(block, heroes, kind, events_by_hero)
+        status, baseline, triggers, exempt = _assess(block, heroes, kind, events_by_hero)
         validity = block_validity(block)
         groups.setdefault(tuple(heroes), []).append(
-            (block, _block_view(block, kind, status, baseline, validity), triggers))
+            (block, _block_view(block, kind, status, baseline, validity), triggers, exempt))
     label_of = {heroes: " + ".join(heroes) if kind == KIND_COMBO else heroes[0]
                 for heroes in groups}
     return [_build_unit(kind, label_of[heroes], list(heroes), group)
@@ -242,8 +301,10 @@ def load_validity(root: Path) -> list[ValidityUnit]:
     root = Path(root)
     timeline = load_timeline(root / "data" / "mjs_adjustments.json")
     events = [event for event in timeline.get("events") or [] if isinstance(event, dict)]
+    # 措辞级调整一并取回：_assess 按基线筛出后与实质调整分列，不留痕就说不清为何不触发
     events_by_hero = {str(event.get("hero") or ""):
-                      adjustments_after(str(event.get("hero") or ""), "", timeline) for event in events}
+                      adjustments_after(str(event.get("hero") or ""), "", timeline,
+                                        keep_wording_only=True) for event in events}
     units: list[ValidityUnit] = []
     for kind, file_name in CORPUS_FILES.items():
         units.extend(_group_units(_read_blocks(root / "data" / "rag_corpus" / file_name),
@@ -272,6 +333,36 @@ def sort_units(units: Iterable[ValidityUnit]) -> list[ValidityUnit]:
     return [*pending, *rest]
 
 
+def _change_key(change: ValidityChange) -> tuple:
+    """调整证据的取值键（skills 含字典、不可哈希）：同一武将的调整跨条目去重用。"""
+    return (change.hero, change.date, change.change_type, change.title, change.ref, change.note,
+            tuple((skill["skill"], skill["before"], skill["after"], skill["note"])
+                  for skill in change.skills))
+
+
+def group_units_by_hero(units: Iterable[ValidityUnit]) -> list[HeroGroup]:
+    """待判定单元按被调整武将归并（最近调整越新越靠前，同日按武将名）。
+
+    配队可能同时被两名武将的调整触发：该配对在两名武将名下都出现，但都只算
+    「需逐条确认」，不进任何一方的整将判定范围。
+    """
+    members: dict[str, list[ValidityUnit]] = {}
+    for unit in units:
+        if unit.status == STATUS_PENDING:
+            for hero in dict.fromkeys(change.hero for change in unit.changes):
+                members.setdefault(hero, []).append(unit)
+    groups: list[HeroGroup] = []
+    for hero, owned in members.items():
+        unique = {_change_key(change): change for unit in owned
+                  for change in unit.changes if change.hero == hero}
+        groups.append(HeroGroup(
+            hero=hero, units=tuple(owned),
+            changes=tuple(sorted(unique.values(), key=lambda change: change.date))))
+    groups.sort(key=lambda group: group.hero)
+    groups.sort(key=lambda group: group.last_change, reverse=True)
+    return groups
+
+
 # ---------------------------------------------------------------
 # 判定写回
 # ---------------------------------------------------------------
@@ -281,49 +372,73 @@ def _block_digest(block: dict, kind: str) -> str:
     return guide_content_md5(block) if kind == KIND_GUIDE else combo_content_md5(block)
 
 
-def judge_validity(root: Path, unit: ValidityUnit, verdict: str, note: str,
-                   today: str) -> int:
-    """把人工判定写到判定单元的全部块并原子落盘，返回检索版本戳发生变化的块数。
+def _load_targets(root: Path, units: Sequence[ValidityUnit]) -> list[tuple[Path, str, list, list]]:
+    """按语料文件读盘并定位各单元的全部块：(语料路径, 语料类型, 整份语料, 待写块)。
 
-    写前把语料快照到同目录 backups/（语料出 git 后的唯一本地回滚点，快照失败即
-    本次判定失败）；失败原样上抛，不留半写状态。validity 字段本身不进检索，只有
-    is_current 变化（失效排除 / 翻案恢复）才影响注入：此时作废进程内 Retriever
-    单例——按武将召回与关键词兜底读的是内存块索引，不作废则要到重启应用才反映
-    （向量检索路径另需重建向量索引，由调用方据返回值决定是否提示）。
+    全部文件读完且各单元的块都在才返回：批量判定时某一单元的块找不到（语料在
+    判定页打开期间被重建）整体中止，不会写了一半。
     """
-    if verdict not in VERDICTS:
-        raise ValueError(f"未知判定结论: {verdict!r}")
-    path = Path(root) / "data" / "rag_corpus" / CORPUS_FILES[unit.kind]
-    wanted = {block.block_id for block in unit.blocks}
-    expected = "false" if verdict == VERDICT_INVALID else "true"
-    with _VALIDITY_LOCK:
+    wanted: dict[str, set[str]] = {}
+    for unit in units:
+        wanted.setdefault(unit.kind, set()).update(block.block_id for block in unit.blocks)
+    plans = []
+    for kind, ids in wanted.items():
+        path = root / "data" / "rag_corpus" / CORPUS_FILES[kind]
         try:
             blocks = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as error:
             raise OSError(f"语料读取失败，未写入判定: {path}（{error}）") from error
         if not isinstance(blocks, list):
             raise OSError(f"语料结构异常，未写入判定: {path}")
-        targets = [block for block in blocks if isinstance(block, dict) and block.get("block_id") in wanted]
-        missing = wanted - {block["block_id"] for block in targets}
+        targets = [block for block in blocks if isinstance(block, dict) and block.get("block_id") in ids]
+        missing = ids - {block["block_id"] for block in targets}
         if missing:
             # 语料在判定页打开期间被重建、条目的块已不在：拒绝写入而不是写丢
             raise ValueError(f"语料中已找不到该条目的块（语料可能已重建），请关闭判定页后重试: {sorted(missing)}")
-        changed = 0
-        for block in targets:
-            changed += str(block.get("is_current") or "true") != expected
-            if not block.get("content_md5"):
-                block["content_md5"] = _block_digest(block, unit.kind)
-            validity = {"verdict": verdict, "reviewed_at": today, "note": note.strip(),
-                        "content_md5": block["content_md5"]}
-            block["validity"] = validity
-            stamp_validity(block, validity)
-        snapshot_to_backups(path)
-        atomic_write_json(path, blocks, indent=1)
-    logger.info("语料有效性判定已写入 %s: %s=%s（%d 块，检索版本戳变化 %d 块）",
-                path.name, unit.label, verdict, len(targets), changed)
-    if changed:
+        plans.append((path, kind, blocks, targets))
+    return plans
+
+
+def judge_units(root: Path, units: Sequence[ValidityUnit], verdict: str, note: str,
+                today: str) -> int:
+    """把同一人工判定写到多个判定单元的全部块并原子落盘，返回检索版本戳发生变化的块数。
+
+    写前把涉及的每个语料文件快照到同目录 backups/（语料出 git 后的唯一本地回滚点，
+    快照失败即本次判定失败）；失败原样上抛，不留半写状态。validity 字段本身不进检索，
+    只有 is_current 变化（失效排除 / 翻案恢复）才影响注入：此时作废进程内 Retriever
+    单例——按武将召回与关键词兜底读的是内存块索引，不作废则要到重启应用才反映
+    （向量检索路径另需重建向量索引，由调用方据返回值决定是否提示）。
+    """
+    if verdict not in VERDICTS:
+        raise ValueError(f"未知判定结论: {verdict!r}")
+    expected = "false" if verdict == VERDICT_INVALID else "true"
+    total = 0
+    with _VALIDITY_LOCK:
+        for path, kind, blocks, targets in _load_targets(Path(root), units):
+            changed = 0
+            for block in targets:
+                changed += str(block.get("is_current") or "true") != expected
+                if not block.get("content_md5"):
+                    block["content_md5"] = _block_digest(block, kind)
+                validity = {"verdict": verdict, "reviewed_at": today, "note": note.strip(),
+                            "content_md5": block["content_md5"]}
+                block["validity"] = validity
+                stamp_validity(block, validity)
+            snapshot_to_backups(path)
+            atomic_write_json(path, blocks, indent=1)
+            logger.info("语料有效性判定已写入 %s: %s=%s（%d 块，检索版本戳变化 %d 块）",
+                        path.name, "、".join(unit.label for unit in units if unit.kind == kind),
+                        verdict, len(targets), changed)
+            total += changed
+    if total:
         _reset_retriever_cache()
-    return changed
+    return total
+
+
+def judge_validity(root: Path, unit: ValidityUnit, verdict: str, note: str,
+                   today: str) -> int:
+    """把人工判定写到单个判定单元的全部块；写盘约定与返回值见 judge_units。"""
+    return judge_units(root, [unit], verdict, note, today)
 
 
 def _reset_retriever_cache() -> None:

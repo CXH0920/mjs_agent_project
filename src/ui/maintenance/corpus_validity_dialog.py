@@ -3,9 +3,11 @@
 
 左栏「武将攻略」「组合语料」与审计横幅的「去判定」共用入口，初始语料类型由入口
 决定。UI 结构：顶部总览条（进度 + 语料类型切换）→ 左清单区（搜索 / 武将筛选 /
-状态筛选）→ 右详情区（基线横幅 + 官方调整前后对比 + 语料正文 + 判定操作）→
-底部关闭。
+按武将或按条目 / 状态筛选）→ 右详情区（按武将看武将详情；按条目或从武将详情点进
+单条看条目详情）→ 底部关闭。
 
+清单默认按武将：待判定条目按被调整武将归并，一名武将一行，看完调整证据可把只由
+该武将触发的条目一次判有效；没有待判定时落到按条目，逐条处理与翻看判定记录。
 待判定是运行时推导（corpus_validity_service），不落盘：判「有效」把基线滚到判定
 当日并退出待判定，判「失效」写 is_current=false 排除注入，两者都可翻案。写盘由
 业务层完成，对话框只做确认、重载快照与定位下一条待判定。
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -36,20 +40,26 @@ from src.business.rag.corpus_validity_service import (
     STATUS_PENDING,
     VERDICT_INVALID,
     VERDICT_VALID,
+    HeroGroup,
     ValidityUnit,
+    group_units_by_hero,
+    judge_units,
     judge_validity,
     load_validity,
     sort_units,
 )
 from src.ui.maintenance.validity_detail_pane import ValidityDetailPane
-from src.ui.maintenance.validity_list_pane import ValidityListPane
-from src.ui.maintenance.validity_vocab import KIND_LABELS, overview_text
+from src.ui.maintenance.validity_hero_pane import ValidityHeroPane
+from src.ui.maintenance.validity_list_pane import ValidityListPane, ValidityRow
+from src.ui.maintenance.validity_vocab import KIND_LABELS, MODE_HERO, MODE_UNIT, overview_text
 from src.ui.shared.style import ROLE_GHOST, TONE_NEUTRAL, TONE_SUCCESS, set_tone, set_ui_role
 from src.ui.shared.widgets import PageHeader, show_toast
 
 logger = logging.getLogger("corpus_validity")
 
 _VERDICT_LABEL = {VERDICT_VALID: "有效", VERDICT_INVALID: "失效"}
+# 整将判定有效而用户没填备注时的默认备注：判定记录里看得出是整将判的
+_WHOLE_NOTE = "整将判定有效"
 
 
 class CorpusValidityDialog(QDialog):
@@ -62,7 +72,9 @@ class CorpusValidityDialog(QDialog):
         self._kind = kind
         self._all_units: list[ValidityUnit] = []  # 两份语料的全部条目（总览用）
         self._units: list[ValidityUnit] = []  # 当前语料类型的条目（待判定在前）
-        self._current: ValidityUnit | None = None
+        self._current: ValidityRow | None = None  # 清单选中行：按条目是条目，按武将是武将
+        self._opened_unit: ValidityUnit | None = None  # 从武将详情点进单条时，条目详情里的那条
+        self._mode_choice: str | None = None  # 用户点过的清单分组；None = 跟随默认落点
         # 本次会话有判定改变了检索版本戳（失效排除 / 翻案恢复）：向量索引需重建后
         # 才对向量检索生效。宿主监听语料目录变化后刷新并在索引落后时留「立即同步」
         # （MaintenanceWorkbenchHost），本标志保留给调用方自行判断
@@ -92,8 +104,13 @@ class CorpusValidityDialog(QDialog):
         splitter.setChildrenCollapsible(False)
         self._list_pane = ValidityListPane()
         splitter.addWidget(self._list_pane)
+        # 详情区两页：按武将看武将详情；点进单条或按条目时看条目详情
+        self._detail_stack = QStackedWidget()
+        self._hero_pane = ValidityHeroPane()
+        self._detail_stack.addWidget(self._hero_pane)
         self._detail_pane = ValidityDetailPane()
-        splitter.addWidget(self._detail_pane)
+        self._detail_stack.addWidget(self._detail_pane)
+        splitter.addWidget(self._detail_stack)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
         # 清单区 520px：名称列要容下配对名「四字武将 + 四字武将」
@@ -102,7 +119,11 @@ class CorpusValidityDialog(QDialog):
 
         self._list_pane.table.currentCellChanged.connect(lambda *_: self._on_table_selected())
         self._list_pane.filter_changed.connect(self._refresh_table)
+        self._list_pane.mode_changed.connect(self._on_mode_changed)
+        self._hero_pane.unit_requested.connect(self._open_unit)
+        self._hero_pane.judge_requested.connect(self._on_judge_group)
         self._detail_pane.judge_requested.connect(self._on_judge)
+        self._detail_pane.back_requested.connect(self._back_to_hero)
 
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -156,6 +177,13 @@ class CorpusValidityDialog(QDialog):
     def _table(self):
         return self._list_pane.table
 
+    @property
+    def _rows(self) -> list[ValidityRow]:
+        """清单行的来源：按条目 = 当前语料的全部条目；按武将 = 待判定条目按被调整武将归并。"""
+        if self._list_pane.hero_mode:
+            return group_units_by_hero(self._units)
+        return self._units
+
     # ---------------------------------------------------------------
     # 快照加载、筛选与选中
     # ---------------------------------------------------------------
@@ -180,17 +208,32 @@ class CorpusValidityDialog(QDialog):
         可能在别处被改过。类型不变时保持当前选中与输入到一半的备注；切换类型则从新清单首行开始。"""
         same = kind == self._kind
         label = self._current.label if same and self._current else None
-        note = self._detail_pane.note_edit.text()
+        note_edit = self._detail_stack.currentWidget().note_edit  # 武将详情与条目详情各有备注框
+        note = note_edit.text()
         self._set_kind(kind)
         self._reload(label)
         if same and self._current is not None and self._current.label == label:
-            self._detail_pane.note_edit.setText(note)
+            note_edit.setText(note)
 
     def _render(self, selected_label: str | None) -> None:
+        self._sync_mode()
         self._list_pane.render(
-            [unit for unit in self._units if self._list_pane.matches(unit)], selected_label)
+            [row for row in self._rows if self._list_pane.matches(row)], selected_label)
         # render 内 selectRow 在行号恰好未变时不发 currentCellChanged，这里兜底同步详情
         self._on_table_selected()
+
+    def _sync_mode(self) -> None:
+        """清单分组的落点：用户点过就按点的；没点过时有待判定按武将、没有落到按条目。"""
+        if self._mode_choice is not None:
+            return
+        wanted = MODE_HERO if any(unit.status == STATUS_PENDING for unit in self._units) else MODE_UNIT
+        if (wanted == MODE_HERO) != self._list_pane.hero_mode:
+            self._list_pane.set_mode(wanted)
+
+    def _on_mode_changed(self, mode: str) -> None:
+        self._mode_choice = mode
+        self._render(None)
+        self._update_overview()
 
     def _set_kind(self, kind: str) -> None:
         """切换语料类型（点击与程序切入共用，回写按钮选中态）。"""
@@ -206,14 +249,39 @@ class CorpusValidityDialog(QDialog):
 
     def _on_table_selected(self) -> None:
         row = self._table.currentRow()
-        visible = self._list_pane.visible_units
+        visible = self._list_pane.visible_rows
         self._current = visible[row] if 0 <= row < len(visible) else None
+        self._show_row()
+
+    def _show_row(self) -> None:
+        """按清单选中行切详情区：按武将看武将详情，按条目看条目详情。备注属于刚离开的行。"""
+        self._opened_unit = None
+        self._detail_pane.set_returnable(False)
+        if self._list_pane.hero_mode:
+            self._hero_pane.show_group(self._current)
+            self._hero_pane.clear_note()
+            self._detail_stack.setCurrentWidget(self._hero_pane)
+            return
         self._detail_pane.show_unit(self._current)
-        self._detail_pane.clear_note()  # 备注属于刚离开的条目
+        self._detail_pane.clear_note()
+        self._detail_stack.setCurrentWidget(self._detail_pane)
+
+    def _open_unit(self, unit: ValidityUnit) -> None:
+        """武将详情里点了某一条：进条目详情逐条判定（失效只能在这里判），可返回该武将。"""
+        self._opened_unit = unit
+        self._detail_pane.show_unit(unit)
+        self._detail_pane.clear_note()
+        self._detail_pane.set_returnable(True)
+        self._detail_stack.setCurrentWidget(self._detail_pane)
+
+    def _back_to_hero(self) -> None:
+        self._opened_unit = None
+        self._detail_pane.set_returnable(False)
+        self._detail_stack.setCurrentWidget(self._hero_pane)
 
     def _select_label(self, label: str) -> None:
-        for row, unit in enumerate(self._list_pane.visible_units):
-            if unit.label == label:
+        for row, item in enumerate(self._list_pane.visible_rows):
+            if item.label == label:
                 self._table.selectRow(row)
                 return
 
@@ -222,8 +290,8 @@ class CorpusValidityDialog(QDialog):
     # ---------------------------------------------------------------
     def _pending_label_after(self, row: int) -> str | None:
         """可见清单里 row 之后的下一条待判定（到尾回绕，不回到 row 自己）。"""
-        visible = self._list_pane.visible_units
-        rows = [index for index, unit in enumerate(visible) if unit.status == STATUS_PENDING]
+        visible = self._list_pane.visible_rows
+        rows = [index for index, item in enumerate(visible) if item.status == STATUS_PENDING]
         after = [index for index in rows if index > row] + [index for index in rows if index < row]
         return visible[after[0]].label if after else None
 
@@ -240,25 +308,68 @@ class CorpusValidityDialog(QDialog):
     # 判定
     # ---------------------------------------------------------------
     def _on_judge(self, verdict: str) -> None:
-        unit = self._current
-        if unit is None:
+        unit = self._opened_unit if self._opened_unit is not None else self._current
+        if not isinstance(unit, ValidityUnit):
             return
         if verdict == VERDICT_INVALID and not self._confirm_invalid(unit):
             return
-        # 判定后当前条目会离开待判定：先记下下一条，重载后定位过去
-        next_label = self._pending_label_after(self._table.currentRow())
-        try:
-            changed = judge_validity(self._root, unit, verdict, self._detail_pane.note(),
-                                     date.today().isoformat())
-        except (OSError, ValueError) as error:
-            logger.error("语料有效性判定写入失败 %s: %s", unit.label, error)
-            QMessageBox.warning(self, "判定未写入", str(error))
+        changed = self._write_judgment(unit.label, lambda: judge_validity(
+            self._root, unit, verdict, self._detail_pane.note(), date.today().isoformat()))
+        if changed is None:
             return
-        # 只有检索版本戳真的变了（失效排除 / 翻案恢复）才需要重建向量索引
         self.index_outdated = self.index_outdated or changed > 0
-        self._reload(next_label)
-        show_toast(self, "当前清单没有其他待判定条目" if next_label is None
-                   else f"已判定{_VERDICT_LABEL[verdict]}：{unit.label}")
+        # 按武将时同一名武将名下可能还有待判定：留在该武将，否则到下一条
+        owner = self._current.label if self._list_pane.hero_mode and self._current else None
+        next_label, stayed = self._reload_after_judge(owner)
+        if next_label is None and not stayed:
+            show_toast(self, "当前清单没有其他待判定条目")
+        else:
+            show_toast(self, f"已判定{_VERDICT_LABEL[verdict]}：{unit.label}")
+
+    def _on_judge_group(self, group: HeroGroup | None) -> None:
+        """整将全部判定有效：只写只由该武将的调整触发的条目，需逐条确认的原样留着。"""
+        whole = group.whole if group else ()
+        if not whole or not self._confirm_group_valid(group):
+            return
+        changed = self._write_judgment(group.hero, lambda: judge_units(
+            self._root, whole, VERDICT_VALID, self._hero_pane.note() or _WHOLE_NOTE,
+            date.today().isoformat()))
+        if changed is None:
+            return
+        self.index_outdated = self.index_outdated or changed > 0
+        next_label, stayed = self._reload_after_judge(group.hero)
+        toast = f"已整将判定有效：{group.hero}（{len(whole)} 条）"
+        if next_label is None and not stayed:
+            toast += "，当前清单没有其他待判定条目"
+        show_toast(self, toast)
+
+    def _write_judgment(self, label: str, write: Callable[[], int]) -> int | None:
+        """执行判定写盘；失败弹告警并返回 None（清单与选中都不变）。"""
+        try:
+            return write()
+        except (OSError, ValueError) as error:
+            logger.error("语料有效性判定写入失败 %s: %s", label, error)
+            QMessageBox.warning(self, "判定未写入", str(error))
+            return None
+
+    def _reload_after_judge(self, prefer_label: str | None) -> tuple[str | None, bool]:
+        """判定后重读快照并定位，返回 (下一条待判定的名称或 None, 是否仍停在 prefer_label)。
+
+        先记下环形次序里当前行之后的下一条待判定——当前行判完会离开待判定，重载后
+        按行号就找不到它了。按武将且该武将名下还有待判定就留在它那里，否则到下一条。
+        不能只看名称还在不在清单里：全部判完时清单落回按条目，刚判过的武将作为判定
+        记录仍在清单里，但它已经没有待判定了。
+        """
+        next_label = self._pending_label_after(self._table.currentRow())
+        self._reload()
+        rows = {row.label: row for row in self._list_pane.visible_rows}
+        stayed = (prefer_label is not None and self._list_pane.hero_mode
+                  and prefer_label in rows and rows[prefer_label].status == STATUS_PENDING)
+        if stayed:
+            self._select_label(prefer_label)
+        elif next_label in rows:
+            self._select_label(next_label)
+        return next_label if next_label in rows else None, stayed
 
     def _confirm_invalid(self, unit: ValidityUnit) -> bool:
         scope = "该武将的全部攻略块" if unit.kind == KIND_GUIDE else "该配对的全部块"
@@ -266,6 +377,18 @@ class CorpusValidityDialog(QDialog):
             self, "判定失效",
             f"将「{unit.label}」的 {len(unit.blocks)} 块语料（{scope}）标记为失效，"
             "并从 RAG 注入中排除？\n语料正文原地保留，可随时翻案。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _confirm_group_valid(self, group: HeroGroup) -> bool:
+        """一次写回多条、想撤销就得逐条翻：确认框先列清范围。"""
+        labels = [unit.label for unit in group.whole]
+        shown = "、".join(labels) if len(labels) <= 5 else f"{'、'.join(labels[:3])} 等 {len(labels)} 条"
+        answer = QMessageBox.question(
+            self, "整将判定有效",
+            f"把「{group.hero}」名下只由该武将的调整触发的 {len(labels)} 条语料全部标记为有效？\n"
+            f"{shown}\n另有其他武将调整的条目不在其中，需逐条确认。语料正文原地保留，可随时翻案。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         return answer == QMessageBox.StandardButton.Yes
@@ -283,5 +406,6 @@ class CorpusValidityDialog(QDialog):
         set_tone(self._progress, TONE_SUCCESS if pending == 0 else TONE_NEUTRAL)
         self._overview_label.setText(overview_text(self._all_units))
         # 「下一条待判定」只服务当前可见清单：筛选后没有待判定就不显示
-        self._next_button.setVisible(
-            any(unit.status == STATUS_PENDING for unit in self._list_pane.visible_units))
+        has_pending = any(unit.status == STATUS_PENDING for unit in self._list_pane.visible_rows)
+        self._next_button.setText("下一名待判定 ▸" if self._list_pane.hero_mode else "下一条待判定 ▸")
+        self._next_button.setVisible(has_pending)

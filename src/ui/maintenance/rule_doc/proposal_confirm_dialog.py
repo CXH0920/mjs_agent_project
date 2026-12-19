@@ -228,7 +228,7 @@ class ProposalItemConfirmDialog(QDialog):
 
         QScrollArea 的 sizeHint 偏小，只设上限时长理由停在约三行高、读起来局促；按折行后的
         实际高度定高，长内容撑到上限再滚动。改高度后本窗口的布局不会同步重算，立即失效重算
-        （做法同 validity_detail_pane._fit_evidence_height）。
+        （做法同 validity_evidence_view.ValidityEvidenceView._fit_height）。
         """
         width = self._rationale_scroll.viewport().width()
         height = self._rationale_label.heightForWidth(width) if width else 0

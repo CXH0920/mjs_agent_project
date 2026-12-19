@@ -15,6 +15,8 @@ from src.business.rag.corpus_validity_service import (
     STATUS_INVALID,
     STATUS_PENDING,
     STATUS_VALID,
+    HeroGroup,
+    ValidityChange,
     ValidityUnit,
     pending_counts,
 )
@@ -34,6 +36,10 @@ from src.ui.shared.style import (
 KIND_LABELS = ((KIND_GUIDE, "武将攻略"), (KIND_COMBO, "组合语料"))
 UNIT_NOUN = {KIND_GUIDE: "个武将", KIND_COMBO: "对"}
 
+# 清单分组：按武将（待判定按被调整武将归并，一名武将一行）/ 按条目（逐条与判定记录）
+MODE_HERO, MODE_UNIT = "hero", "unit"
+MODE_LABELS = ((MODE_HERO, "按武将"), (MODE_UNIT, "按条目"))
+
 # 状态筛选：全部 / 待判定 / 已确认有效 / 已失效（all 为筛选专用值，不是块状态）
 STATUS_FILTERS = (("all", "全部"), (STATUS_PENDING, "待判定"),
                   (STATUS_VALID, "已确认有效"), (STATUS_INVALID, "已失效"))
@@ -43,20 +49,27 @@ STATUS_TEXT = {STATUS_PENDING: "⚠ 待判定", STATUS_VALID: "✓ 有效", STAT
 STATUS_COLOR = {STATUS_PENDING: WARNING, STATUS_VALID: SUCCESS, STATUS_INVALID: DANGER}
 STATUS_TONE = {STATUS_PENDING: TONE_WARNING, STATUS_VALID: TONE_SUCCESS, STATUS_INVALID: TONE_DANGER}
 
+# 武将详情「名下条目」的整将判定范围：只由该武将的调整触发 → 可整将；另有其他武将 → 需逐条
+WHOLE_TEXT, MIXED_TEXT = "可整将判定", "需逐条确认"
+
 
 def short_date(date: str) -> str:
     """YYYY-MM-DD → MM-DD（省略年份，压进固定列宽）；其他长度原样返回。"""
     return date[5:] if len(date) == 10 else date
 
 
-def detail_text(unit: ValidityUnit) -> str:
-    """清单「说明」列：待判定显示基线与最近调整，已判定显示判定日期。"""
-    if unit.status == STATUS_PENDING:
-        return f"基线 {short_date(unit.baseline)} · 调整 {short_date(unit.last_change)}"
-    if unit.reviewed_at:
-        label = "确认" if unit.status == STATUS_VALID else "失效"
-        return f"{label} {short_date(unit.reviewed_at)}"
-    return "基线内无调整" if unit.status == STATUS_VALID else "—"
+def detail_text(row: ValidityUnit | HeroGroup) -> str:
+    """清单「说明」列：待判定条目显示基线与最近调整，已判定显示判定日期；
+    武将行显示名下待判定条数与其中可整将判定的条数。"""
+    if isinstance(row, HeroGroup):
+        whole = len(row.whole)
+        return f"{len(row.units)} 条" if whole == len(row.units) else f"{len(row.units)} 条 · 可整将 {whole}"
+    if row.status == STATUS_PENDING:
+        return f"基线 {short_date(row.baseline)} · 调整 {short_date(row.last_change)}"
+    if row.reviewed_at:
+        label = "确认" if row.status == STATUS_VALID else "失效"
+        return f"{label} {short_date(row.reviewed_at)}"
+    return "基线内无调整" if row.status == STATUS_VALID else "—"
 
 
 def overview_text(units: Iterable[ValidityUnit]) -> str:
@@ -69,30 +82,47 @@ def overview_text(units: Iterable[ValidityUnit]) -> str:
 
 
 def banner(unit: ValidityUnit) -> tuple[str, str, str]:
-    """详情页基线横幅：(标题, 说明, 色调)——让判定依据一眼可见。"""
+    """条目详情基线横幅：(标题, 说明, 色调)——让判定依据一眼可见。"""
     note = f"：{unit.note}" if unit.note else ""
+    exempt = len(unit.exempt_changes)
     if unit.status == STATUS_PENDING:
         return ("基线之后有官方调整，请对照判断内容是否仍有效",
-                f"基线 {unit.baseline} · 最近调整 {unit.last_change} · 共 {len(unit.changes)} 次调整",
+                f"基线 {unit.baseline} · 最近调整 {unit.last_change} · 共 {len(unit.changes)} 次调整"
+                + (f" · 另有 {exempt} 次只改标点 / 空白的调整，不触发判定" if exempt else ""),
                 TONE_WARNING)
     if unit.status == STATUS_INVALID:
         return "已人工判定失效，不再注入 RAG", f"判定于 {unit.reviewed_at}{note}", TONE_DANGER
     if unit.reviewed_at:
         return "已人工确认有效", f"确认于 {unit.reviewed_at}，之后无新调整{note}", TONE_SUCCESS
+    if exempt:
+        return ("基线之后的调整只改了标点 / 空白，不触发判定",
+                f"基线 {unit.baseline} · 共 {exempt} 次措辞级调整", TONE_NEUTRAL)
     return "基线之后无官方调整", f"基线 {unit.baseline}", TONE_NEUTRAL
 
 
-def evidence_html(unit: ValidityUnit) -> str:
+def hero_banner(group: HeroGroup) -> tuple[str, str, str]:
+    """武将详情横幅：名下多少条可整将判定、多少条需逐条确认。"""
+    whole, mixed = len(group.whole), len(group.mixed)
+    message = (f"最近调整 {group.last_change} · 共 {len(group.changes)} 次调整"
+               f" · 可整将判定有效 {whole} 条")
+    if mixed:
+        message += f" · 另有 {mixed} 条同时被其他武将的调整触发，需逐条确认"
+    # 标题长度与条目详情的横幅标题相当：横幅标题不折行，它的宽度决定详情区的最小宽度
+    return "武将调整后语料待判定，请对照判断是否仍有效", message, TONE_WARNING
+
+
+def evidence_html(changes: Iterable[ValidityChange], *, show_hero: bool = False) -> str:
     """判定证据 HTML：逐次官方调整（日期·类型·公告标题）+ 各技能修改前后的字符级对比。
 
     公告来源的技能条目有修改前/后全文，出字符级差异（同索引精化待复核）；A 类快照
-    只有文字说明时出说明行。配队的调整按武将名标注（两武将任一的调整都会触发）。
+    只有文字说明时出说明行。配队的调整按武将名标注（两武将任一的调整都会触发），
+    武将详情里的证据都是该武将自己的调整，不重复标注。
     """
     parts: list[str] = []
-    for change in unit.changes:
+    for change in changes:
         head = f"<b>{escape(short_date(change.date))} · {escape(change.change_type)}</b>"
         extras = []
-        if unit.kind == KIND_COMBO and change.hero:
+        if show_hero and change.hero:
             extras.append(escape(change.hero))
         if change.title:
             extras.append(f"公告《{escape(change.title)}》")

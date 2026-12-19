@@ -16,6 +16,8 @@ from src.business.rag.corpus_validity_service import (
     STATUS_INVALID,
     STATUS_PENDING,
     STATUS_VALID,
+    group_units_by_hero,
+    judge_units,
     judge_validity,
     load_validity,
     pending_counts,
@@ -34,6 +36,17 @@ TIMELINE = {"events": [
     {"date": "2026-10-01", "hero": "法正", "change_type": "削弱",
      "skills": [{"skill": None, "change": "体力上限改为3"}], "source": "init"},
 ]}
+# 措辞级调整：只把逗号改成句号、删了一个空格
+WORDING_ONLY_EVENT = {
+    "date": "2026-09-20", "hero": "如姬", "change_type": "调整",
+    "skills": [{"skill": "窃符救赵", "before": "出牌阶段开始时，你可将一张手牌 交给其他角色。",
+                "after": "出牌阶段开始时。你可将一张手牌交给其他角色。"}],
+    "source": "announcement", "ref": "https://x/227", "announcement_title": "文本修正"}
+# 基线之后的韩信调整：让「如姬 + 韩信」同时被两名武将触发、「苏武 + 韩信」只被韩信触发
+HANXIN_CHANGE_EVENT = {
+    "date": "2026-11-01", "hero": "韩信", "change_type": "削弱",
+    "skills": [{"skill": "背水一战", "before": "摸两张牌", "after": "摸一张牌"}],
+    "source": "announcement", "ref": "https://x/228", "announcement_title": "平衡性调整"}
 
 
 def _digest(text: str) -> str:
@@ -63,9 +76,10 @@ def _write(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-def _root(tmp_path: Path) -> Path:
+def _root(tmp_path: Path, extra_events: list[dict] | None = None) -> Path:
     root = tmp_path / "proj"
-    _write(root / "data" / "mjs_adjustments.json", TIMELINE)
+    _write(root / "data" / "mjs_adjustments.json",
+           {"events": [*TIMELINE["events"], *(extra_events or [])]})
     _write(root / "data" / "rag_corpus" / service.CORPUS_FILES[KIND_GUIDE], [
         _guide("如姬", 1, "窃符救赵是如姬的核心技能"),
         _guide("如姬", 2, "如姬的运营思路"),
@@ -161,6 +175,67 @@ def test_pending_counts_and_sort_order(tmp_path: Path) -> None:
     assert pending_counts(ordered) == {"guide": 2, "combo": 0}
     # 调用方常传生成器：非待判定条目不能因迭代器耗尽而丢失
     assert sort_units(unit for unit in units) == ordered
+
+
+def test_wording_only_adjustment_is_exempt_with_trace(tmp_path: Path) -> None:
+    """只改标点 / 空白的调整不触发待判定（审计同口径），单列在 exempt_changes 里说得清。"""
+    root = _root(tmp_path, [WORDING_ONLY_EVENT])
+    guides = _units(root, KIND_GUIDE)
+    # 实质调整与措辞级调整并存：照常待判定，措辞级不进证据、单列留痕
+    riji = guides["如姬"]
+    assert riji.status == STATUS_PENDING
+    assert [change.date for change in riji.changes] == ["2026-09-10"]
+    assert [change.date for change in riji.exempt_changes] == ["2026-09-20"]
+    assert riji.exempt_changes[0].title == "文本修正"
+    assert riji.last_change == "2026-09-10"
+    assert all(unit.exempt_changes == () for label, unit in guides.items() if label != "如姬")
+
+    # 基线之后只有措辞级调整的武将：不待判定，审计计数同步减少
+    quiet = tmp_path / "quiet"
+    _write(quiet / "data" / "mjs_adjustments.json", {"events": [WORDING_ONLY_EVENT]})
+    _write(quiet / "data" / "rag_corpus" / service.CORPUS_FILES[KIND_GUIDE], [_guide("如姬", 1, "窃符救赵攻略")])
+    judged = _units(quiet, KIND_GUIDE)["如姬"]
+    assert (judged.status, judged.changes) == (STATUS_VALID, ())
+    assert [change.date for change in judged.exempt_changes] == ["2026-09-20"]
+    assert pending_validity(quiet) == {"guide": 0, "combo": 0}
+
+
+def test_wording_only_adjustment_after_verdict_does_not_reopen(tmp_path: Path) -> None:
+    """已确认有效之后只来了措辞级调整：不再回到待判定；判失效的条目豁免清单为空。"""
+    root = _root(tmp_path, [WORDING_ONLY_EVENT])
+    assert judge_validity(root, _units(root, KIND_GUIDE)["如姬"], "valid", "", "2026-09-15") == 0
+    riji = _units(root, KIND_GUIDE)["如姬"]
+    assert (riji.status, riji.reviewed_at) == (STATUS_VALID, "2026-09-15")
+    assert [change.date for change in riji.exempt_changes] == ["2026-09-20"]  # 判定之后的那次
+    assert _units(root, KIND_GUIDE)["张郃"].exempt_changes == ()
+
+
+def test_group_units_by_hero_whole_mixed_and_order(tmp_path: Path) -> None:
+    """按被调整武将归并：只由该武将触发可整将判定；同时被另一名武将触发需逐条，
+    不进任何一方的整将范围。没有待判定的武将不出行。"""
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    units = load_validity(root)
+    combos = {unit.label: unit for unit in units if unit.kind == KIND_COMBO}
+    hanxin, riji = group_units_by_hero(sort_units(unit for unit in units if unit.kind == KIND_COMBO))
+
+    assert (hanxin.hero, riji.hero) == ("韩信", "如姬")  # 最近调整越新越靠前
+    # 「如姬 + 韩信」被两名武将先后触发：两边都算需逐条确认
+    assert riji.units == riji.mixed == (combos["如姬 + 韩信"],) and riji.whole == ()
+    assert hanxin.units == (combos["如姬 + 韩信"], combos["苏武 + 韩信"])
+    assert hanxin.whole == (combos["苏武 + 韩信"],) and hanxin.mixed == (combos["如姬 + 韩信"],)
+    # 证据只收该武将自己的调整，各列一次
+    assert [(change.hero, change.date) for change in riji.changes] == [("如姬", "2026-09-10")]
+    assert [(change.hero, change.date) for change in hanxin.changes] == [("韩信", "2026-11-01")]
+    assert (riji.last_change, hanxin.last_change) == ("2026-09-10", "2026-11-01")
+    # 清单区按判定单元的接口读武将行：名称 / 筛选用武将 / 状态 / 搜索用正文
+    assert (hanxin.label, hanxin.heroes, hanxin.status) == ("韩信", ("韩信",), STATUS_PENDING)
+    assert hanxin.blocks == combos["如姬 + 韩信"].blocks + combos["苏武 + 韩信"].blocks
+
+    guides = group_units_by_hero(unit for unit in units if unit.kind == KIND_GUIDE)
+    # 攻略单元只涉及一名武将：每一行都只由该武将触发，可整将
+    assert [(group.hero, group.whole == group.units) for group in guides] == [
+        ("韩信", True), ("法正", True), ("如姬", True)]
+    assert group_units_by_hero(unit for unit in units if unit.status != STATUS_PENDING) == []
 
 
 # ---------------------------------------------------------------
@@ -264,6 +339,51 @@ def test_judge_failure_leaves_file_untouched(tmp_path: Path, monkeypatch) -> Non
     with pytest.raises(OSError, match="磁盘已满"):
         judge_validity(root, _units(root, KIND_GUIDE)["如姬"], "invalid", "", "2026-12-17")
     assert path.read_text(encoding="utf-8") == before
+
+
+def test_judge_units_writes_across_corpus_files_all_or_nothing(tmp_path: Path, monkeypatch) -> None:
+    """整将判定有效一次写多个单元：每个语料文件各一次快照 + 原子写；任一单元的块找不到
+    整体不写。judge_validity 是单元数为 1 的特例，返回口径相同。"""
+    root = _root(tmp_path)
+    guides, combos = _units(root, KIND_GUIDE), _units(root, KIND_COMBO)
+    targets = [guides["如姬"], guides["法正"], combos["如姬 + 韩信"]]
+    snapshots: list[str] = []
+    monkeypatch.setattr(service, "snapshot_to_backups", lambda path: snapshots.append(path.name))
+
+    assert judge_units(root, targets, "valid", "  整将判定有效  ", "2026-12-19") == 0  # 块本就在注入中
+    assert len(snapshots) == 2  # 攻略、配队各一次；法正与如姬同在攻略文件，不重复快照
+    assert pending_validity(root) == {"guide": 0, "combo": 0}
+    for unit in targets:
+        judged = _units(root, unit.kind)[unit.label]
+        assert (judged.status, judged.reviewed_at, judged.note) == (STATUS_VALID, "2026-12-19", "整将判定有效")
+    assert "validity" not in _read(root / "data" / "rag_corpus" / service.CORPUS_FILES[KIND_GUIDE])[2]
+
+    # 判定页打开期间语料被重建、其中一个单元的块已不在：两个文件都不动
+    paths = [root / "data" / "rag_corpus" / name for name in service.CORPUS_FILES.values()]
+    before = [path.read_text(encoding="utf-8") for path in paths]
+    ghost = replace(combos["孟尝君 + 黄月英"], blocks=(replace(combos["孟尝君 + 黄月英"].blocks[0], block_id="gone"),))
+    with pytest.raises(ValueError, match="已找不到该条目的块"):
+        judge_units(root, [guides["张郃"], ghost], "invalid", "", "2026-12-19")
+    assert [path.read_text(encoding="utf-8") for path in paths] == before
+    assert len(snapshots) == 2  # 没到快照那一步
+
+    # 写盘阶段后一个文件失败：前一个文件已写，留有写前快照可回滚
+    real_snapshot = service.snapshot_to_backups
+
+    def _fail_on_combo(path):
+        if path.name == service.CORPUS_FILES[KIND_COMBO]:
+            raise OSError("磁盘已满")
+        real_snapshot(path)
+
+    monkeypatch.setattr(service, "snapshot_to_backups", _fail_on_combo)
+    with pytest.raises(OSError, match="磁盘已满"):
+        judge_units(root, [guides["张郃"], combos["孟尝君 + 黄月英"]], "invalid", "", "2026-12-19")
+    assert _units(root, KIND_GUIDE)["张郃"].reviewed_at == "2026-12-19"
+    assert _units(root, KIND_COMBO)["孟尝君 + 黄月英"].status == STATUS_VALID
+
+    monkeypatch.setattr(service, "snapshot_to_backups", real_snapshot)
+    assert judge_validity(root, combos["主父偃 + 陈到"], "valid", "", "2026-12-19") == judge_units(
+        root, [combos["苏武 + 韩信"]], "valid", "", "2026-12-19") == 0
 
 
 def test_reset_retriever_drops_singleton() -> None:

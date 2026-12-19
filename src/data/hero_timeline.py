@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 from src.data.json_repository import atomic_write_json, preserve_corrupt_file
@@ -148,13 +150,43 @@ def changes_after(hero: str, as_of: str, timeline: dict | None = None) -> list[d
     return sorted(found, key=lambda e: e["date"])
 
 
-def adjustments_after(hero: str, since: str, timeline: dict | None = None) -> list[dict]:
+def adjustments_after(hero: str, since: str, timeline: dict | None = None,
+                      *, keep_wording_only: bool = False) -> list[dict]:
     """该武将 since（不含）之后的调整事件（登场「新增」不算），按日期升序。
 
     攻略/配队内容必然产生于武将登场之后，登场事件不能作为过时或待判定依据；
-    攻略版本戳与语料有效性判定共用本口径。
+    只改标点 / 空白的措辞级调整同样不作依据（is_wording_only）。攻略版本戳与
+    语料有效性判定共用本口径：keep_wording_only 取回措辞级调整供判定页留痕说明。
     """
-    return [e for e in changes_after(hero, since, timeline) if e.get("change_type") != "新增"]
+    return [e for e in changes_after(hero, since, timeline)
+            if e.get("change_type") != "新增"
+            and (keep_wording_only or not is_wording_only(e))]
+
+
+def is_wording_only(event: dict) -> bool:
+    """这次调整是否只动了措辞：各技能的修改前后文本去掉标点与空白后完全相同才算。
+
+    没有任何技能带修改前后文本（A 类快照只有文字说明）一律不算——看不出改了
+    什么就不能放行。符号（+ − × → 等）不当标点，数值与方向的变化照常算调整。
+    """
+    pairs = [(str(entry.get("before") or ""), str(entry.get("after") or ""))
+             for entry in event.get("skills") or []
+             if isinstance(entry, dict) and entry.get("before") and entry.get("after")]
+    return bool(pairs) and all(_strip_wording(before) == _strip_wording(after)
+                               for before, after in pairs)
+
+
+def split_wording_only(events: Iterable[dict]) -> tuple[list[dict], list[dict]]:
+    """调整事件分成（实质调整, 措辞级调整）两列，各保持原顺序。"""
+    substantive, wording_only = [], []
+    for event in events:
+        (wording_only if is_wording_only(event) else substantive).append(event)
+    return substantive, wording_only
+
+
+def _strip_wording(text: str) -> str:
+    return "".join(char for char in text
+                   if not char.isspace() and not unicodedata.category(char).startswith("P"))
 
 
 def _events(timeline: dict | None) -> list[dict]:
@@ -243,7 +275,7 @@ def stamp_guide_block(block: dict, prev_as_of: str | None = None,
             return stamp_validity(block, validity)
         as_of = max(as_of, str(validity.get("reviewed_at") or ""))
     hero = str(block.get("hero", ""))
-    # 登场「新增」事件不作过时依据，见 adjustments_after
+    # 登场「新增」与措辞级调整不作过时依据，见 adjustments_after
     changes = adjustments_after(hero, as_of, timeline)
     if not changes:
         block["is_current"] = "true"

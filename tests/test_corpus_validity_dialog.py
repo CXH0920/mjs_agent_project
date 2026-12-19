@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""语料有效性判定对话框测试：类型切换、筛选、详情渲染、判定写回与待判定导航。"""
+"""语料有效性判定对话框测试：类型切换、按武将 / 按条目分组、筛选、详情渲染、
+整将与单条判定写回、措辞级豁免说明与待判定导航。"""
 
 from __future__ import annotations
 
@@ -7,12 +8,15 @@ import hashlib
 import json
 from pathlib import Path
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 from src.ui.maintenance import corpus_validity_dialog as dialog_module
 from src.ui.maintenance.corpus_validity_dialog import CorpusValidityDialog
 
 BASE = "2026-08-28"
 GUIDE_FILE = "武将攻略RAG语料.json"
+COMBO_FILE = "组合RAG语料.json"
 TIMELINE = {"events": [
     {"date": "2026-03-26", "hero": "韩信", "change_type": "增强",
      "skills": [{"skill": "背水一战", "change": "移除销毁"}], "source": "init"},
@@ -23,6 +27,17 @@ TIMELINE = {"events": [
     {"date": "2026-10-01", "hero": "法正", "change_type": "削弱",
      "skills": [{"skill": None, "change": "体力上限改为3"}], "source": "init"},
 ]}
+# 基线之后的韩信调整：「如姬 + 韩信」同时被两名武将触发，「苏武 + 韩信」只被韩信触发
+HANXIN_CHANGE_EVENT = {
+    "date": "2026-11-01", "hero": "韩信", "change_type": "削弱",
+    "skills": [{"skill": "背水一战", "before": "摸两张牌", "after": "摸一张牌"}],
+    "source": "announcement", "ref": "https://x/228", "announcement_title": "平衡性调整"}
+# 措辞级调整：只把逗号改成句号、删了一个空格
+WORDING_ONLY_EVENT = {
+    "date": "2026-09-20", "hero": "如姬", "change_type": "调整",
+    "skills": [{"skill": "窃符救赵", "before": "出牌阶段开始时，你可将一张手牌 交给其他角色。",
+                "after": "出牌阶段开始时。你可将一张手牌交给其他角色。"}],
+    "source": "announcement", "ref": "https://x/227", "announcement_title": "文本修正"}
 
 
 def _app() -> QApplication:
@@ -58,9 +73,10 @@ def _write(path: Path, payload: object) -> None:
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
-def _root(tmp_path: Path) -> Path:
+def _root(tmp_path: Path, extra_events: list[dict] | None = None) -> Path:
     root = tmp_path / "proj"
-    _write(root / "data" / "mjs_adjustments.json", TIMELINE)
+    _write(root / "data" / "mjs_adjustments.json",
+           {"events": [*TIMELINE["events"], *(extra_events or [])]})
     _write(root / "data" / "rag_corpus" / GUIDE_FILE, [
         _guide("如姬", 1, "窃符救赵是如姬的核心技能"),
         _guide("如姬", 2, "如姬的运营思路"),
@@ -70,7 +86,7 @@ def _root(tmp_path: Path) -> Path:
         _guide("法正", 2, "法正进阶", validity=_bound("valid", "法正进阶", "2026-09-01")),
         _guide("张郃", 1, "张郃攻略", validity=_bound("invalid", "张郃攻略", "2026-12-01")),
     ])
-    _write(root / "data" / "rag_corpus" / "组合RAG语料.json", [
+    _write(root / "data" / "rag_corpus" / COMBO_FILE, [
         _combo("主父偃", "陈到", "2026-08-18"),
         _combo("如姬", "韩信", "2026-09-01"),
         _combo("苏武", "韩信"),
@@ -82,7 +98,25 @@ def _root(tmp_path: Path) -> Path:
 
 
 def _labels(dialog: CorpusValidityDialog) -> list[str]:
-    return [unit.label for unit in dialog._list_pane.visible_units]
+    return [row.label for row in dialog._list_pane.visible_rows]
+
+
+def _unit_mode(dialog: CorpusValidityDialog) -> None:
+    """切到按条目：逐条清单与判定记录的浏览口径。"""
+    dialog._list_pane.mode_buttons["unit"].click()
+
+
+def _shown(dialog: CorpusValidityDialog) -> CorpusValidityDialog:
+    dialog.show()
+    QApplication.processEvents()
+    return dialog
+
+
+def _click_unit(pane, row: int) -> None:
+    """点武将详情「名下条目」表的第 row 行（等同用户点击）。"""
+    table = pane.unit_table
+    QTest.mouseClick(table.viewport(), Qt.MouseButton.LeftButton,
+                     Qt.KeyboardModifier.NoModifier, table.visualItemRect(table.item(row, 0)).center())
 
 
 def _click_status(dialog: CorpusValidityDialog, text: str) -> None:
@@ -94,15 +128,94 @@ def _select(dialog: CorpusValidityDialog, label: str) -> None:
     assert dialog._current is not None and dialog._current.label == label
 
 
-def _blocks(root: Path) -> dict[str, dict]:
-    data = json.loads((root / "data" / "rag_corpus" / GUIDE_FILE).read_text(encoding="utf-8"))
+def _blocks(root: Path, file_name: str = GUIDE_FILE) -> dict[str, dict]:
+    data = json.loads((root / "data" / "rag_corpus" / file_name).read_text(encoding="utf-8"))
     return {block["block_id"]: block for block in data}
 
+
+def _row_texts(table, row: int) -> list[str]:
+    return [table.item(row, column).text() for column in range(table.columnCount())]
+
+
+# ---------------------------------------------------------------
+# 清单分组：按武将 / 按条目
+# ---------------------------------------------------------------
+
+def test_opens_in_hero_mode_with_one_row_per_adjusted_hero(tmp_path: Path) -> None:
+    """有待判定时清单默认按武将：一名被调整武将一行，详情是武将详情（证据只展示一次、
+    名下条目、整将判定）；行行都是待判定，状态筛选收起。"""
+    _app()
+    dialog = CorpusValidityDialog(_root(tmp_path), kind="combo")
+    assert _labels(dialog) == ["如姬"]  # 只有「如姬 + 韩信」待判定，且只由如姬触发
+    assert dialog._list_pane.hero_mode and dialog._list_pane.mode_buttons["hero"].isChecked()
+    assert dialog._list_pane.status_row.isHidden()
+    assert dialog._next_button.text() == "下一名待判定 ▸"
+    assert dialog._detail_stack.currentWidget() is dialog._hero_pane
+    pane = dialog._hero_pane
+    assert (pane.title_label.text(), pane.count_badge.text(), pane.status_badge.text()) == ("如姬", "1 条", "⚠ 待判定")
+    assert pane.banner.message_label.text() == "最近调整 2026-09-10 · 共 1 次调整 · 可整将判定有效 1 条"
+    assert "窃符救赵" in pane.evidence_scroll.label.text() and not pane.evidence_scroll.isHidden()
+    assert _row_texts(pane.unit_table, 0) == ["如姬 + 韩信", "基线 09-01 · 调整 09-10", "可整将判定"]
+    assert pane.unit_table.item(0, 0).toolTip() == "combo_如姬_韩信"
+    assert pane.judge_button.text() == "整将全部判定有效（1）" and pane.judge_button.isEnabled()
+    dialog.close()
+
+    dialog = CorpusValidityDialog(_root(tmp_path / "again"))  # 攻略：最近调整越新越靠前
+    assert _labels(dialog) == ["法正", "如姬"]
+    assert [dialog._list_pane.table.item(row, 2).text() for row in range(2)] == ["⚠ 待判定"] * 2
+    dialog.close()
+
+
+def test_mode_buttons_switch_rows_and_keep_explicit_choice(tmp_path: Path) -> None:
+    """点「按条目」回到逐条清单（状态筛选回来）；点过之后不再跟随默认落点——
+    没有待判定也停在用户选的分组里。"""
+    _app()
+    dialog = CorpusValidityDialog(_root(tmp_path), kind="combo")
+    _unit_mode(dialog)
+    assert not dialog._list_pane.hero_mode and dialog._list_pane.mode_buttons["unit"].isChecked()
+    assert set(_labels(dialog)) == {"主父偃 + 陈到", "如姬 + 韩信", "苏武 + 韩信", "孟尝君 + 黄月英"}
+    assert not dialog._list_pane.status_row.isHidden()
+    assert dialog._detail_stack.currentWidget() is dialog._detail_pane
+    assert dialog._next_button.text() == "下一条待判定 ▸"
+    # 按条目下选了「已失效」再切回按武将：状态筛选收起并回到「全部」，不筛出空清单
+    _click_status(dialog, "已失效")
+    dialog._list_pane.mode_buttons["hero"].click()
+    assert _labels(dialog) == ["如姬"] and dialog._list_pane.status_filter == "all"
+    dialog.close()
+
+    quiet = tmp_path / "quiet"
+    _write(quiet / "data" / "rag_corpus" / GUIDE_FILE, [_guide("韩信", 1, "攻略")])
+    dialog = CorpusValidityDialog(quiet)
+    assert dialog._list_pane.mode_buttons["unit"].isChecked()  # 没有待判定：落到按条目
+    dialog._list_pane.mode_buttons["hero"].click()
+    assert _labels(dialog) == [] and not dialog._list_pane.empty_state.isHidden()
+    assert dialog._current is None
+    assert dialog._hero_pane.title_label.text() == "未选择武将"
+    dialog.close()
+
+
+def test_hero_mode_reentry_keeps_selected_hero_and_note(tmp_path: Path) -> None:
+    """页内工作区每次进入都重读快照：按武将时保持选中的武将与输入到一半的备注。"""
+    _app()
+    dialog = CorpusValidityDialog(_root(tmp_path), kind="combo")
+    _select(dialog, "如姬")
+    dialog._hero_pane.note_edit.setText("机制没变，待确认")
+    dialog.show_kind("combo")
+    assert _labels(dialog) == ["如姬"] and dialog._current.label == "如姬"
+    assert dialog._detail_stack.currentWidget() is dialog._hero_pane
+    assert dialog._hero_pane.note_edit.text() == "机制没变，待确认"
+    dialog.close()
+
+
+# ---------------------------------------------------------------
+# 按条目：筛选、详情渲染
+# ---------------------------------------------------------------
 
 def test_opens_on_requested_kind_with_pending_first(tmp_path: Path) -> None:
     _app()
     dialog = CorpusValidityDialog(_root(tmp_path), kind="combo")
     assert dialog._kind_buttons["combo"].isChecked()
+    _unit_mode(dialog)
     assert len(dialog._units) == 4  # 按曲拆的 2 块并入「孟尝君 + 黄月英」一对
     assert _labels(dialog)[0] == "如姬 + 韩信"  # 待判定排在最前
     assert dialog._overview_label.text() == "待判定 3（攻略 2 个武将 · 配队 1 对）· 已判定 1"
@@ -114,6 +227,7 @@ def test_opens_on_requested_kind_with_pending_first(tmp_path: Path) -> None:
 def test_kind_switch_swaps_list_and_hero_options(tmp_path: Path) -> None:
     _app()
     dialog = CorpusValidityDialog(_root(tmp_path))
+    _unit_mode(dialog)
     assert dialog._kind_buttons["guide"].isChecked()
     assert len(dialog._units) == 5
     dialog._kind_buttons["combo"].click()
@@ -131,6 +245,7 @@ def test_kind_switch_swaps_list_and_hero_options(tmp_path: Path) -> None:
 def test_status_filter_and_search(tmp_path: Path) -> None:
     _app()
     dialog = CorpusValidityDialog(_root(tmp_path))
+    _unit_mode(dialog)
     _click_status(dialog, "已失效")
     assert _labels(dialog) == ["张郃"]
     assert dialog._detail_pane.title_label.text() == "张郃"
@@ -144,26 +259,37 @@ def test_status_filter_and_search(tmp_path: Path) -> None:
     dialog.close()
 
 
-def test_hero_filter_matches_either_hero_of_pair(tmp_path: Path) -> None:
+def test_hero_filter_and_search_work_in_hero_mode(tmp_path: Path) -> None:
+    """按武将的行沿用同一套筛选：武将下拉按被调整武将匹配，搜索连同名下条目的正文。"""
     _app()
-    dialog = CorpusValidityDialog(_root(tmp_path), kind="combo")
-    dialog._list_pane.hero_combo.setCurrentText("韩信")
-    assert set(_labels(dialog)) == {"如姬 + 韩信", "苏武 + 韩信"}
+    dialog = CorpusValidityDialog(_root(tmp_path, [HANXIN_CHANGE_EVENT]), kind="combo")
+    assert _labels(dialog) == ["韩信", "如姬"]
+    dialog._list_pane.hero_combo.setCurrentText("如姬")
+    assert _labels(dialog) == ["如姬"]
+    dialog._list_pane.hero_combo.setCurrentText("全部武将")
+    dialog._list_pane.search_edit.setText("亮点")
+    dialog._list_pane.apply_filter()
+    assert _labels(dialog) == ["韩信", "如姬"]  # 名下配对的正文都带亮点
+    dialog._list_pane.search_edit.setText("孟尝君")
+    dialog._list_pane.apply_filter()
+    assert _labels(dialog) == []
     dialog.close()
 
 
 def test_selection_renders_detail_with_evidence_and_content(tmp_path: Path) -> None:
     _app()
     dialog = CorpusValidityDialog(_root(tmp_path))
+    _unit_mode(dialog)
     _select(dialog, "如姬")
     pane = dialog._detail_pane
     assert pane.title_label.text() == "如姬"
     assert pane.status_badge.text() == "⚠ 待判定"
     assert pane.count_badge.text() == "2 块"
     assert pane.meta_label.text() == "guide_如姬_1 等 2 块"
+    assert pane.back_button.isHidden()  # 按条目直接选中的条目没有可返回的武将
     assert pane.banner.title_label.text() == "基线之后有官方调整，请对照判断内容是否仍有效"
     assert pane.banner.message_label.text() == "基线 2026-08-28 · 最近调整 2026-09-10 · 共 1 次调整"
-    html = pane.evidence_label.text()
+    html = pane.evidence_scroll.label.text()
     assert "09-10 · 增强" in html and "公告《停服更新预告》" in html and "窃符救赵" in html
     assert "开始时" in html and "限1次" in html  # 变动片段各在删除/新增行里
     assert "#fde8e8" in html and "#e4f5e8" in html  # 字符级差异的删除/新增底色
@@ -178,6 +304,7 @@ def test_selection_renders_detail_with_evidence_and_content(tmp_path: Path) -> N
 def test_combo_detail_shows_pair_meta_and_hides_evidence_when_valid(tmp_path: Path) -> None:
     _app()
     dialog = CorpusValidityDialog(_root(tmp_path), kind="combo")
+    _unit_mode(dialog)
     _select(dialog, "孟尝君 + 黄月英")
     pane = dialog._detail_pane
     assert pane.count_badge.text() == "3 块"
@@ -191,11 +318,35 @@ def test_combo_detail_shows_pair_meta_and_hides_evidence_when_valid(tmp_path: Pa
     dialog.close()
 
 
+def test_wording_only_adjustment_is_shown_as_exempt(tmp_path: Path) -> None:
+    """措辞级调整不触发判定，详情里说明另有几次已自动豁免；基线后只有措辞级调整的条目
+    不待判定。"""
+    _app()
+    dialog = CorpusValidityDialog(_root(tmp_path, [WORDING_ONLY_EVENT]))
+    _unit_mode(dialog)
+    _select(dialog, "如姬")
+    assert dialog._detail_pane.banner.message_label.text() == (
+        "基线 2026-08-28 · 最近调整 2026-09-10 · 共 1 次调整 · 另有 1 次只改标点 / 空白的调整，不触发判定")
+    dialog.close()
+
+    quiet = tmp_path / "quiet"
+    _write(quiet / "data" / "mjs_adjustments.json", {"events": [WORDING_ONLY_EVENT]})
+    _write(quiet / "data" / "rag_corpus" / GUIDE_FILE, [_guide("如姬", 1, "窃符救赵是如姬的核心技能")])
+    dialog = CorpusValidityDialog(quiet)
+    assert dialog._list_pane.mode_buttons["unit"].isChecked()  # 没有待判定：落到按条目
+    assert dialog._detail_pane.status_badge.text() == "✓ 有效"
+    assert (dialog._detail_pane.banner.title_label.text(),
+            dialog._detail_pane.banner.message_label.text()) == (
+        "基线之后的调整只改了标点 / 空白，不触发判定", "基线 2026-08-28 · 共 1 次措辞级调整")
+    dialog.close()
+
+
 def test_evidence_area_fits_content_without_gap_or_overlap(tmp_path: Path) -> None:
     """证据区高度随内容收口，并与正文卡片首尾相接：改上限后布局若不同步重算，
     证据区会停在旧高度（内容被截出滚动条 / 留白），卡片则按旧高度定位而与证据区脱节。"""
     app = _app()
     dialog = CorpusValidityDialog(_root(tmp_path))
+    _unit_mode(dialog)
     dialog.resize(1280, 800)
     dialog.show()
     pane = dialog._detail_pane
@@ -217,10 +368,39 @@ def test_evidence_area_fits_content_without_gap_or_overlap(tmp_path: Path) -> No
     dialog.close()
 
 
+def test_hero_pane_evidence_area_fits_content_without_gap_or_overlap(tmp_path: Path) -> None:
+    """武将详情的证据区与条目详情共用同一视图：同样贴合内容、与条目表首尾相接。"""
+    app = _app()
+    dialog = CorpusValidityDialog(_root(tmp_path, [HANXIN_CHANGE_EVENT]), kind="combo")
+    dialog.resize(1280, 800)
+    dialog.show()
+    pane = dialog._hero_pane
+    scroll, card = pane.evidence_scroll, pane.unit_table.parentWidget()
+    spacing = pane.layout().spacing()
+
+    def assert_fits(step: str) -> None:
+        app.processEvents()
+        assert scroll.verticalScrollBar().maximum() == 0, step
+        assert scroll.geometry().bottom() + 1 + spacing == card.geometry().top(), step
+
+    assert_fits("刚打开")
+    for label in ("如姬", "韩信"):  # 两名武将的证据一矮一高，来回切换
+        _select(dialog, label)
+        assert_fits(label)
+    dialog.resize(1000, 680)
+    assert_fits("改宽度后")
+    dialog.close()
+
+
+# ---------------------------------------------------------------
+# 按条目：单条判定
+# ---------------------------------------------------------------
+
 def test_judge_valid_writes_file_and_advances_to_next_pending(tmp_path: Path) -> None:
     _app()
     root = _root(tmp_path)
     dialog = CorpusValidityDialog(root)
+    _unit_mode(dialog)
     _click_status(dialog, "待判定")
     assert _labels(dialog) == ["法正", "如姬"]  # 最近调整越新越靠前
     _select(dialog, "如姬")
@@ -246,6 +426,7 @@ def test_judge_invalid_requires_confirmation(tmp_path: Path, monkeypatch) -> Non
     _app()
     root = _root(tmp_path)
     dialog = CorpusValidityDialog(root)
+    _unit_mode(dialog)
     before = (root / "data" / "rag_corpus" / GUIDE_FILE).read_text(encoding="utf-8")
     _select(dialog, "如姬")
     answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
@@ -278,6 +459,7 @@ def test_judge_write_failure_is_reported_without_state_change(tmp_path: Path, mo
     monkeypatch.setattr(dialog_module, "judge_validity", _boom)
     monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a, **_k: warnings.append(text))
     dialog = CorpusValidityDialog(root)
+    _unit_mode(dialog)
     _select(dialog, "如姬")
     dialog._detail_pane.valid_button.click()
     assert warnings == ["磁盘已满"]
@@ -289,6 +471,7 @@ def test_judge_write_failure_is_reported_without_state_change(tmp_path: Path, mo
 def test_next_pending_button_wraps_and_hides_when_none(tmp_path: Path) -> None:
     _app()
     dialog = CorpusValidityDialog(_root(tmp_path))
+    _unit_mode(dialog)
     assert not dialog._next_button.isHidden()
     _select(dialog, "法正")
     assert dialog._goto_next_pending() is True
@@ -311,4 +494,158 @@ def test_progress_full_and_success_tone_when_nothing_pending(tmp_path: Path) -> 
     assert (dialog._progress.value(), dialog._progress.maximum()) == (1, 1)
     assert dialog._next_button.isHidden()
     assert dialog._overview_label.text() == "待判定 0（攻略 0 个武将 · 配队 0 对）· 已判定 0"
+    dialog.close()
+
+
+# ---------------------------------------------------------------
+# 按武将：整将判定与单条进出
+# ---------------------------------------------------------------
+
+def test_whole_judge_writes_only_hero_triggered_units_and_stays(tmp_path: Path, monkeypatch) -> None:
+    """整将判定有效：确认框列出范围；只写只由该武将触发的条目，需逐条确认的原样留着，
+    该武将还有待判定就停在它那里。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    dialog = _shown(CorpusValidityDialog(root, kind="combo"))
+    assert _labels(dialog) == ["韩信", "如姬"]
+    _select(dialog, "韩信")
+    pane = dialog._hero_pane
+    assert pane.banner.message_label.text() == (
+        "最近调整 2026-11-01 · 共 1 次调整 · 可整将判定有效 1 条 · 另有 1 条同时被其他武将的调整触发，需逐条确认")
+    assert [_row_texts(pane.unit_table, row) for row in range(2)] == [
+        ["如姬 + 韩信", "基线 09-01 · 调整 11-01", "需逐条确认"],
+        ["苏武 + 韩信", "基线 08-28 · 调整 11-01", "可整将判定"]]
+    assert pane.judge_button.text() == "整将全部判定有效（1）"
+    asked: list[tuple[str, str]] = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda _p, title, text, *_a, **_k: asked.append((title, text)) or next(answers))
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda _w, text: toasts.append(text))
+    path = root / "data" / "rag_corpus" / COMBO_FILE
+    before = path.read_text(encoding="utf-8")
+    pane.note_edit.setText("  机制没变  ")
+    pane.judge_button.click()
+
+    assert len(asked) == 1 and asked[0][0] == "整将判定有效"  # 取消：不写盘、备注留着
+    assert ("把「韩信」名下只由该武将的调整触发的 1 条语料全部标记为有效？" in asked[0][1]
+            and "苏武 + 韩信" in asked[0][1] and "需逐条确认" in asked[0][1])
+    assert path.read_text(encoding="utf-8") == before and pane.note_edit.text() == "  机制没变  "
+
+    pane.judge_button.click()  # 确认：写盘
+    assert dialog.index_outdated is False  # 配对块本就在注入中：只记判定，不需重建向量索引
+    blocks = _blocks(root, COMBO_FILE)
+    assert "validity" not in blocks["combo_如姬_韩信"]  # 需逐条确认的不在整将范围内
+    assert blocks["combo_苏武_韩信"]["validity"] == {
+        "verdict": "valid", "reviewed_at": dialog_module.date.today().isoformat(),
+        "note": "机制没变", "content_md5": blocks["combo_苏武_韩信"]["content_md5"]}
+    assert _labels(dialog) == ["韩信", "如姬"] and dialog._current.label == "韩信"  # 还有需逐条确认的
+    assert dialog._detail_stack.currentWidget() is pane and pane.note_edit.text() == ""
+    assert (pane.count_badge.text(), pane.judge_button.text()) == ("1 条", "整将全部判定有效（0）")
+    assert not pane.judge_button.isEnabled() and "逐条确认" in pane.judge_button.toolTip()
+    assert dialog._overview_label.text() == "待判定 4（攻略 3 个武将 · 配队 1 对）· 已判定 2"
+    assert toasts == ["已整将判定有效：韩信（1 条）"]
+    dialog.close()
+
+
+def test_whole_judge_advances_to_next_hero_then_falls_back_to_items(tmp_path: Path, monkeypatch) -> None:
+    """整将判完名下没有待判定了，这一行离开清单并落到下一名武将；全判完后按条目看记录。"""
+    _app()
+    root = _root(tmp_path)
+    dialog = _shown(CorpusValidityDialog(root))
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *_a, **_k: QMessageBox.StandardButton.Yes)
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda _w, text: toasts.append(text))
+    assert _labels(dialog) == ["法正", "如姬"]
+    _select(dialog, "如姬")
+    dialog._hero_pane.judge_button.click()  # 没填备注：默认记「整将判定有效」
+    assert _labels(dialog) == ["法正"] and dialog._current.label == "法正"  # 如姬这一行离开清单
+    assert dialog._detail_stack.currentWidget() is dialog._hero_pane
+    blocks = _blocks(root)
+    assert {blocks[block_id]["validity"]["note"] for block_id in ("guide_如姬_1", "guide_如姬_2")} == {"整将判定有效"}
+    assert toasts == ["已整将判定有效：如姬（1 条）"]
+
+    dialog._hero_pane.judge_button.click()  # 法正：最后一名
+    # 攻略再无待判定：没点过分组按钮的话落到按条目（状态筛选回来），从首行看判定记录
+    assert not dialog._list_pane.hero_mode and dialog._list_pane.mode_buttons["unit"].isChecked()
+    assert not dialog._list_pane.status_row.isHidden()
+    assert dialog._detail_stack.currentWidget() is dialog._detail_pane
+    assert dialog._current.label == _labels(dialog)[0] and "如姬" in _labels(dialog)
+    assert dialog._overview_label.text() == "待判定 1（攻略 0 个武将 · 配队 1 对）· 已判定 3"
+    assert toasts[1] == "已整将判定有效：法正（1 条），当前清单没有其他待判定条目"
+    dialog.close()
+
+
+def test_whole_judge_write_failure_is_reported_without_state_change(tmp_path: Path, monkeypatch) -> None:
+    _app()
+    root = _root(tmp_path)
+    path = root / "data" / "rag_corpus" / GUIDE_FILE
+    before = path.read_text(encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("磁盘已满")
+
+    warnings: list[str] = []
+    monkeypatch.setattr(dialog_module, "judge_units", _boom)
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *_a, **_k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _p, _t, text, *_a, **_k: warnings.append(text))
+    dialog = _shown(CorpusValidityDialog(root))
+    dialog._hero_pane.note_edit.setText("机制没变")
+    dialog._hero_pane.judge_button.click()
+    assert warnings == ["磁盘已满"]
+    assert dialog.index_outdated is False
+    assert _labels(dialog) == ["法正", "如姬"] and dialog._current.label == "法正"
+    assert dialog._hero_pane.note_edit.text() == "机制没变"  # 没写成功，备注留着
+    assert path.read_text(encoding="utf-8") == before
+    dialog.close()
+
+
+def test_mixed_hero_opens_unit_detail_and_returns(tmp_path: Path, monkeypatch) -> None:
+    """同时被两名武将触发的配对整将判不了：从武将详情点进条目逐条判定，可返回该武将。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    dialog = _shown(CorpusValidityDialog(root, kind="combo"))
+    _select(dialog, "如姬")  # 名下唯一一条是需逐条确认的「如姬 + 韩信」
+    hero, detail = dialog._hero_pane, dialog._detail_pane
+    assert hero.judge_button.text() == "整将全部判定有效（0）" and not hero.judge_button.isEnabled()
+    hero.note_edit.setText("留给武将页的备注")
+    _click_unit(hero, 0)
+    assert dialog._detail_stack.currentWidget() is detail
+    assert detail.title_label.text() == "如姬 + 韩信" and not detail.back_button.isHidden()
+    assert detail.note_edit.text() == ""  # 条目的备注从空开始
+    assert detail.valid_button.isEnabled() and detail.invalid_button.isEnabled()
+
+    detail.back_button.click()
+    assert dialog._detail_stack.currentWidget() is hero and detail.back_button.isHidden()
+    assert hero.note_edit.text() == "留给武将页的备注"  # 返回不丢备注
+
+    # 失效只能逐条判：确认后该配对离开待判定，如姬这一行随之消失，落到下一名武将
+    _click_unit(hero, 0)
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *_a, **_k: QMessageBox.StandardButton.Yes)
+    detail.invalid_button.click()
+    blocks = _blocks(root, COMBO_FILE)
+    assert {blocks[block_id]["is_current"] for block_id in blocks if block_id.startswith("combo_如姬_韩信")} == {"false"}
+    assert dialog.index_outdated is True  # 配对被排除出注入：需重建向量索引
+    assert _labels(dialog) == ["韩信"] and dialog._current.label == "韩信"
+    assert dialog._detail_stack.currentWidget() is hero and hero.note_edit.text() == ""
+    dialog.close()
+
+
+def test_single_valid_judge_from_hero_stays_while_items_left(tmp_path: Path) -> None:
+    """从武将详情判了一条有效：该武将名下还有待判定就停在它那里，剩下的可整将。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    dialog = _shown(CorpusValidityDialog(root, kind="combo"))
+    _select(dialog, "韩信")  # 名下「如姬 + 韩信」需逐条、「苏武 + 韩信」可整将
+    hero = dialog._hero_pane
+    _click_unit(hero, 0)
+    dialog._detail_pane.valid_button.click()
+    assert _labels(dialog) == ["韩信"] and dialog._current.label == "韩信"
+    assert dialog._detail_stack.currentWidget() is hero
+    assert (hero.count_badge.text(), hero.judge_button.text()) == ("1 条", "整将全部判定有效（1）")
+    assert hero.unit_table.rowCount() == 1 and hero.unit_table.item(0, 0).text() == "苏武 + 韩信"
+    assert "validity" not in _blocks(root, COMBO_FILE)["combo_苏武_韩信"]
     dialog.close()

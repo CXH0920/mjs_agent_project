@@ -15,10 +15,12 @@ from src.data.hero_timeline import (
     combo_content_md5,
     event_skill_names,
     hero_last_change,
+    is_wording_only,
     load_timeline,
     normalize_change_type,
     parse_skill_entry,
     save_timeline,
+    split_wording_only,
     stamp_combo_block,
     stamp_guide_block,
     stamp_hero_block,
@@ -266,6 +268,60 @@ def test_adjustments_after_excludes_debut_events():
     changes = adjustments_after("如姬", CORPUS_BASE_DATE, FIXTURE_TIMELINE)
     assert [e["change_type"] for e in changes] == ["增强"]
     assert adjustments_after("法正", CORPUS_BASE_DATE, FIXTURE_TIMELINE) == []  # 基线前
+
+
+# 如姬的措辞级调整：公告把逗号改成句号、删了一个空格，技能文本一个字没动
+WORDING_ONLY_EVENT = {
+    "date": "2026-09-20", "hero": "如姬", "change_type": "调整",
+    "skills": [{"skill": "窃符救赵", "before": "出牌阶段开始时，你可将一张手牌 交给其他角色。",
+                "after": "出牌阶段开始时。你可将一张手牌交给其他角色。"}],
+    "source": "announcement", "ref": "https://x/227", "announcement_title": "文本修正"}
+
+
+def _adjust_event(*skills: dict) -> dict:
+    return {"date": "2026-09-20", "hero": "如姬", "change_type": "调整",
+            "skills": list(skills), "source": "announcement"}
+
+
+def test_is_wording_only_only_when_punctuation_or_space_differ():
+    """只差标点 / 空白才算措辞级。符号（+ − →）承载数值与方向，改了照常算调整；
+    看不出改了什么（没有修改前后文本）同样不放行。"""
+    assert is_wording_only(WORDING_ONLY_EVENT)
+    assert is_wording_only(_adjust_event({"skill": "A", "before": "x，y。", "after": "x y"}))
+
+    assert not is_wording_only(_adjust_event({"skill": "A", "before": "体力上限+1", "after": "体力上限1"}))
+    assert not is_wording_only(_adjust_event({"skill": "A", "before": "摸两张牌→造成伤害", "after": "摸两张牌，造成伤害"}))
+    assert not is_wording_only(_adjust_event({"skill": "A", "before": "摸1张", "after": "摸2张"}))
+    # 多个技能里有一个实质修改：整次调整不算措辞级
+    assert not is_wording_only(_adjust_event({"skill": "A", "before": "x，y", "after": "x y"},
+                                             {"skill": "B", "before": "摸1张", "after": "摸2张"}))
+    assert not is_wording_only(_adjust_event({"skill": "窃符救赵", "change": "限制为出牌阶段触发"}))  # A 类快照
+    assert not is_wording_only(_adjust_event({"skill": "窃符救赵", "before": "旧文本"}))  # 缺修改后文本
+    assert not is_wording_only(_adjust_event())  # 技能级解析失败
+    assert not is_wording_only({"date": "2026-09-20", "hero": "如姬", "skills": ["汉使北牧"]})
+
+
+def test_adjustments_after_skips_wording_only_unless_kept():
+    """措辞级调整默认不作过时 / 待判定依据；keep_wording_only 取回来供判定页留痕。"""
+    timeline = {"events": [*FIXTURE_TIMELINE["events"], WORDING_ONLY_EVENT]}
+    assert [e["date"] for e in adjustments_after("如姬", CORPUS_BASE_DATE, timeline)] == ["2026-09-10"]
+    kept = adjustments_after("如姬", CORPUS_BASE_DATE, timeline, keep_wording_only=True)
+    assert [e["date"] for e in kept] == ["2026-09-10", "2026-09-20"]
+
+    substantive, wording_only = split_wording_only(kept)
+    assert [e["date"] for e in substantive] == ["2026-09-10"]
+    assert [e["date"] for e in wording_only] == ["2026-09-20"]
+
+
+def test_stamp_guide_block_ignores_wording_only_adjustment():
+    """正文提及被「调整」的技能名也不因措辞级调整过时：当前版本、不留任何提示。"""
+    timeline = {"events": [WORDING_ONLY_EVENT]}
+    for text in ("窃符救赵是如姬的核心技能。", "如姬整体运营思路。"):
+        block = {"block_id": "guide_如姬_1", "hero": "如姬", "text": text}
+        stamp_guide_block(block, timeline=timeline)
+        assert block["is_current"] == "true"
+        assert "staleness_reason" not in block
+        assert "staleness_hint" not in block
 
 
 def test_stamp_guide_block_keeps_invalid_verdict_excluded():

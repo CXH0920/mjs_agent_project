@@ -8,7 +8,7 @@ objectName 复用 indexRefine* 样式钩子（同款外观，零新增 QSS）。
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,9 +16,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
-    QWidget,
 )
 from src.business.rag.corpus_validity_service import (
     KIND_COMBO,
@@ -27,12 +25,10 @@ from src.business.rag.corpus_validity_service import (
     VERDICT_VALID,
     ValidityUnit,
 )
+from src.ui.maintenance.validity_evidence_view import ValidityEvidenceView
 from src.ui.maintenance.validity_vocab import STATUS_TEXT, STATUS_TONE, banner, evidence_html
-from src.ui.shared.style import ROLE_DANGER, ROLE_PRIMARY, TONE_NEUTRAL, set_ui_role
+from src.ui.shared.style import ROLE_DANGER, ROLE_GHOST, ROLE_PRIMARY, TONE_NEUTRAL, set_ui_role
 from src.ui.shared.widgets import NoticeBanner, StatusBadge
-
-# 证据区（官方调整前后对比）最大高度：超出滚动，不挤压下方语料正文
-_EVIDENCE_MAX_HEIGHT = 280
 
 
 def _block_ids_text(unit: ValidityUnit) -> str:
@@ -71,6 +67,7 @@ class ValidityDetailPane(QFrame):
     """详情区 pane：条目头 → 基线横幅 → 判定证据 → 语料正文 → 判定操作行。"""
 
     judge_requested = Signal(str)  # 判定结论：valid / invalid
+    back_requested = Signal()  # 「返回武将」：从武将详情点进单条后回到该武将
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -84,6 +81,12 @@ class ValidityDetailPane(QFrame):
 
         head = QHBoxLayout()
         head.setSpacing(8)
+        # 从武将详情点进单条时出现；按条目清单直接选中的条目没有可返回的武将
+        self.back_button = QPushButton("◂ 返回武将")
+        set_ui_role(self.back_button, ROLE_GHOST)
+        self.back_button.setVisible(False)
+        self.back_button.clicked.connect(self.back_requested)
+        head.addWidget(self.back_button)
         self.title_label = QLabel("未选择条目")
         self.title_label.setObjectName("indexRefineItemTitle")
         head.addWidget(self.title_label)
@@ -104,22 +107,8 @@ class ValidityDetailPane(QFrame):
         self.banner.hide()
         pane_layout.addWidget(self.banner)
 
-        # 判定证据：官方调整与前后文本对比。富文本标签高度随内容自适应；条目大时
-        # 放进限高滚动区，不挤压下方正文
-        self.evidence_scroll = QScrollArea()
-        self.evidence_scroll.setWidgetResizable(True)
-        self.evidence_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.evidence_scroll.setMaximumHeight(_EVIDENCE_MAX_HEIGHT)
-        evidence_host = QWidget()
-        evidence_layout = QVBoxLayout(evidence_host)
-        evidence_layout.setContentsMargins(0, 0, 0, 0)
-        self.evidence_label = QLabel()
-        self.evidence_label.setObjectName("indexRefineReviewDiff")
-        self.evidence_label.setWordWrap(True)
-        self.evidence_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        evidence_layout.addWidget(self.evidence_label)
-        evidence_layout.addStretch(1)
-        self.evidence_scroll.setWidget(evidence_host)
+        # 判定证据：官方调整与前后文本对比，放进限高滚动区不挤压下方正文
+        self.evidence_scroll = ValidityEvidenceView(self)
         self.evidence_scroll.hide()
         pane_layout.addWidget(self.evidence_scroll)
 
@@ -188,35 +177,14 @@ class ValidityDetailPane(QFrame):
         self.banner.set_message(message)
         self.banner.set_tone(tone)
         self.banner.show()
-        self.evidence_label.setText(evidence_html(unit))
+        self.evidence_scroll.set_html(evidence_html(unit.changes, show_hero=unit.kind == KIND_COMBO))
         self.evidence_scroll.setVisible(bool(unit.changes))
         self.content_view.setPlainText(_content_text(unit))
         self.valid_button.setEnabled(True)
         self.invalid_button.setEnabled(True)
-        # 布局完成后按内容收口证据区高度（此时视口宽度才确定）
-        QTimer.singleShot(0, self._fit_evidence_height)
 
-    def _fit_evidence_height(self) -> None:
-        """证据区高度贴合内容（上限 _EVIDENCE_MAX_HEIGHT，超出才出滚动条）。
-
-        QScrollArea 的 sizeHint 偏大，内容只有一两行时也会占满高度，在证据与正文
-        之间留出大片空白；按折行后的实际高度设上限。但改上限后本窗格的布局不会
-        同步重算，仍按旧高度给证据区留位：证据区被截短而下方正文停在原位（留白），
-        或证据区变高后压住正文。所以改完上限立即让本窗格布局失效重算。
-        """
-        width = self.evidence_scroll.viewport().width()
-        height = self.evidence_label.heightForWidth(width) if width else 0
-        if height:
-            self.evidence_scroll.setMaximumHeight(min(_EVIDENCE_MAX_HEIGHT, height + 4))
-            self.layout().invalidate()
-            self.layout().activate()
-
-    def resizeEvent(self, event) -> None:
-        # 宽度变化会改变证据的折行高度；此刻子控件尚未按新尺寸布局，读到的是旧视口宽度，
-        # 推迟到布局完成后再收口
-        super().resizeEvent(event)
-        if not self.evidence_scroll.isHidden():
-            QTimer.singleShot(0, self._fit_evidence_height)
+    def set_returnable(self, returnable: bool) -> None:
+        self.back_button.setVisible(returnable)
 
     def note(self) -> str:
         return self.note_edit.text().strip()
