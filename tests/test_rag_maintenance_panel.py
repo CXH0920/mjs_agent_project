@@ -17,12 +17,14 @@ from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 from src.business.maintenance.maintenance_repositories import build
 from src.business.rag.audit_service import AuditIssue, audit_summary
 from src.ui.maintenance import rag_maintenance_panel as rag_panel
+from src.ui.maintenance.maintenance_todo_badges import unassigned_issues, weekly_steps
 from src.ui.maintenance.rag_maintenance_panel import (
     INDEX_TASK_NAME,
     RagMaintenancePanel,
     index_state,
 )
 from src.ui.maintenance.rule_doc.script_feedback import APPLY_NOTICE_CODE, APPLY_NOTICE_NOTE
+from src.ui.maintenance.weekly_todo_banner import issue_button_text
 from src.ui.shared.style import TONE_DANGER, TONE_PROPERTY, TONE_WARNING
 
 
@@ -119,7 +121,7 @@ def test_panel_renders(tmp_path: Path) -> None:
     assert panel._workspace.stack.count() == 5
     assert nav.current_key() == "武将分类"  # 默认选中首个维护对象
     assert "所有语料与数据源一致" in panel._status_label.text()
-    assert "人工维护提示" in panel._audit_label.text()
+    assert "本周待办" in panel._weekly_banner.title_label.text()
     assert hasattr(panel, "_special_cards")
     assert hasattr(panel, "_classification")
     assert hasattr(panel, "_card_points")
@@ -259,7 +261,7 @@ def test_jump_to_stale_kinds_pass_matching_review_level(tmp_path: Path, monkeypa
 
 
 def test_open_refinement_passes_stale_hits_of_last_audit(tmp_path: Path, monkeypatch) -> None:
-    """弹窗的复核清单取最近一次审计的三类时效命中（与横幅同源），打开时不重算；其他条目的 target 不混入。"""
+    """弹窗的复核清单取最近一次审计的三类时效命中（与待办条同源），打开时不重算；其他条目的 target 不混入。"""
     _app()
     panel = _panel(_make_root(tmp_path))
     skill_hit = {"level": "skill", "block_id": "hero_1_skill_观星"}
@@ -411,20 +413,36 @@ def test_index_rebuild_button_runs_indexer(tmp_path: Path, monkeypatch) -> None:
     panel.close()
 
 
+def _row_label(row) -> QLabel:
+    """待办条一行的说明文字标签（步骤行是标题样式，明细行是消息样式）。"""
+    label = row.findChild(QLabel, "noticeBannerTitle") or row.findChild(QLabel, "noticeBannerMessage")
+    assert label is not None, "待办条这一行没有说明文字"
+    return label
+
+
 def _row_text(row) -> str:
-    """审计横幅一行上的说明文字。"""
-    return row.findChild(QLabel, "noticeBannerMessage").text()
+    return _row_label(row).text()
 
 
-def _row_button(row) -> QPushButton:
-    """审计横幅一行上的动作按钮（每行至多一个）。"""
-    buttons = row.findChildren(QPushButton)
-    assert len(buttons) == 1
-    return buttons[0]
+def _row_button(row, text: str) -> QPushButton:
+    """待办条一行上指定文案的动作按钮（一行可能有「下一步」与「展开全部」两个）。"""
+    return next(button for button in row.findChildren(QPushButton) if button.text() == text)
 
 
-def test_audit_banner_collapsed_to_one_line_by_default(tmp_path: Path) -> None:
-    """审计提示默认只留一行摘要 + 「展开全部」：数量已分到左栏角标，明细与动作按需展开。"""
+def _todo_rows(panel: RagMaintenancePanel) -> list[tuple[str, str, list[str]]]:
+    """待办条各行 → (标题样式/消息样式, 说明文字, 按钮文案列表)；「收起」行没有说明文字。"""
+    rows = []
+    for row in panel._weekly_banner.rows:
+        label = (_row_label(row) if row.findChild(QLabel) is not None else None)
+        rows.append(("标题" if label is not None and label.objectName() == "noticeBannerTitle" else "明细",
+                     label.text() if label is not None else "",
+                     [button.text() for button in row.findChildren(QPushButton)]))
+    return rows
+
+
+def test_todo_banner_collapsed_to_next_step_by_default(tmp_path: Path) -> None:
+    """待办条默认只留一行：下一步是哪一步、做什么、还剩几步、有无步骤外提示；按钮即下一步动作。
+    数据源问题排在最前：后序步骤即使有待办也先修数据源。"""
     _app()
     root = _make_root(tmp_path)
     _write(root / "data" / "special_cards.json", [
@@ -433,48 +451,96 @@ def test_audit_banner_collapsed_to_one_line_by_default(tmp_path: Path) -> None:
     ])
     panel = _panel(root)
     issues = audit_summary(root)
-    assert len(issues) > 3
-    assert len(panel._audit_rows) == 1
-    errors = sum(issue.severity == "error" for issue in issues)
-    expected = f"共 {len(issues)} 条待办" + (f"，其中错误 {errors} 条" if errors else "")
-    assert _row_text(panel._audit_rows[0]) == f"· {expected}（各对象数量见左栏角标）"
-    assert _row_button(panel._audit_rows[0]).text() == "展开全部"
-    # 无提示时横幅整体隐藏
-    panel._refresh_audit_banner([])
-    assert not panel._audit_banner.isVisibleTo(panel)
+    rows = [row for name, row in panel._task_rows.items() if name != INDEX_TASK_NAME]
+    steps = weekly_steps(issues, rows, panel._rule_doc._proposal_tab.pending_count,
+                         panel._task_rows[INDEX_TASK_NAME])
+    todo = [step for step in steps if step.count]
+    assert len(todo) > 1 and todo[0].order == 1
+    others = unassigned_issues(issues)
+    expected = f"· 下一步「1 数据源维护」：{todo[0].summary}" + f"；另有 {len(todo) - 1} 步待处理"
+    if others:
+        expected += f"；{len(others)} 条提示需留意"
+    assert _todo_rows(panel) == [("明细", expected, ["去处理", "展开全部"])]
+    assert panel._weekly_banner.title_label.text() == f"本周待办 · 已完成 {6 - len(todo)}/6"
+    # 全部完成且没有步骤外提示：整条隐藏（语料与索引都最新）
+    panel._task_rows = {"武将语料": {"name": "武将语料", "status": "最新"},
+                        INDEX_TASK_NAME: {"name": INDEX_TASK_NAME, "status": "最新"}}
+    panel._refresh_todo_banner([])
+    assert not panel._weekly_banner.isVisibleTo(panel)
     panel.close()
 
 
-def test_audit_banner_expand_and_collapse(tmp_path: Path) -> None:
-    """点「展开全部」逐条显示（错误在前）+「收起」；再点回到一行摘要；展开态跨刷新保留。"""
+def test_todo_banner_expand_lists_steps_then_issues(tmp_path: Path, monkeypatch) -> None:
+    """展开：未完成步骤各一行（带下一步按钮，后序步骤提示先做前序），其下是该步条目逐条动作，
+    步骤外提示单列；展开态跨刷新保留；步骤按钮路由到各工作台的页面级动作。"""
     _app()
-    root = _make_root(tmp_path)
-    (root / "data" / "equip_attrs.json").unlink()  # 数据源缺失 = 错误级条目
-    _write(root / "data" / "special_cards.json", [
-        {"category": "专属牌", "name": "龙泉剑", "hero": "白蹄乌", "settlement": ""},
-        {"category": "专属牌", "name": "青釭剑", "hero": "乐广", "settlement": ""},
-    ])
-    panel = _panel(root)
-    issues = audit_summary(root)
-    assert len(issues) > 3
-    assert any(issue.severity == "error" for issue in issues)
-
-    _row_button(panel._audit_rows[0]).click()  # 展开
-    assert panel._banner_expanded is True
-    assert len(panel._audit_rows) == len(issues) + 1
-    assert all(row.isVisibleTo(panel) for row in panel._audit_rows)
-    assert _row_button(panel._audit_rows[-1]).text() == "收起"
-    texts = [_row_text(row)[2:] for row in panel._audit_rows[:-1]]
-    assert texts == [issue.message for issue in sorted(
-        issues, key=lambda issue: issue.severity != "error")]  # 逐条一条不少，错误在前
+    panel = _panel(_make_root(tmp_path))
+    panel._task_rows = {
+        "武将语料": {"name": "武将语料", "status": "待重建"},
+        INDEX_TASK_NAME: {"name": INDEX_TASK_NAME, "status": "待同步"},
+    }
+    issues = [
+        AuditIssue(kind="unclassified_hero", message="未归类武将 1 人", target_tab="武将分类维护",
+                   target=["张华"]),
+        AuditIssue(kind="guide_validity_pending", message="攻略语料待判定 2 个武将",
+                   target_tab="武将攻略", count=2),
+        AuditIssue(kind="rule_doc_triage_backlog", message="3 条武将数据变更未分诊",
+                   target_tab="元规则母本维护", count=3),
+        AuditIssue(kind="audit_self_failed", message="语料审计自身失败", severity="error", count=1),
+    ]
+    panel._refresh_todo_banner(issues)
+    assert _todo_rows(panel) == [
+        ("明细", "· 下一步「1 数据源维护」：1 项待处理；另有 4 步待处理；1 条提示需留意",
+         ["去处理", "展开全部"]),
+    ]
+    _row_button(panel._weekly_banner.rows[0], "展开全部").click()
+    assert panel._weekly_banner.expanded is True
+    assert _todo_rows(panel) == [
+        ("标题", "1 数据源维护：1 项待处理", ["去处理"]),
+        ("明细", "· 未归类武将 1 人", ["去归类"]),
+        ("标题", "2 重建语料：1 项待重建（建议先完成第 1 步）", ["去重建"]),
+        ("标题", "3 有效性判定：攻略 2 个武将待判定（建议先完成第 1 步）", ["去判定"]),
+        ("明细", "· 攻略语料待判定 2 个武将", ["去判定"]),
+        ("标题", "5 元规则母本：3 条变更未分诊（建议先完成第 1 步）", ["去分诊"]),
+        ("明细", "· 3 条武将数据变更未分诊", ["去分诊"]),
+        ("标题", "6 同步向量索引：向量索引待同步（建议先完成第 1 步）", ["立即同步"]),
+        ("明细", "· 语料审计自身失败", []),  # 审计自身失败没有可做的动作
+        ("明细", "", ["收起"]),
+    ]
+    assert panel._weekly_banner.title_label.text() == "本周待办 · 已完成 1/6"
     # 展开态跨刷新保留（切页/保存触发的 refresh 不把处理中的清单折叠回去）
-    panel._refresh_audit_banner(audit_summary(root))
-    assert panel._banner_expanded is True
-    assert len(panel._audit_rows) == len(issues) + 1
-    _row_button(panel._audit_rows[-1]).click()  # 收起
-    assert panel._banner_expanded is False
-    assert len(panel._audit_rows) == 1
-    assert _row_button(panel._audit_rows[0]).text() == "展开全部"
+    panel._refresh_todo_banner(issues)
+    assert panel._weekly_banner.expanded is True and len(panel._weekly_banner.rows) == 10
+
+    ran: list = []
+    monkeypatch.setattr(panel, "_jump_to_issue", lambda issue: ran.append(issue.kind))
+    monkeypatch.setattr(panel, "_run", lambda args: ran.append(args))
+    monkeypatch.setattr(panel, "_run_index", lambda: ran.append("index"))
+    monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": ran.append("refine"))
+    monkeypatch.setattr(panel._rule_doc, "focus_proposal", lambda: ran.append("proposal"))
+    for row in panel._weekly_banner.rows:  # 自上而下逐个按钮点过去（末行「收起」除外）
+        for button in row.findChildren(QPushButton):
+            if button.text() != "收起":
+                button.click()
+    assert ran == ["unclassified_hero", "unclassified_hero", ["--force"], "guide_validity_pending",
+                   "guide_validity_pending", "proposal", "rule_doc_triage_backlog", "index"]
+
+    _row_button(panel._weekly_banner.rows[-1], "收起").click()
+    assert panel._weekly_banner.expanded is False
+    assert len(panel._weekly_banner.rows) == 1
+    panel.close()
+
+
+def test_todo_step_without_jump_target_opens_refinement(tmp_path: Path, monkeypatch) -> None:
+    """索引精化步的条目落点是操作栏入口、不是左栏行：步骤按钮直接进精化页（普通范围，非待复核）。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    opened: list[str] = []
+    monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": opened.append(review_level))
+    panel._refresh_todo_banner([AuditIssue(kind="pending_refinement", message="待精化", count=2)])
+    assert _todo_rows(panel) == [("明细", "· 下一步「4 索引精化」：2 块待精化", ["去精化", "展开全部"])]
+    _row_button(panel._weekly_banner.rows[0], "去精化").click()
+    assert opened == [""]
     panel.close()
 
 
@@ -510,7 +576,7 @@ def test_nav_items_fit_without_scrollbar(tmp_path: Path) -> None:
     root = _make_root(tmp_path)
     panel = _panel(root)
     panel.resize(900, 760)
-    panel._audit_banner.hide()
+    panel._weekly_banner.hide()
     panel.show()
     QApplication.processEvents()
     bar = panel._workspace.nav._scroll.verticalScrollBar()
@@ -807,13 +873,13 @@ def test_validity_corpus_rows_open_validity_dialog(tmp_path: Path, monkeypatch) 
 
 
 def test_validity_issue_jumps_to_dialog_with_matching_kind(tmp_path: Path, monkeypatch) -> None:
-    """审计横幅两类待判定条目「去判定」：按条目语料类型打开判定页。"""
+    """待办条两类待判定条目「去判定」：按条目语料类型打开判定页。"""
     _app()
     panel = _panel(_make_root(tmp_path))
     opened = _fake_validity(monkeypatch)
     for kind, tab in (("guide", "武将攻略"), ("combo", "组合语料")):
         issue = AuditIssue(kind=f"{kind}_validity_pending", message="x", target_tab=tab)
-        assert panel._ISSUE_BUTTON_TEXT[issue.kind] == "去判定"
+        assert issue_button_text(issue) == "去判定"
         panel._jump_to_issue(issue)
     assert [item["kind"] for item in opened] == ["guide", "combo"]
     panel.close()
@@ -867,7 +933,7 @@ def test_triage_backlog_issue_leads_banner_and_jumps_to_proposal_tab(tmp_path: P
     assert backlog.target_tab == "元规则母本维护"
 
     panel = _panel(root)
-    assert panel._ISSUE_BUTTON_TEXT["rule_doc_triage_backlog"] == "去分诊"
+    assert issue_button_text(backlog) == "去分诊"
     panel._jump_to_issue(backlog)
     assert panel._workspace.current_source_key() == "元规则母本"
     assert panel._rule_doc._tabs.currentWidget() is panel._rule_doc._proposal_tab
@@ -887,19 +953,25 @@ def test_pending_refinement_and_stale_corpus_rows_get_actions(tmp_path: Path, mo
     """此前无按钮的两类条目补上动作：待精化→「去精化」；武将语料落后→「重建武将语料」直接执行。"""
     _app()
     panel = _panel(_make_root(tmp_path))
-    panel._banner_expanded = True  # 横幅默认收成一行，逐条动作按钮展开后才有
-    panel._refresh_audit_banner([
+    panel._refresh_todo_banner([
         AuditIssue(kind="pending_refinement", message="索引字段待精化 2 块"),
         AuditIssue(kind="hero_corpus_stale", message="武将语料与 heroes.json 不一致 1 处", target=[]),
     ])
-    assert [_row_button(row).text() for row in panel._audit_rows[:-1]] == ["去精化", "重建武将语料"]  # 末行是「收起」
+    panel._weekly_banner.toggle()  # 待办条默认收成一行，逐条动作按钮展开后才有
+    assert _todo_rows(panel) == [
+        ("标题", "2 重建语料：武将语料内容过期", ["去重建"]),
+        ("明细", "· 武将语料与 heroes.json 不一致 1 处", ["重建武将语料"]),
+        ("标题", "4 索引精化：1 块待精化（建议先完成第 2 步）", ["去精化"]),
+        ("明细", "· 索引字段待精化 2 块", ["去精化"]),
+        ("明细", "", ["收起"]),
+    ]
     opened: list[str] = []
     ran: list[list[str]] = []
     monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": opened.append(review_level))
     monkeypatch.setattr(panel, "_run", lambda args: ran.append(args))
 
-    _row_button(panel._audit_rows[0]).click()
-    _row_button(panel._audit_rows[1]).click()
+    _row_button(panel._weekly_banner.rows[1], "重建武将语料").click()
+    _row_button(panel._weekly_banner.rows[3], "去精化").click()
 
     assert opened == [""]  # 待精化：普通打开索引精化（非「待复核」范围）
     assert ran == [["--force", "--only", "武将语料"]]
@@ -910,20 +982,25 @@ def test_sync_risk_rows_route_to_distinct_actions(tmp_path: Path, monkeypatch) -
     """疑未同步→「去更新武将数据」经信号交主窗口打开公告更新；时间轴缺失→「查看说明」弹补齐说明。"""
     _app()
     panel = _panel(_make_root(tmp_path))
-    panel._banner_expanded = True
-    panel._refresh_audit_banner([
+    panel._refresh_todo_banner([
         AuditIssue(kind="heroes_unsynced", message="heroes.json 疑未同步 1 人：乐广"),
         AuditIssue(kind="timeline_missing", message="时间轴未初始化（缺少 data/mjs_adjustments.json）"),
     ])
-    assert [_row_button(row).text() for row in panel._audit_rows[:-1]] == ["去更新武将数据", "查看说明"]
+    panel._weekly_banner.toggle()
+    assert _todo_rows(panel) == [
+        ("标题", "1 数据源维护：2 项待处理", ["去处理"]),
+        ("明细", "· heroes.json 疑未同步 1 人：乐广", ["去更新武将数据"]),
+        ("明细", "· 时间轴未初始化（缺少 data/mjs_adjustments.json）", ["查看说明"]),
+        ("明细", "", ["收起"]),
+    ]
     requested: list[int] = []
     panel.hero_update_requested.connect(lambda: requested.append(1))
     viewers = _capture_viewer(monkeypatch)
 
-    _row_button(panel._audit_rows[0]).click()
+    _row_button(panel._weekly_banner.rows[1], "去更新武将数据").click()
     assert requested == [1] and viewers == []  # 更新入口在主窗口的公告更新对话框，本面板只发信号
 
-    _row_button(panel._audit_rows[1]).click()
+    _row_button(panel._weekly_banner.rows[2], "查看说明").click()
     assert len(viewers) == 1
     body = viewers[0].body.toPlainText()
     assert "pull_data pull" in body and "import_hero_adjustments" in body
@@ -1199,14 +1276,14 @@ def test_page_result_bar_offers_index_sync_after_corpus_rebuild(tmp_path: Path, 
     panel.close()
 
 
-def test_page_result_bar_sits_between_action_bar_and_audit_banner(tmp_path: Path) -> None:
-    """页面级结论的位置（R7.1）：操作栏下方、审计横幅上方——紧挨发起它的操作入口。"""
+def test_page_result_bar_sits_between_action_bar_and_todo_banner(tmp_path: Path) -> None:
+    """页面级结论的位置（R7.1）：操作栏下方、本周待办条上方——紧挨发起它的操作入口。"""
     _app()
     panel = _panel(_make_root(tmp_path))
     layout = panel.layout()
     action_at = layout.indexOf(panel._action_bar)
     bar_at = layout.indexOf(panel._result_bar)
-    banner_at = layout.indexOf(panel._audit_banner)  # 横幅平时隐藏，但仍在布局里占位
+    banner_at = layout.indexOf(panel._weekly_banner)  # 待办条平时可能隐藏，但仍在布局里占位
     assert 0 <= action_at < bar_at < banner_at < layout.indexOf(panel._workspace)
     panel.close()
 

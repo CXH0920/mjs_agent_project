@@ -4,7 +4,7 @@
 布局重排后由 MaintenanceWorkspace 承载结构：左栏 11 项（5 个可编辑维护对象 +
 5 个只读语料 + 1 个向量索引，状态点对齐语料任务/索引状态）+ 右侧数据源工作区
 （复用现有 5 个面板）+ 底部折叠执行日志。本面板只保留业务逻辑：语料与索引
-状态计算、审计提示、索引精化与本地一键执行 scripts/maintain_rag.py /
+状态计算、本周待办条（六个工作台的待办按处理次序串成一条）、索引精化与本地一键执行 scripts/maintain_rag.py /
 src.rag.indexer（ScriptRunner，实时输出日志；面板只显示当前执行，历史留
 内存快照经下拉弹窗回看）、长任务的进度/取消/结局反馈（进行中状态在
 maintenance_task_state）、只读语料元信息查看（corpus_meta_viewer）、攻略/配队
@@ -20,8 +20,6 @@ from pathlib import Path
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFrame,
-    QHBoxLayout,
-    QLabel,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -58,12 +56,17 @@ from src.ui.maintenance.maintenance_task_state import (
     rule_doc_script_label,
 )
 from src.ui.maintenance.maintenance_todo_badges import (
-    banner_order,
-    banner_summary,
+    STEP_INDEX,
+    STEP_REBUILD,
+    STEP_REFINE,
+    STEP_RULE_DOC,
+    TodoStep,
     nav_badges,
     refine_button_text,
     refinement_counts,
     status_summary,
+    unassigned_issues,
+    weekly_steps,
 )
 from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
 from src.ui.maintenance.readonly_viewer_dialog import ReadonlyViewerDialog
@@ -75,16 +78,14 @@ from src.ui.maintenance.rule_doc.script_feedback import (
 from src.ui.maintenance.rule_doc_panel import RuleDocPanel
 from src.ui.maintenance.script_result_bar import ScriptResultBar
 from src.ui.maintenance.special_cards_panel import SpecialCardsPanel
+from src.ui.maintenance.weekly_todo_banner import WeeklyTodoBanner
 from src.ui.shared.style import (
     ROLE_PRIMARY,
     ROLE_SECONDARY,
-    SPACE_MD,
-    SPACE_SM,
     TONE_DANGER,
     TONE_INFO,
     TONE_SUCCESS,
     TONE_WARNING,
-    set_tone,
     set_ui_role,
 )
 from src.ui.shared.widgets import PageActionBar, show_toast
@@ -138,7 +139,7 @@ class RagMaintenancePanel(QWidget):
     # 未来消费者方向：状态栏「语料待重建」类跨页联动，接线时在组合根
     # （main_window）桥接，先例见 synergies_changed（main_window.py 顶部连接区）。
     data_changed = Signal()
-    # 横幅「去更新武将数据」：更新入口（公告更新对话框）在主窗口，经组合根（main_window）桥接
+    # 待办条「去更新武将数据」：更新入口（公告更新对话框）在主窗口，经组合根（main_window）桥接
     hero_update_requested = Signal()
     # 长任务状态 (running/failed/idle, 胶囊文案)：状态栏胶囊在主窗口，经组合根桥接
     task_state_changed = Signal(str, str)
@@ -203,35 +204,18 @@ class RagMaintenancePanel(QWidget):
         self._action_bar.add_action(self._index_button, ROLE_PRIMARY)
         layout.addWidget(self._action_bar)
 
-        # 页面级结果条（操作栏下方、审计横幅上方）：语料重建 / 合入成功后若向量索引落后，留一条「立即同步」
+        # 页面级结果条（操作栏下方、本周待办条上方）：语料重建 / 合入成功后若向量索引落后，留一条「立即同步」
         self._result_bar = ScriptResultBar(self)
         self._result_bar.action_requested.connect(lambda _key: self._run_index())
         layout.addWidget(self._result_bar)
 
-        # 审计提示条：跨数据源人工维护清单，有提示才出现（默认收成一行摘要，可展开全部）
-        self._banner_expanded = False  # 展开/收起跨刷新保留（处理中不被折叠回去）
+        # 本周待办条：六个工作台的待办按处理次序串成一条，有未完成步骤才出现
+        # （默认收成「下一步」一行，可展开逐步明细；展开态留在控件内，刷新不折叠）
         self._audit_issues: list[AuditIssue] = []  # 最近一次清单（切换按钮重渲染用）
-        self._audit_banner = QFrame()
-        self._audit_banner.setObjectName("noticeBanner")
-        banner_layout = QHBoxLayout(self._audit_banner)
-        banner_layout.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_SM)
-        banner_layout.setSpacing(SPACE_MD)
-        banner_text_layout = QVBoxLayout()
-        banner_text_layout.setContentsMargins(0, 0, 0, 0)
-        banner_text_layout.setSpacing(2)
-        self._audit_label = QLabel("人工维护检查通过")
-        self._audit_label.setObjectName("noticeBannerTitle")
-        banner_text_layout.addWidget(self._audit_label)
-        self._audit_list = QWidget()
-        self._audit_list_layout = QVBoxLayout(self._audit_list)
-        self._audit_list_layout.setContentsMargins(0, 0, 0, 0)
-        self._audit_list_layout.setSpacing(4)
-        self._audit_rows: list[QWidget] = []
-        banner_text_layout.addWidget(self._audit_list)
-        banner_layout.addLayout(banner_text_layout, 1)
-        set_tone(self._audit_banner, TONE_SUCCESS)
-        self._audit_banner.hide()
-        layout.addWidget(self._audit_banner)
+        self._weekly_banner = WeeklyTodoBanner(self)
+        self._weekly_banner.step_requested.connect(self._on_todo_step)
+        self._weekly_banner.issue_requested.connect(self._jump_to_issue)
+        layout.addWidget(self._weekly_banner)
 
         # 工作台外壳：左栏导航 + 右侧面板（实例复用）+ 底部折叠日志
         self._workspace = MaintenanceWorkspace(self)
@@ -356,31 +340,15 @@ class RagMaintenancePanel(QWidget):
             self._rebuild_buttons[key].setVisible(self._task_rows[task_name]["status"] == "待重建")
         issues = audit_summary(self._root, pending)
         # 待办数字一次算清（maintenance_todo_badges）：左栏角标、精化按钮、操作栏摘要、
-        # 横幅摘要同源，不在各处各数一遍
+        # 本周待办条六步同源，不在各处各数一遍
         self._refine_button.setText(refine_button_text(*refinement_counts(issues, len(pending))))
         self._workspace.set_badges(nav_badges(issues, self._rule_doc._proposal_tab.pending_count))
         self._action_bar.set_status(*status_summary(rows, issues, self._task_rows[INDEX_TASK_NAME]))
-        self._refresh_audit_banner(issues)
+        self._refresh_todo_banner(issues)
 
     # ---------------------------------------------------------------
-    # 审计提示条（默认收成一行摘要；展开后逐条 + 跳转按钮，错误在前）
+    # 本周待办条（默认收成「下一步」一行；展开后逐步 + 逐条动作，错误在前）
     # ---------------------------------------------------------------
-    # 特殊按钮文案；其余类型统一用「去检查」。没有落点页签的类型（target_tab 为空）
-    # 也在此登记：横幅按钮的有无据此判定，动作见 _jump_to_issue
-    _ISSUE_BUTTON_TEXT = {
-        "unclassified_hero": "去归类",
-        "missing_settlement": "去补全",
-        "curated_stale": "去复核",
-        "curated_stale_possible": "去复核",
-        "card_curated_stale": "去复核",
-        "rule_doc_triage_backlog": "去分诊",
-        "guide_validity_pending": "去判定",
-        "combo_validity_pending": "去判定",
-        "pending_refinement": "去精化",
-        "hero_corpus_stale": "重建武将语料",
-        "heroes_unsynced": "去更新武将数据",
-        "timeline_missing": "查看说明",
-    }
     # 时效类条目 → 索引精化「待复核」范围的起始定位级别（命中的 level）
     _STALE_REVIEW_LEVELS = {
         "curated_stale": "skill",
@@ -388,59 +356,28 @@ class RagMaintenancePanel(QWidget):
         "card_curated_stale": "card",
     }
 
-    def _refresh_audit_banner(self, issues: list[AuditIssue]) -> None:
+    def _refresh_todo_banner(self, issues: list[AuditIssue]) -> None:
+        """按六步现状重排待办条；步骤与数字的换算在 maintenance_todo_badges.weekly_steps。"""
         self._audit_issues = issues
-        if not issues:
-            self._audit_banner.hide()
-            return
-        set_tone(self._audit_banner, TONE_WARNING)
-        self._audit_label.setText("人工维护提示")
-        for row in self._audit_rows:
-            row.setParent(None)
-            row.deleteLater()
-        self._audit_rows.clear()
-        if self._banner_expanded:
-            for issue in banner_order(issues):
-                has_action = bool(issue.target_tab) or issue.kind in self._ISSUE_BUTTON_TEXT
-                button = self._ISSUE_BUTTON_TEXT.get(issue.kind, "去检查") if has_action else ""
-                self._add_audit_row(issue.message, button,
-                                    lambda _=False, iss=issue: self._jump_to_issue(iss))
-            self._add_audit_row("", "收起", self._toggle_audit_banner)
+        rows = [row for name, row in self._task_rows.items() if name != INDEX_TASK_NAME]
+        self._weekly_banner.render(
+            weekly_steps(issues, rows, self._rule_doc._proposal_tab.pending_count,
+                         self._task_rows[INDEX_TASK_NAME]),
+            unassigned_issues(issues))
+
+    def _on_todo_step(self, step: TodoStep) -> None:
+        """某一步的「下一步」动作。重建语料 / 索引精化 / 元规则母本 / 同步索引是页面级
+        动作；数据源维护与有效性判定跳到该步第一条条目（落点与定位见 _jump_to_issue）。"""
+        if step.order == STEP_REBUILD:
+            self._run(["--force"])
+        elif step.order == STEP_INDEX:
+            self._run_index()
+        elif step.order == STEP_REFINE:
+            self._open_refinement()
+        elif step.order == STEP_RULE_DOC:
+            self._rule_doc.focus_proposal()
         else:
-            # 默认只留一行：数量已分到左栏各项的角标上，明细与动作按需展开
-            self._add_audit_row(banner_summary(issues), "展开全部", self._toggle_audit_banner)
-        self._audit_banner.show()
-
-    def _toggle_audit_banner(self) -> None:
-        """展开/收起全部审计提示（按钮行随 _audit_rows 重建自回收）。"""
-        self._banner_expanded = not self._banner_expanded
-        self._refresh_audit_banner(self._audit_issues)
-
-    def _add_audit_row(self, text: str, button_text: str, on_click=None) -> None:
-        """横幅里的一行：说明文字 + 右侧一个按钮；入布局并登记到 _audit_rows（重建时回收）。"""
-        row = self._build_audit_row(text, button_text, on_click)
-        self._audit_list_layout.addWidget(row)
-        self._audit_rows.append(row)
-
-    def _build_audit_row(self, text: str, button_text: str, on_click=None) -> QWidget:
-        """一行 = 可选说明文字 + 右侧一个按钮；无文字的行（「收起」）不出空的项目符号。"""
-        row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        if text:
-            label = QLabel("· " + text)
-            label.setObjectName("noticeBannerMessage")
-            label.setWordWrap(True)
-            layout.addWidget(label, 1)
-        else:
-            layout.addStretch(1)
-        if button_text:
-            button = QPushButton(button_text)
-            set_ui_role(button, ROLE_SECONDARY)
-            button.clicked.connect(on_click)
-            layout.addWidget(button)
-        return row
+            self._jump_to_issue(step.issues[0])
 
     def _jump_to_issue(self, issue: AuditIssue) -> None:
         """按审计条目跳转到左栏对应维护对象并定位目标数据。
@@ -455,7 +392,7 @@ class RagMaintenancePanel(QWidget):
             return
         validity_kind = VALIDITY_KIND_BY_KEY.get(issue.target_tab)
         if validity_kind and issue.kind == f"{validity_kind}_validity_pending":
-            self._open_validity(validity_kind)  # 横幅「去判定」：按条目语料类型打开判定页
+            self._open_validity(validity_kind)  # 待办条「去判定」：按条目语料类型打开判定页
             return
         # 以下三类没有落点页签，动作即处置
         if issue.kind == "hero_corpus_stale":
@@ -474,7 +411,7 @@ class RagMaintenancePanel(QWidget):
             self._workspace.select_source(key)
         kind = issue.kind
         if kind == "rule_doc_triage_backlog":
-            # 分诊欠账直达提案工作台（横幅「去分诊」）
+            # 分诊欠账直达提案工作台（待办条「去分诊」）
             self._rule_doc.focus_proposal()
         elif kind == "unclassified_hero":
             self._classification.focus_unclassified()
@@ -497,7 +434,7 @@ class RagMaintenancePanel(QWidget):
     def _open_refinement(self, review_level: str = "") -> None:
         """打开索引精化弹窗；review_level（skill/hero/card）非空时进「待复核」范围并定位该类首条。
 
-        复核清单取最近一次审计的三类时效命中（与横幅条目同源：条目的 target 即命中本身），
+        复核清单取最近一次审计的三类时效命中（与待办条目同源：条目的 target 即命中本身），
         不在打开时重算。
         """
         hits = [hit for issue in self._audit_issues if issue.kind in self._STALE_REVIEW_LEVELS
@@ -532,7 +469,7 @@ class RagMaintenancePanel(QWidget):
         return True
 
     def _open_validity(self, kind: str) -> None:
-        """打开语料有效性判定页（左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口）。
+        """打开语料有效性判定页（左栏「武将攻略」「组合语料」与本周待办条「去判定」共用入口）。
 
         判定写的是语料里的版本戳：按武将召回与关键词兜底路径已随写盘作废缓存；向量
         检索读的是索引内存储的版本戳，需重建向量索引才生效——关闭时若本次有判定
