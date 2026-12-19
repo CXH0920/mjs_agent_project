@@ -164,4 +164,4 @@ class EquipAttrsPanel(QWidget):
             self.reload_data()  # 已保存部分落盘、未保存部分已回滚，界面与磁盘重新对齐
             return
         self.data_changed.emit()
-        show_toast(self, "装备属性已保存，请在知识库维护中重建语料")
+        show_toast(self, "装备属性已保存，点「重建语料」后生效")

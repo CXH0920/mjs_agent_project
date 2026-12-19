@@ -312,7 +312,7 @@ class CardPointsPanel(QWidget):
             dialog,
             lambda: self._service.add_card(dialog.item()),
             parent=self,
-            success_message="已新增牌行，请在知识库维护中重建语料",
+            success_message="已新增牌行，点「重建语料」后生效",
             on_retry=self.reload_data,
         )
         if saved:
@@ -332,7 +332,7 @@ class CardPointsPanel(QWidget):
             dialog,
             lambda: self._service.replace_card(current.name, current.suit, current.point, dialog.item()),
             parent=self,
-            success_message="已保存牌行，请在知识库维护中重建语料",
+            success_message="已保存牌行，点「重建语料」后生效",
             on_retry=self.reload_data,
         )
         if saved:
@@ -363,7 +363,7 @@ class CardPointsPanel(QWidget):
             return
         self._refresh_cards()
         self.data_changed.emit()
-        show_toast(self, "已删除牌行，请在知识库维护中重建语料")
+        show_toast(self, "已删除牌行，点「重建语料」后生效")
 
     # ---------------------------------------------------------------
     # 判定规则
@@ -391,7 +391,7 @@ class CardPointsPanel(QWidget):
             dialog,
             lambda: self._service.add_rule(dialog.item()),
             parent=self,
-            success_message="已新增判定规则，请在知识库维护中重建语料",
+            success_message="已新增判定规则，点「重建语料」后生效",
             on_retry=self.reload_data,
         )
         if saved:
@@ -410,7 +410,7 @@ class CardPointsPanel(QWidget):
             dialog,
             lambda: self._service.update_rule(dialog.item()),
             parent=self,
-            success_message="已保存判定规则，请在知识库维护中重建语料",
+            success_message="已保存判定规则，点「重建语料」后生效",
             on_retry=self.reload_data,
         )
         if saved:
@@ -441,7 +441,7 @@ class CardPointsPanel(QWidget):
             return
         self._refresh_rules()
         self.data_changed.emit()
-        show_toast(self, "已删除判定规则，请在知识库维护中重建语料")
+        show_toast(self, "已删除判定规则，点「重建语料」后生效")
 
     # ---------------------------------------------------------------
     # xlsx 导入（应急通道，覆盖点数与规则）
@@ -480,7 +480,7 @@ class CardPointsPanel(QWidget):
         if code == 0:
             self.reload_data()
             self.data_changed.emit()
-            show_toast(self, "已从 xlsx 导入，请在知识库维护中重建语料")
+            show_toast(self, "已从 xlsx 导入，点「重建语料」后生效")
         else:
             detail = "".join(self._import_output)[-2000:]
             QMessageBox.critical(self, "导入失败", f"迁移脚本退出码 {code}\n{detail}")

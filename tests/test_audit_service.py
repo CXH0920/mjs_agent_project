@@ -247,3 +247,19 @@ def test_validity_pending_issues_absent_without_corpus_or_triggers(tmp_path: Pat
     ])
     kinds = [issue.kind for issue in audit_summary(root)]
     assert not any(kind.endswith("_validity_pending") for kind in kinds)  # 调整在基线前，不触发
+
+
+def test_timeline_risks_split_into_actionable_kinds(tmp_path: Path) -> None:
+    """时间轴缺失与 heroes.json 疑未同步处置不同，分两种条目：横幅据此分别给「查看说明」「去更新武将数据」。"""
+    root = _make_root(tmp_path / "proj", [{"id": 1, "name": "曹操", "last_updated": "2026-09-01"}])
+    issues = {issue.kind: issue for issue in audit_summary(root)}
+    assert "时间轴未初始化" in issues["timeline_missing"].message
+    assert "heroes_unsynced" not in issues  # 缺时间轴时无从判断是否同步，不叠加第二条
+
+    _write(root / "data" / "mjs_adjustments.json", {"events": [
+        {"date": "2026-11-05", "hero": "曹操", "change_type": "调整", "skills": [{"skill": "奸雄"}]},
+    ]})
+    issues = {issue.kind: issue for issue in audit_summary(root)}
+    assert "timeline_missing" not in issues
+    assert "timeline_risk" not in issues  # 合成条目已拆分，不再出现
+    assert "疑未同步 1 人：曹操" in issues["heroes_unsynced"].message

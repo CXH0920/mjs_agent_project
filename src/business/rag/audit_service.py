@@ -39,6 +39,8 @@ CORPUS_DIR = "data/rag_corpus"
 
 # 泛指/占位武将名（专属牌 hero 字段中不代表具体武将，校验与 UI 共用）
 GENERIC_HERO_NAMES = frozenset({"通用", "—", "众多武将"})
+# 时间轴缺失的风险文案；_audit_summary 据此把时间轴风险分流为两种条目（处置不同）
+TIMELINE_MISSING_MESSAGE = "时间轴未初始化（缺少 data/mjs_adjustments.json）"
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,7 @@ class AuditIssue:
 
     - kind: 问题类型标识（unclassified_hero / unknown_hero / missing_settlement
       / bad_card_suit / bad_card_point / bad_equip_attrs 等）；
-    - target_tab: 跳转目标一级页签名（空表示无跳转）；
+    - target_tab: 跳转目标一级页签名（空表示没有落点页签；动作由 UI 按 kind 给出）；
     - target: 定位数据，按 kind 解释（未归类武将名列表 / 专属牌 (category, name)
       / 牌名列表）。
     """
@@ -592,12 +594,12 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                     f"（文本过期会盖住最新技能描述），请重建武将语料：{examples}",
             target=stale_corpus,  # 结构化命中清单（reason/hero/skill）
         ))
-    # 武将变更时间轴一致性（heroes.json 疑未同步），无跳转页签
-    timeline_messages = collect_timeline_risk_messages(root)
-    if timeline_messages:
+    # 武将数据同步风险拆两种条目：处置不同（疑未同步→去更新武将数据；时间轴缺失→按说明
+    # 补齐），合成一条时横幅给不出对应的动作
+    for message in collect_timeline_risk_messages(root):
         issues.append(AuditIssue(
-            kind="timeline_risk",
-            message="；".join(timeline_messages),
+            kind="timeline_missing" if message == TIMELINE_MISSING_MESSAGE else "heroes_unsynced",
+            message=message,
             severity="warning",
         ))
     # 元规则分诊欠账：当前武将数据相对分诊基线存在未分诊变更，放在首位——它是每周
@@ -622,7 +624,7 @@ def collect_timeline_risk_messages(root: Path) -> list[str]:
 
     timeline_path = root / "data" / "mjs_adjustments.json"
     if not timeline_path.exists():
-        return ["时间轴未初始化（缺少 data/mjs_adjustments.json）"]
+        return [TIMELINE_MISSING_MESSAGE]
     # 显式传 root 路径：无参 load_timeline() 固定读 PROJECT_ROOT 默认文件，
     # root != PROJECT_ROOT（测试 tmp_path）时会读到与存在性检查不同的文件
     timeline = load_timeline(timeline_path)

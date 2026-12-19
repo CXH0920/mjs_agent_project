@@ -31,7 +31,7 @@ from src.ui.maintenance.refinement_vocab import (
 )
 from src.ui.shared.rich_diff import build_diff_rows, rows_to_html
 from src.ui.shared.style import (
-    ROLE_DANGER,
+    ROLE_GHOST,
     ROLE_PRIMARY,
     ROLE_SECONDARY,
     TONE_INFO,
@@ -80,6 +80,7 @@ class RefinementEditorPane(QFrame):
         self._field_editors: dict[str, QPlainTextEdit] = {}
         self._field_cards: dict[str, QWidget] = {}
         self._field_badges: dict[str, StatusBadge] = {}
+        self._confirm_primary = False  # 「确认仍有效」当前是否为主按钮（见 set_confirm_primary）
         self._build_ui()
 
     # ---------------------------------------------------------------
@@ -125,8 +126,9 @@ class RefinementEditorPane(QFrame):
         splitter.setSizes([300, 400])
         pane_layout.addWidget(splitter, 1)
 
-        # 条目操作行：对「当前条目」的单条操作，横跨左右分栏底部；
-        # 保存当前为全对话框唯一 PRIMARY（最右，编辑完手指自然落在保存上）
+        # 条目操作行：对「当前条目」的单条操作，横跨左右分栏底部。最右位置留给当前块的
+        # 下一步：平时是「保存当前」，待复核块无需改动时是「确认仍有效」（主次随之互换，
+        # 见 set_confirm_primary），编辑完手指自然落在下一步上
         item_actions = QHBoxLayout()
         item_actions.setSpacing(8)
         self.suggest_one_button = QPushButton("LLM 建议（当前）")
@@ -136,18 +138,19 @@ class RefinementEditorPane(QFrame):
         self.skip_button = QPushButton("跳过当前")
         set_ui_role(self.skip_button, ROLE_SECONDARY)
         item_actions.addWidget(self.skip_button)
+        # 取消精化有二次确认兜底，按文字按钮呈现：实心危险色会盖过同行的保存/确认
         self.clear_button = QPushButton("取消精化")
-        set_ui_role(self.clear_button, ROLE_DANGER)
+        set_ui_role(self.clear_button, ROLE_GHOST)
         item_actions.addWidget(self.clear_button)
+        self.save_button = QPushButton("保存当前")
+        set_ui_role(self.save_button, ROLE_PRIMARY)
+        item_actions.addWidget(self.save_button)
         # 「确认仍有效」：待复核块的精化内容无需改动时，只刷新精化日期（显隐由对话框判定）
         self.confirm_valid_button = QPushButton("确认仍有效")
         set_ui_role(self.confirm_valid_button, ROLE_SECONDARY)
         self.confirm_valid_button.setToolTip("官方调整不影响索引字段时点这里：内容不变，只把精化日期记为今天")
         self.confirm_valid_button.setVisible(False)
         item_actions.addWidget(self.confirm_valid_button)
-        self.save_button = QPushButton("保存当前")
-        set_ui_role(self.save_button, ROLE_PRIMARY)
-        item_actions.addWidget(self.save_button)
         pane_layout.addLayout(item_actions)
 
     def _build_source_pane(self) -> QWidget:
@@ -238,6 +241,17 @@ class RefinementEditorPane(QFrame):
             editor = self._field_editors[field]
             editor.setEnabled(applicable)
             editor.setPlaceholderText(FIELD_HINTS[field] if applicable else NOT_APPLICABLE_HINT)
+
+    def set_confirm_primary(self, on: bool) -> None:
+        """「确认仍有效」出现即当前块的下一步：与「保存当前」互换主次，主按钮始终只有一个。
+
+        调用方每次按键后都会重跑按钮态，角色没变时直接返回，不重刷样式。
+        """
+        if on == self._confirm_primary:
+            return
+        self._confirm_primary = on
+        set_ui_role(self.confirm_valid_button, ROLE_PRIMARY if on else ROLE_SECONDARY)
+        set_ui_role(self.save_button, ROLE_SECONDARY if on else ROLE_PRIMARY)
 
     def show_review(self, hit: dict | None) -> None:
         """渲染当前块的复核依据；hit 为 None（无需复核）时横幅与差异一并隐藏。

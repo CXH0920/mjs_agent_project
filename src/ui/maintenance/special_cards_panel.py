@@ -143,7 +143,7 @@ class SpecialCardEditDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(PageHeader(
             "编辑专属牌" if self._item else "新增专属牌",
-            "维护 data/special_cards.json，保存后需在知识库维护中重建语料。",
+            "维护 data/special_cards.json，保存后点「重建语料」后生效。",
         ))
         form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -490,7 +490,7 @@ class SpecialCardsPanel(QWidget):
             dialog,
             lambda: self._service.add_item(dialog.item()),
             parent=self,
-            success_message="已新增，请在知识库维护中重建语料",
+            success_message="已新增，点「重建语料」后生效",
             on_retry=self.reload_data,
         )
         if saved:
@@ -508,7 +508,7 @@ class SpecialCardsPanel(QWidget):
             dialog,
             lambda: self._service.update_item(dialog.item()),
             parent=self,
-            success_message="已保存，请在知识库维护中重建语料",
+            success_message="已保存，点「重建语料」后生效",
             on_retry=self.reload_data,
         )
         if saved:
@@ -539,4 +539,4 @@ class SpecialCardsPanel(QWidget):
         self._current = None
         self._refresh_list()
         self.data_changed.emit()
-        show_toast(self, "已删除，请在知识库维护中重建语料")
+        show_toast(self, "已删除，点「重建语料」后生效")

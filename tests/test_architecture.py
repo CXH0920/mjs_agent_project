@@ -687,7 +687,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 重弹判定与指纹全部内聚在协调器，主窗口只增按钮装配）
     # 630 → 639：语料欠账跳转桥接 _goto_rag_maintenance（P0-2；芯片菜单行
     # 信号 → 切页知识库维护，切页回调自动 refresh，属组合根桥接既定模式）
-    "ui/app/main_window.py": 639,
+    # 639 → 642：知识库横幅「去更新武将数据」桥接 announcement_coordinator.
+    # open_announcement_dialog（更新入口只在主窗口，同属组合根桥接既定模式）
+    "ui/app/main_window.py": 642,
     # 首启向导主体（spec_onboarding T4–T6 三段体检 + T9 一键修复接线）。
     # 546 为复核修复后实测值（EnvCheckWorker 引用 GC 窗口修复 + 深链协调器
     # 整只重建防端口倒退）；三段渲染/协调器/预热接线为单一对话框内聚职责，
@@ -716,7 +718,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 356 → 374：元规则分诊接线——去掉 propose 的 --no-llm 硬编码、分诊/合入的
     # 业务失败码定制提示（3 通道不可用 / 2 前置校验未过）、focus_proposal 落点与
     # 完成回调按退出码区分"脚本失败"和"无新变更"（分诊本体在 rule_doc_triage_service）
-    "ui/maintenance/rule_doc_panel.py": 374,
+    # 374 → 380：文档状态页空态「开始检查」接线——check_requested 接 refresh_all，
+    # 走与「刷新状态」相同的串行检查；_run_script 返回是否已启动，入口被拦时
+    # 就地撤回检查态（页签本体改动在 rule_doc/audit_tab.py）
+    "ui/maintenance/rule_doc_panel.py": 380,
     # 953 → 781：清单/编辑构建与纯渲染拆入 refinement_list_pane / refinement_editor_pane
     # （审计 G4 切片 4.3；字段 34 → 12，方法数经 property 桥说明见 CLASS_BUDGETS 注释）
     # 790 → 806：构造加 focus_query 参数与 _apply_focus_query 定位（P1-1 审计
@@ -734,7 +739,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 范围的总览进度/空态/按钮显隐；复核依据（原因横幅 + 前后文本差异）与说明列的
     # 格式化下沉 refinement_editor_pane / refinement_list_pane / refinement_vocab，
     # 这里只留编排
-    "ui/maintenance/index_refinement_dialog.py": 962,
+    # 962 → 976：单块建议补数据保护——与批量建议同款的脏确认（启动前确认 + 到达时
+    # 比对启动快照，请求在途期间的新输入不被覆盖）；「确认仍有效」出现时与
+    # 「保存当前」互换主次（一行委托，主次切换本体在 refinement_editor_pane）
+    "ui/maintenance/index_refinement_dialog.py": 976,
     # 911 → 492：两刀绞杀——4.6a 名称证据解析与页面消歧出仓 name_resolution.py，
     # 4.6b 批量画布三函数出仓 batch_canvas.py（审计 G3）
     # 492 → 498：B1 修复批——team 徽记归一化失败后的主/复核引擎链式单条重试
@@ -1006,7 +1014,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # rule_doc_triage_service.triage_backlog，此处只做条目装配）
     # 626 → 642：语料有效性待判定条目（攻略 / 配队两类，统计在
     # corpus_validity_service.pending_validity，此处同样只做条目装配）
-    "business/rag/audit_service.py": 642,
+    # 642 → 644：时间轴风险拆成 timeline_missing / heroes_unsynced 两种条目（处置
+    # 不同，横幅据此分别给「查看说明」「去更新武将数据」；缺失文案收敛为常量
+    # TIMELINE_MISSING_MESSAGE 供分流比对），统计逻辑不变
+    "business/rag/audit_service.py": 644,
     # 首次入册（实测 548 越过 500 绊线）：向量索引新鲜度（index_state 判定 +
     # 左栏第 11 项 ↻ 分派 _run_index，P0-1）与审计横幅展开/收起（P1-3）——
     # 两者均为本面板既有职责（语料状态计算与审计提示）的自然延伸
@@ -1016,7 +1027,12 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # readonly_viewer_dialog.py；706 → 723：审计时效跳转携带结构化命中定位
     # （P1-1，_open_refinement(focus) + 搜索词提取）
     # 641 → 645：分诊欠账「去分诊」按钮文案与跳转（切元规则母本并定位提案工作台）
-    "ui/maintenance/rag_maintenance_panel.py": 679,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）
+    # 679 → 740：横幅条目补动作与面板内重建入口——此前无按钮的三类条目给出动作
+    # （待精化「去精化」、武将语料落后「重建武将语料」直接执行、时间轴风险拆成
+    # 「去更新武将数据」/「查看说明」两类并经 hero_update_requested 交主窗口桥接，
+    # 说明正文 _TIMELINE_HELP 与 _show_timeline_help 在本面板），及 5 个维护对象
+    # 面板操作行注入「重建语料」（随语料状态显隐、执行期间禁用）
+    "ui/maintenance/rag_maintenance_panel.py": 740,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）
     # 首次入册（实测 505 越过 500 绊线）：公告检查失败的收尾不再用空占位 diff 覆盖上次
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处

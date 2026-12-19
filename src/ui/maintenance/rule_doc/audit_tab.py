@@ -5,6 +5,8 @@
 明细渲染收敛到本页签。脚本由宿主执行，结果经 apply_audit_result(ok, summary)
 注入（ok=False 表示脚本崩溃/启动失败，无业务产物）；明细中的「数据段一致性」
 问题提供「去同步」按钮，经 sync_requested 信号由宿主切到数据段差异页签。
+首次结果到达前只显示中性空态（含「开始检查」入口，经 check_requested 交宿主
+走与「刷新状态」相同的串行检查），结果区一律隐藏。
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from src.business.rag import rule_doc_service as rds
-from src.ui.shared.style import ROLE_SECONDARY, TONE_SUCCESS, TONE_WARNING, set_ui_role
+from src.ui.shared.style import ROLE_SECONDARY, TONE_INFO, TONE_SUCCESS, TONE_WARNING, set_ui_role
 from src.ui.shared.widgets import EmptyState, NoticeBanner
 
 
@@ -30,11 +32,13 @@ class AuditTab(QWidget):
     """「文档状态」页签：audit 汇总计数 + 问题明细（B1）。"""
 
     sync_requested = Signal()
+    check_requested = Signal()  # 空态「开始检查」：宿主走与「刷新状态」相同的串行检查
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
         self._root = root
         self._counts = {"ERROR": 0, "WARN": 0, "INFO": 0}
+        self._has_result = False  # 是否渲染过至少一次 audit 结果（空态文案据此切换）
         self._build_ui()
 
     @property
@@ -49,14 +53,17 @@ class AuditTab(QWidget):
         card = QFrame()
         card.setObjectName("panelCardSurface")
         layout = QVBoxLayout(card)
-        self._banner = NoticeBanner("文档校验", "", TONE_SUCCESS, self)
+        self._banner = NoticeBanner("文档校验", "", TONE_INFO, self)
         self._table = QTableWidget(0, 3)
         self._table.setHorizontalHeaderLabels(["级别", "数量", "说明"])
         self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self._table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self._banner)
         layout.addWidget(self._table)
-        self._empty_label = EmptyState("尚未检查文档", "点击顶部「刷新状态」开始检查。")
+        self._empty_label = EmptyState("尚未检查文档", "检查文档校验与数据段一致性，只出报告，不改动母本。")
+        self._check_button = QPushButton("开始检查")
+        self._check_button.clicked.connect(self.check_requested.emit)
+        self._empty_label.add_action(self._check_button)
         layout.addWidget(self._empty_label)
         self._detail_table = QTableWidget(0, 3)
         self._detail_table.setHorizontalHeaderLabels(["级别", "问题", "建议动作"])
@@ -68,34 +75,52 @@ class AuditTab(QWidget):
         self._detail_table.setShowGrid(False)
         self._detail_table.verticalHeader().setVisible(False)
         layout.addWidget(self._detail_table)
-        self._detail_empty = EmptyState("文档校验通过", "未发现 ERROR / WARN 级别问题。")
+        self._detail_empty = EmptyState("无问题明细", "未发现错误或警告。")
         layout.addWidget(self._detail_empty)
+        # 首次结果到达前结果区一律隐藏：绿色横幅 + 空表头 + 「通过」空态会拼出
+        # 一张「已检查且通过」的假象
+        for widget in (self._banner, self._table, self._detail_table, self._detail_empty):
+            widget.hide()
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(card)
+
+    def set_checking(self, checking: bool) -> None:
+        """检查进行中的空态反馈：禁用按钮防重复点击（再点只会弹「已有任务运行中」）。"""
+        self._check_button.setEnabled(not checking)
+        if not self._has_result:
+            self._empty_label.title_label.setText("正在检查文档…" if checking else "尚未检查文档")
 
     # ---------------------------------------------------------------
     # 结果渲染（脚本由宿主执行）
     # ---------------------------------------------------------------
     def apply_audit_result(self, ok: bool, summary: str) -> None:
         """渲染一次 audit 结果；ok=False（崩溃/启动失败）时标注未完成，表格保持上次结果。"""
+        self.set_checking(False)
         if not ok:
             # 脚本崩溃/启动失败时无汇总行可解析，空清单会被渲染成
             # 「文档校验通过」+ 角标清零；显式标注未完成
             self._banner.set_tone(TONE_WARNING)
             self._banner.message_label.setText("文档校验未完成（脚本异常退出，见日志）")
             self._banner.message_label.setVisible(True)
+            self._banner.setVisible(True)
+            if not self._has_result:
+                # 从未拿到过结果：空态仍写「尚未检查」会与未完成横幅自相矛盾
+                self._empty_label.title_label.setText("检查未完成")
             return
         issues = rds.parse_audit_output(summary)
         counts = rds.audit_issue_counts(issues)
         self._counts = counts
+        self._has_result = True
         self._table.setRowCount(3)
         for i, level in enumerate(("ERROR", "WARN", "INFO")):
             self._table.setItem(i, 0, QTableWidgetItem(level))
             self._table.setItem(i, 1, QTableWidgetItem(str(counts[level])))
             self._table.setItem(i, 2, QTableWidgetItem(""))
         self._empty_label.setVisible(False)
+        self._table.setVisible(True)
+        self._detail_table.setVisible(True)
         # B1 问题明细：ERROR/WARN 逐条 + 建议动作
         detail_rows = [it for it in issues if it["level"] in ("ERROR", "WARN")]
         self._detail_table.setRowCount(len(detail_rows))
@@ -115,4 +140,5 @@ class AuditTab(QWidget):
         else:
             self._banner.set_tone(TONE_SUCCESS)
             self._banner.message_label.setText("文档校验通过")
+        self._banner.setVisible(True)
         self._banner.message_label.setVisible(True)

@@ -103,6 +103,29 @@ _RULE_DOC_SCRIPT_LABELS = {
     "apply_rule_proposal": "合入元规则提案",
 }
 
+# 横幅「查看说明」正文：时间轴缺失的影响与补齐方式（事实源：pull_data.PRIVATE_PATHS、
+# import_hero_adjustments 模块说明、README「数据与合规」）
+_TIMELINE_HELP = """\
+缺失期间：
+  · 武将数据新鲜度退回按文件时间估算；
+  · 攻略/配队语料的有效性判定失去对照依据，不再产生待判定；
+  · 本提示会一直出现。
+
+补齐方式（二选一）：
+
+1. 同步私有数据仓（已有私有仓时用这个）
+   时间轴随维护数据一并不入公开仓，由私有数据仓同步到本地：
+       python -m src.scripts.pull_data pull
+   私有仓默认在项目同级目录 mjs_data_private，位置不同时用环境变量 MJS_DATA_REPO 指定。
+   pull 会覆盖工作区中与私有仓不同的文件，覆盖前自动备份到 data/backups/。
+
+2. 首次初始化（私有仓里也还没有时间轴时）
+       python -m src.scripts.import_hero_adjustments --input <调整记录.json>
+   从外部抓取的全量快照建立时间轴，可重复执行。
+
+补齐后回到本页点「刷新状态」，左栏语料状态点会提示需要重建的语料。
+"""
+
 
 class RagMaintenancePanel(QWidget):
     """知识库维护工作台。"""
@@ -112,6 +135,8 @@ class RagMaintenancePanel(QWidget):
     # 未来消费者方向：状态栏「语料待重建」类跨页联动，接线时在组合根
     # （main_window）桥接，先例见 synergies_changed（main_window.py 顶部连接区）。
     data_changed = Signal()
+    # 横幅「去更新武将数据」：更新入口（公告更新对话框）在主窗口，经组合根（main_window）桥接
+    hero_update_requested = Signal()
 
     def __init__(self, root: Path = PROJECT_ROOT, hero_names: set[str] | None = None,
                  *, repositories: MaintenanceRepositories, parent=None):
@@ -239,6 +264,17 @@ class RagMaintenancePanel(QWidget):
         self._workspace.add_group("维护对象", len(EDITABLE_SOURCE_ITEMS))
         for key, task_name in EDITABLE_SOURCE_ITEMS:
             self._workspace.add_source(key, task_name, panels[key])
+        # 面板内「重建语料」：保存后的提示指向它（「点「重建语料」后生效」）。插在操作行
+        # 最左，右侧已有按钮不挪位；只在对应语料待重建时出现（显隐见 refresh）
+        self._rebuild_buttons: dict[str, QPushButton] = {}
+        for key, task_name in EDITABLE_SOURCE_ITEMS:
+            button = QPushButton("重建语料")
+            set_ui_role(button, ROLE_SECONDARY)
+            button.setToolTip(f"源数据有改动，{task_name} 待重建；重建后语料才跟上（向量索引需另行同步）")
+            button.clicked.connect(lambda _=False, task=task_name: self._on_rebuild_requested(task))
+            button.setVisible(False)
+            panels[key]._action_bar.actions_layout.insertWidget(0, button)
+            self._rebuild_buttons[key] = button
         self._workspace.add_group("语料与索引", len(READONLY_CORPUS_ITEMS) + 1)
         for key, task_name in READONLY_CORPUS_ITEMS:
             self._workspace.add_source(key, task_name)
@@ -295,6 +331,8 @@ class RagMaintenancePanel(QWidget):
         # 向量索引状态并入左栏（set_task_states 按任务名匹配，同 dict 机制）
         self._task_rows[INDEX_TASK_NAME] = index_state(self._root)
         self._workspace.set_task_states(self._task_rows)
+        for key, task_name in EDITABLE_SOURCE_ITEMS:
+            self._rebuild_buttons[key].setVisible(self._task_rows[task_name]["status"] == "待重建")
         issues = audit_summary(self._root, pending)
         self._refresh_status_summary(rows, issues, self._task_rows[INDEX_TASK_NAME])
         self._refresh_audit_banner(issues)
@@ -327,7 +365,8 @@ class RagMaintenancePanel(QWidget):
     # 审计提示条（逐条 + 跳转按钮；最多 3 条，超出折叠为「还有 N 条」）
     # ---------------------------------------------------------------
     _MAX_AUDIT_ROWS = 3
-    # 特殊按钮文案；其余类型统一用「去检查」
+    # 特殊按钮文案；其余类型统一用「去检查」。没有落点页签的类型（target_tab 为空）
+    # 也在此登记：横幅按钮的有无据此判定，动作见 _jump_to_issue
     _ISSUE_BUTTON_TEXT = {
         "unclassified_hero": "去归类",
         "missing_settlement": "去补全",
@@ -337,6 +376,10 @@ class RagMaintenancePanel(QWidget):
         "rule_doc_triage_backlog": "去分诊",
         "guide_validity_pending": "去判定",
         "combo_validity_pending": "去判定",
+        "pending_refinement": "去精化",
+        "hero_corpus_stale": "重建武将语料",
+        "heroes_unsynced": "去更新武将数据",
+        "timeline_missing": "查看说明",
     }
     # 时效类条目 → 索引精化「待复核」范围的起始定位级别（命中的 level）
     _STALE_REVIEW_LEVELS = {
@@ -386,7 +429,7 @@ class RagMaintenancePanel(QWidget):
         label.setObjectName("noticeBannerMessage")
         label.setWordWrap(True)
         layout.addWidget(label, 1)
-        if issue.target_tab:
+        if issue.target_tab or issue.kind in self._ISSUE_BUTTON_TEXT:
             button = QPushButton(self._ISSUE_BUTTON_TEXT.get(issue.kind, "去检查"))
             set_ui_role(button, ROLE_SECONDARY)
             button.clicked.connect(lambda _=False, iss=issue: self._jump_to_issue(iss))
@@ -407,6 +450,16 @@ class RagMaintenancePanel(QWidget):
         validity_kind = VALIDITY_KIND_BY_KEY.get(issue.target_tab)
         if validity_kind and issue.kind == f"{validity_kind}_validity_pending":
             self._open_validity(validity_kind)  # 横幅「去判定」：按条目语料类型打开判定页
+            return
+        # 以下三类没有落点页签，动作即处置
+        if issue.kind == "hero_corpus_stale":
+            self._run(["--force", "--only", READONLY_TASK_BY_KEY["武将语料"]])
+            return
+        if issue.kind == "heroes_unsynced":
+            self.hero_update_requested.emit()
+            return
+        if issue.kind == "timeline_missing":
+            self._show_timeline_help()
             return
         if not issue.target_tab:
             return
@@ -507,6 +560,13 @@ class RagMaintenancePanel(QWidget):
             "向量索引", "检索用向量库（chroma）", meta_text,
             "\n".join(files) if files else "（索引目录为空）", parent=self)
         dialog.exec()
+
+    def _show_timeline_help(self) -> None:
+        """横幅「查看说明」：时间轴缺失的影响与两种补齐方式（随私有数据仓同步 / 首次初始化）。"""
+        ReadonlyViewerDialog(
+            "时间轴缺失说明", "data/mjs_adjustments.json",
+            "武将变更时间轴记录每次官方调整的日期与涉及的武将，是语料块版本戳与过时判定的事实源",
+            _TIMELINE_HELP, parent=self).exec()
 
     def _open_refinement(self, review_level: str = "") -> None:
         """打开索引精化弹窗；review_level（skill/hero/card）非空时进「待复核」范围并定位该类首条。
@@ -671,9 +731,10 @@ class RagMaintenancePanel(QWidget):
         dialog.exec()
 
     def _set_busy(self, busy: bool) -> None:
-        # 执行期间一并禁用「索引精化」入口（#55）、左栏切换/单项重建与元规则脚本入口
-        for button in (self._refresh_button, self._corpus_button,
-                       self._index_button, self._refine_button):
+        # 执行期间一并禁用「索引精化」入口（#55）、左栏切换/单项重建、面板内「重建语料」
+        # 与元规则脚本入口
+        for button in (self._refresh_button, self._corpus_button, self._index_button,
+                       self._refine_button, *self._rebuild_buttons.values()):
             button.setEnabled(not busy)
         self._workspace.set_interactive(not busy)
         self._rule_doc.set_scripts_enabled(not busy)

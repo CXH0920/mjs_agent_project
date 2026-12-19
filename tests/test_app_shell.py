@@ -107,6 +107,17 @@ def test_shutdown_fetch_services_waits_then_gives_up(qapp) -> None:
     assert elapsed < 1.0  # 100ms 超时后立即返回，未无限等待
 
 
+def test_rag_banner_hero_update_request_opens_announcement_dialog(window, monkeypatch) -> None:
+    """知识库维护横幅「去更新武将数据」经组合根桥接到公告更新对话框（面板自身无该入口）。"""
+    opened: list[int] = []
+    monkeypatch.setattr(
+        window._announcement_coordinator, "open_announcement_dialog", lambda: opened.append(1))
+
+    window._rag_maintenance.hero_update_requested.emit()
+
+    assert opened == [1]
+
+
 @pytest.fixture
 def window(shared_window):
     shared_window._user_nav_collapsed = None

@@ -117,6 +117,14 @@ def apply_confirmed(confirmed: list[dict], doc_text: str) -> tuple[str, list[dic
 → 重建元规则语料 → changelog → 归档 → UI 刷新列表
 ```
 
+「合入已确认提案」按钮态与清单标签（2026-12-19 增补）：
+
+- 按钮文案带可合入条数「合入已确认提案（N）」，N=0 时禁用（点下去只会空跑一次脚本）；只计 `status=approved/revised` 且会落到文档的条目，`none` / `revise_manual` / `triage_failed` 即使通过也不计（与合入器同口径）；提案为空或损坏降级空态时同样禁用。
+- 清单（下拉）标签：`CP-…（T 条，已确认 A） · 待处理 N · 已合入`。「待处理」= 总数 − 无需动母本 − 已确认 − 已驳回，为 0 时不显示；「已合入」取合入器回写的 `.merged` 标记（`rds.list_proposals` 的 `merged` 字段），已合入批次沉底，默认选中位留给未合入批次。
+- 确认框写明批次号与条数、「写入前后都会做文档校验，校验不通过会回滚、不改动文档」；所选批次此前合入过时追加提醒（部分合入后再合入属正常操作，故不禁用）。
+
+疑难登记「新增登记」（2026-12-19 增补）：由两步 `QInputDialog` 串联改为单表单弹窗 `rule_doc/pending_add_dialog.py`（`PendingAddDialog`：疑难描述必填多行 + 涉及技能/卡牌可空）；Esc、关闭、「取消」均为整体取消，描述为空时「登记」禁用。此前第二步点「取消」只取消「涉及」一项，描述照样落盘。
+
 ### 3.4 rds 服务层
 
 ```python
@@ -277,6 +285,7 @@ def confirmed_diff_path(root: Path) -> Path:
 ## 八、相关文件
 
 - `src/ui/maintenance/rule_doc_panel.py`
+- `src/ui/maintenance/rule_doc/pending_add_dialog.py`（疑难登记新增表单，2026-12-19）
 - `src/business/rag/rule_doc_service.py`
 - `scripts/sync_rule_stats.py`
 - `tests/test_sync_rule_stats.py`、`tests/test_rule_doc_service.py`、`tests/test_rule_doc_panel.py`

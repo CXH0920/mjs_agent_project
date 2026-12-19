@@ -15,6 +15,7 @@ from src.business.rag import suggest_controller as sc_module
 from src.business.rag.refinement_service import RefinementUpdate
 from src.ui.maintenance import index_refinement_dialog as dialog_module
 from src.ui.maintenance.index_refinement_dialog import IndexRefinementDialog
+from src.ui.shared.style import ROLE_GHOST, ROLE_PRIMARY, ROLE_SECONDARY
 
 
 def _app() -> QApplication:
@@ -1170,6 +1171,41 @@ def test_review_scope_absent_without_hits(tmp_path: Path) -> None:
     dialog.close()
 
 
+def _item_action_texts(pane) -> list[str]:
+    """条目操作行（编辑区最底行）上的按钮文案，按从左到右顺序。"""
+    row = pane.layout().itemAt(pane.layout().count() - 1).layout()
+    return [row.itemAt(i).widget().text() for i in range(row.count()) if row.itemAt(i).widget()]
+
+
+def test_item_action_row_keeps_next_step_rightmost(tmp_path: Path) -> None:
+    """「最右即下一步」：「确认仍有效」排在最右；「取消精化」降为文字按钮，不再与保存抢视线。"""
+    _app()
+    pane = IndexRefinementDialog(_curated_corpus(tmp_path))._editor_pane
+
+    assert _item_action_texts(pane) == [
+        "LLM 建议（当前）", "跳过当前", "取消精化", "保存当前", "确认仍有效"]
+    assert pane.clear_button.property("uiRole") == ROLE_GHOST
+    # 默认（当前块无需复核，或内容有改动）：保存当前是唯一主按钮
+    assert pane.save_button.property("uiRole") == ROLE_PRIMARY
+    assert pane.confirm_valid_button.property("uiRole") == ROLE_SECONDARY
+
+
+def test_confirm_still_valid_takes_primary_when_it_is_the_next_step(tmp_path: Path) -> None:
+    """待复核块内容无需改动时「确认仍有效」为主按钮、保存降为次按钮；一开始编辑即互换回来。"""
+    _app()
+    dialog = IndexRefinementDialog(
+        _review_corpus(tmp_path), review_hits=_skill_hits()[:1], review_focus="skill")
+    confirm, save = dialog._editor_pane.confirm_valid_button, dialog._save_button
+    assert not confirm.isHidden()
+    assert (confirm.property("uiRole"), save.property("uiRole")) == (ROLE_PRIMARY, ROLE_SECONDARY)
+
+    dialog._field_editors["timing"].setPlainText("回合开始时")
+
+    assert confirm.isHidden()
+    assert (confirm.property("uiRole"), save.property("uiRole")) == (ROLE_SECONDARY, ROLE_PRIMARY)
+    dialog.close()
+
+
 # ---------------------------------------------------------------------------
 # P1-2 批量建议进度小窗：同步链路关闭、逐块喂进度、取消善后、单块按钮文字
 # ---------------------------------------------------------------------------
@@ -1296,3 +1332,64 @@ def test_reject_closes_progress_dialog_first(tmp_path: Path, monkeypatch) -> Non
 
     assert dialog._suggest_progress_dialog is None
     assert not progress.isVisible()
+
+
+# ---------------------------------------------------------------------------
+# 单块 LLM 建议的脏保护：启动前确认 + 结果到达时比对启动快照
+# ---------------------------------------------------------------------------
+
+
+def test_suggest_current_prompts_when_dirty_and_decline_keeps_edits(tmp_path: Path, monkeypatch) -> None:
+    """有未保存修改时单块建议先确认（与批量建议同款）；选「否」不发出请求，编辑内容原样保留。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    dialog._field_editors["timing"].setPlainText("人工填的时机")
+    _fake_generator(monkeypatch)  # 守卫缺失时不落到 _generator 的模态弹窗
+    answers = iter([dialog_module.QMessageBox.StandardButton.No])
+    monkeypatch.setattr(dialog_module.QMessageBox, "question", lambda *a, **k: next(answers))
+    started: list = []
+    monkeypatch.setattr(dialog._controller, "start", lambda *a, **k: started.append(a))
+
+    dialog._suggest_current()
+
+    assert started == []
+    assert dialog._field_editors["timing"].toPlainText() == "人工填的时机"
+
+
+def test_suggest_current_overwrites_edits_after_confirm(tmp_path: Path, monkeypatch) -> None:
+    """选「是」放弃修改：建议到达后整体替换编辑器——确认后 _dirty 仍为真，不能据此漏填。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    dialog._field_editors["timing"].setPlainText("人工填的时机")
+    _answer_yes(monkeypatch)
+    _fake_generator(monkeypatch)
+    monkeypatch.setattr(sc_module, "suggest_one", lambda block, generator: RefinementUpdate(
+        timing=["回合开始时"], trigger_condition=["使用时"]))
+
+    _suggest_current_sync(dialog, monkeypatch)
+
+    assert dialog._field_editors["timing"].toPlainText() == "回合开始时"
+    assert dialog._field_editors["trigger_condition"].toPlainText() == "使用时"
+
+
+def test_suggest_result_keeps_input_typed_during_request(tmp_path: Path, monkeypatch) -> None:
+    """请求在途期间编辑器有新输入：结果不覆盖编辑器，建议仍记入该块（行状态已建议）。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    block = dialog._current
+
+    def _suggest_while_user_types(current, generator):
+        dialog._field_editors["timing"].setPlainText("在途输入")  # 模拟请求在途时的键入
+        return RefinementUpdate(timing=["回合开始时"], trigger_condition=["使用时"])
+
+    monkeypatch.setattr(sc_module, "suggest_one", _suggest_while_user_types)
+    _fake_generator(monkeypatch)
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda *a, **k: toasts.append(a[1]))
+
+    _suggest_current_sync(dialog, monkeypatch)
+
+    assert dialog._field_editors["timing"].toPlainText() == "在途输入"
+    assert dialog._field_editors["trigger_condition"].toPlainText() == ""  # 整块不覆盖，不做字段级合并
+    assert dialog._row_states[block.block_id] == "suggested"
+    assert toasts and "未覆盖" in toasts[0]

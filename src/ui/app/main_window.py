@@ -447,6 +447,9 @@ class MainWindow(QMainWindow):
             from src.ui.maintenance.rag_maintenance_panel import RagMaintenancePanel
             self._rag_maintenance = RagMaintenancePanel(
                 PROJECT_ROOT, hero_names, repositories=build(PROJECT_ROOT))
+            # 知识库横幅「去更新武将数据」→ 公告更新对话框（更新入口只在主窗口）
+            self._rag_maintenance.hero_update_requested.connect(
+                self._announcement_coordinator.open_announcement_dialog)
             self._tabs.addTab(self._rag_maintenance, "知识库维护")
 
         workspace_layout.addWidget(self._tabs, 1)

@@ -176,7 +176,7 @@ class HeroClassificationPanel(QWidget):
         self._hero_tab.refresh()
         self._update_status("已保存", TONE_SUCCESS)
         self.data_changed.emit()
-        show_toast(self, "武将分类数据已保存，请在知识库维护中重建语料")
+        show_toast(self, "武将分类数据已保存，点「重建语料」后生效")
 
     def focus_unclassified(self) -> None:
         """切到「武将归类」子页签并定位第一个未归类武将（供知识库维护审计跳转）。"""

@@ -363,6 +363,13 @@ def test_list_proposals_counts_none_separately(tmp_path):
         {"id": "P-03", "type": "none", "status": "approved"}]})
     props = rds.list_proposals(tmp_path)
     assert (props[0]["total"], props[0]["none"], props[0]["approved"]) == (3, 2, 1)
+    assert props[0]["pending"] == 1  # 需人工处置且尚未处置：none 条目不算待办
+    assert props[0]["merged"] is False  # 合入器回写的 .merged 标记：原文件保留、不算新提案
+    _write(d / "CP-2026-12-16-01.json.merged", {"merged_at": "2026-12-17 10:00:00"})
+    assert rds.list_proposals(tmp_path)[0]["merged"] is True
+    # 旧提案里 none 条目被驳回：按条目计数仍是 0（旧公式「总数 − none − approved − rejected」重复扣减得 −1）
+    _write(d / "CP-2026-12-15-01.json", {"items": [{"id": "P-01", "type": "none", "status": "rejected"}]})
+    assert rds.list_proposals(tmp_path)[1]["pending"] == 0
 
 
 def test_update_proposal_item_reclassifies_type_and_target(tmp_path):

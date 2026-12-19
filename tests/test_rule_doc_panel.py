@@ -467,6 +467,72 @@ def test_audit_crash_not_rendered_as_pass(tmp_path):
     assert "文档校验通过" in panel._audit_tab._banner.message_label.text()
 
 
+def test_audit_tab_initial_state_is_neutral(tmp_path):
+    """首次结果到达前只显示中性空态：不出现绿色横幅、空表头或「通过」字样。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    tab = panel._audit_tab
+    assert not tab._empty_label.isHidden()
+    assert "尚未检查" in tab._empty_label.title_label.text()
+    assert tab._check_button.text() == "开始检查" and tab._check_button.isEnabled()
+    for widget in (tab._banner, tab._table, tab._detail_table, tab._detail_empty):
+        assert widget.isHidden()
+    assert "通过" not in tab._detail_empty.title_label.text()
+
+
+def test_audit_empty_state_check_button_runs_serial_check(tmp_path, monkeypatch):
+    """空态「开始检查」与顶部「刷新状态」走同一条串行检查链；进行中禁用按钮，完成后恢复并出结果。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    started = []
+    monkeypatch.setattr(panel, "_run_script", lambda *a, **k: started.append(a) or True)
+
+    panel._audit_tab._check_button.click()
+
+    assert len(started) == 1 and started[0][0] == ["audit_rule_doc.py"]
+    assert panel._pending_sync is True
+    assert not panel._audit_tab._check_button.isEnabled()
+    assert "正在检查" in panel._audit_tab._empty_label.title_label.text()
+    panel._clear_script_output()
+    panel._append_log("汇总：ERROR 0 / WARN 0 / INFO 0".encode("utf-8"))
+    panel._on_finished(0, None, panel._on_audit_done)
+    assert panel._audit_tab._check_button.isEnabled()
+    assert panel._audit_tab._empty_label.isHidden()
+    for widget in (panel._audit_tab._banner, panel._audit_tab._table, panel._audit_tab._detail_empty):
+        assert not widget.isHidden()
+    assert "未发现错误或警告" in panel._audit_tab._detail_empty.description_label.text()
+    assert "ERROR" not in panel._audit_tab._detail_empty.description_label.text()
+
+
+def test_audit_tab_blocked_start_restores_check_state(tmp_path, monkeypatch):
+    """入口被拦（已有任务在跑）时没有完成回调，检查态须就地撤回，否则按钮永久禁用。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path), external_busy_check=lambda: True)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc_panel.QMessageBox.information",
+                        lambda *a, **k: None)
+
+    panel.refresh_audit()
+
+    assert panel._audit_tab._check_button.isEnabled()
+    assert "尚未检查" in panel._audit_tab._empty_label.title_label.text()
+
+
+def test_audit_crash_before_first_result_keeps_retry_entry(tmp_path):
+    """首次结果前脚本崩溃：显示未完成横幅、空态改为「检查未完成」可重试，不出现「通过」。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    tab = panel._audit_tab
+    panel._on_finished(3, None, panel._on_audit_done)
+    assert not tab._banner.isHidden()
+    assert "未完成" in tab._banner.message_label.text()
+    assert tab._empty_label.title_label.text() == "检查未完成"
+    assert tab._check_button.isEnabled()
+    assert not tab._empty_label.isHidden()
+    for widget in (tab._table, tab._detail_table, tab._detail_empty):
+        assert widget.isHidden()
+    assert "通过" not in tab._empty_label.description_label.text()
+
+
 def test_sync_crash_keeps_previous_diff_state(tmp_path):
     """sync 崩溃（非哨兵码）时不解析上一轮旧 json、不误置已检查。"""
     _app()
@@ -575,17 +641,69 @@ def test_confirm_dialog_rejects_empty_approved_text(monkeypatch):
     assert dialog._status == "approved"
 
 
+def _fake_pending_add(monkeypatch, accepted: bool, values: tuple[str, str] = ("", "")) -> None:
+    """替换 PendingAddDialog 为同步替身：exec 返回预设结果，values 给预设输入。"""
+
+    class _Fake:
+        def __init__(self, parent=None) -> None:
+            pass
+
+        def exec(self) -> int:
+            return QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
+
+        def values(self) -> tuple[str, str]:
+            return values
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.pending_tab.PendingAddDialog", _Fake)
+
+
+def test_add_pending_cancel_creates_nothing(tmp_path, monkeypatch):
+    """新增登记弹窗取消（Esc/关闭/取消）：整体取消，不写盘、表格不变。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    _fake_pending_add(monkeypatch, accepted=False)
+
+    panel._pending_tab._add_pending()
+
+    assert panel._pending_tab._table.rowCount() == 1
+    from src.business.rag import rule_doc_service as rds
+    assert len(rds.load_pending(root)) == 1
+
+
+def test_add_pending_dialog_submits_description_and_involved(tmp_path, monkeypatch):
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    _fake_pending_add(monkeypatch, accepted=True, values=("新疑难描述", "武将X"))
+
+    panel._pending_tab._add_pending()
+
+    assert panel._pending_tab._table.rowCount() == 2
+    assert panel._pending_tab._table.item(1, 2).text() == "新疑难描述"
+    assert panel._pending_tab._table.item(1, 3).text() == "武将X"
+
+
+def test_pending_add_dialog_requires_description():
+    """「登记」随描述有无启用/禁用；values 去首尾空白。"""
+    _app()
+    from src.ui.maintenance.rule_doc.pending_add_dialog import PendingAddDialog
+    dialog = PendingAddDialog()
+    assert not dialog._accept_button.isEnabled()
+    dialog._desc_edit.setPlainText("   ")
+    assert not dialog._accept_button.isEnabled()
+    dialog._desc_edit.setPlainText("疑难描述")
+    dialog._involved_edit.setText(" 武将X ")
+    assert dialog._accept_button.isEnabled()
+    assert dialog.values() == ("疑难描述", "武将X")
+
+
 def test_add_pending_write_failure_shows_error(tmp_path, monkeypatch):
     """疑难登记写盘失败弹失败提示，不崩溃、表格保持原状。"""
     _app()
     root = _make_root(tmp_path)
     panel = RuleDocPanel(root)
-    monkeypatch.setattr(
-        "src.ui.maintenance.rule_doc.pending_tab.QInputDialog.getMultiLineText",
-        lambda *a, **k: ("新疑难描述", True))
-    monkeypatch.setattr(
-        "src.ui.maintenance.rule_doc.pending_tab.QInputDialog.getText",
-        lambda *a, **k: ("", True))
+    _fake_pending_add(monkeypatch, accepted=True, values=("新疑难描述", ""))
 
     def _raise(*args, **kwargs):
         raise OSError("文件被占用")
@@ -737,6 +855,96 @@ def test_panel_runs_triage_with_llm_and_maps_exit_codes(tmp_path, monkeypatch):
     assert set(runs[0][1]["failure_codes"]) == {3} and "API 配置" in runs[0][1]["failure_codes"][3]
     assert runs[1][0][:2] == ["apply_rule_proposal.py", "--proposal"]
     assert set(runs[1][1]["failure_codes"]) == {2} and "数据段差异" in runs[1][1]["failure_codes"][2]
+
+
+def _write_proposal(root: Path, proposal_id: str, items: list[dict], *, merged: bool = False) -> None:
+    path = root / "docs" / "archive" / "proposals" / f"{proposal_id}.json"
+    _write(path, {"proposal_id": proposal_id, "created_at": proposal_id[3:13], "items": items})
+    if merged:
+        _write(Path(str(path) + ".merged"), {"proposal_id": proposal_id, "merged_at": "2026-09-16 10:00:00"})
+
+
+def test_apply_button_follows_mergeable_items(tmp_path):
+    """合入按钮随可合入条数启停并显示条数：0 条已确认时禁用；只审阅类即使通过也不计数。"""
+    _app()
+    root = _make_root(tmp_path)
+    (root / "docs" / "archive" / "proposals" / "CP-2026-08-16-01.json").unlink()
+    review_only = [
+        {"id": "P-02", "type": "none", "target": "", "suggested_text": "", "status": "approved"},
+        {"id": "P-03", "type": "revise_manual", "target": "3.1", "suggested_text": "改", "status": "approved"},
+        {"id": "P-04", "type": "triage_failed", "target": "", "suggested_text": "", "status": "approved"},
+    ]
+    _write_proposal(root, "CP-2026-09-01-01", [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "新裁定", "status": "pending"},
+        *review_only])
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    assert tab._apply_button.text() == "合入已确认提案（0）"
+    assert not tab._apply_button.isEnabled()
+
+    _write_proposal(root, "CP-2026-09-01-01", [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "新裁定", "status": "approved"},
+        *review_only])
+    tab.refresh_proposals()
+    tab.load_detail()
+
+    assert tab._apply_button.text() == "合入已确认提案（1）"
+    assert tab._apply_button.isEnabled()
+    tab._show_empty()
+    assert not tab._apply_button.isEnabled()  # 清单为空/提案损坏降级为空态时同样禁用
+
+
+def test_proposal_combo_marks_pending_and_sinks_merged_batches(tmp_path):
+    """清单标签带「待处理 N」「已合入」；已合入批次沉底，默认选中第一个未合入批次。"""
+    _app()
+    root = _make_root(tmp_path)
+    _write_proposal(root, "CP-2026-09-15-01", [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "x", "status": "approved"}],
+        merged=True)
+    _write_proposal(root, "CP-2026-12-01-01", [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "x", "status": "pending"},
+        {"id": "P-02", "type": "none", "target": "", "suggested_text": "", "status": "pending"}])
+    # 旧提案：唯一的条目是「无需动母本」且已驳回——旧公式会算出「待处理 -1」
+    _write_proposal(root, "CP-2026-08-01-01", [
+        {"id": "P-01", "type": "none", "target": "", "suggested_text": "", "status": "rejected"}])
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+
+    texts = [tab._combo.itemText(i) for i in range(tab._combo.count())]
+
+    assert texts == [
+        "CP-2026-12-01-01（2 条，已确认 0） · 待处理 1",  # 无需动母本的判定记录不计入待处理
+        "CP-2026-08-16-01（1 条，已确认 1）",
+        "CP-2026-08-01-01（1 条，已确认 0）",
+        "CP-2026-09-15-01（1 条，已确认 1） · 已合入",
+    ]
+    assert tab._combo.currentIndex() == 0
+    assert tab.pending_count == 1  # 与标签同口径：下一步建议用的待确认数不被旧提案拉成负数
+
+
+def test_apply_confirm_text_states_count_and_previous_merge(tmp_path, monkeypatch):
+    """确认框写明合入几条、校验失败会回滚；所选批次此前合入过时再提醒一次。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    tab = panel._proposal_tab
+    asked, emitted = [], []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: (asked.append(a), QMessageBox.StandardButton.Yes)[1])
+    tab.apply_requested.connect(emitted.append)
+
+    tab._apply()
+
+    assert "1 条已确认项" in asked[0][2] and "CP-2026-08-16-01" in asked[0][2]
+    assert "文档校验" in asked[0][2] and "回滚" in asked[0][2]
+    assert "此前已合入" not in asked[0][2]
+
+    _write(Path(str(tab._combo.currentData()) + ".merged"), {"merged_at": "2026-09-16 10:00:00"})
+    tab._apply()
+
+    assert "此前已合入过" in asked[1][2]
+    assert emitted == [tab._combo.currentData()] * 2
 
 
 def test_generate_finished_selects_new_proposal_and_reports_summary(tmp_path, monkeypatch):

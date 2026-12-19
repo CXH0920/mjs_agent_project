@@ -13,10 +13,10 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QDialog,
     QFrame,
     QHBoxLayout,
     QHeaderView,
-    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from src.business.rag import rule_doc_service as rds
+from src.ui.maintenance.rule_doc.pending_add_dialog import PendingAddDialog
 from src.ui.shared.widgets import EmptyState
 
 logger = logging.getLogger(__name__)
@@ -90,11 +91,10 @@ class PendingTab(QWidget):
         self._empty_label.setVisible(not items)
 
     def _add_pending(self) -> None:
-        desc, ok = QInputDialog.getMultiLineText(self, "新增疑难登记", "疑难描述：")
-        if not ok or not desc.strip():
+        dialog = PendingAddDialog(self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        involved, ok2 = QInputDialog.getText(self, "新增疑难登记", "涉及技能/卡牌（可空）：")
-        involved = involved.strip() if ok2 else ""
+        desc, involved = dialog.values()
         try:
             rds.add_pending(self._root, desc, involved)
         except OSError as exc:

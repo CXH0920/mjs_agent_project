@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from src.business.maintenance.maintenance_repositories import build
 from src.business.rag.audit_service import AuditIssue, audit_summary
 from src.ui.maintenance import rag_maintenance_panel as rag_panel
@@ -811,4 +811,84 @@ def test_triage_backlog_absent_without_changes_or_baseline(tmp_path: Path) -> No
     _write(root / "data" / "backups" / "heroes-20261213-225359-153445.json",
            [{"id": 1, "name": "乐广"}, {"id": 2, "name": "张华"}])
     assert not any(i.kind == "rule_doc_triage_backlog" for i in audit_summary(root))
+
+
+def _row_button(row) -> QPushButton:
+    """审计横幅一行上的动作按钮（每行至多一个）。"""
+    buttons = row.findChildren(QPushButton)
+    assert len(buttons) == 1
+    return buttons[0]
+
+
+def test_pending_refinement_and_stale_corpus_rows_get_actions(tmp_path: Path, monkeypatch) -> None:
+    """此前无按钮的两类条目补上动作：待精化→「去精化」；武将语料落后→「重建武将语料」直接执行。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    panel._refresh_audit_banner([
+        AuditIssue(kind="pending_refinement", message="索引字段待精化 2 块"),
+        AuditIssue(kind="hero_corpus_stale", message="武将语料与 heroes.json 不一致 1 处", target=[]),
+    ])
+    assert [_row_button(row).text() for row in panel._audit_rows] == ["去精化", "重建武将语料"]
+    opened: list[str] = []
+    ran: list[list[str]] = []
+    monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": opened.append(review_level))
+    monkeypatch.setattr(panel, "_run", lambda args: ran.append(args))
+
+    _row_button(panel._audit_rows[0]).click()
+    _row_button(panel._audit_rows[1]).click()
+
+    assert opened == [""]  # 待精化：普通打开索引精化（非「待复核」范围）
+    assert ran == [["--force", "--only", "武将语料"]]
+    panel.close()
+
+
+def test_sync_risk_rows_route_to_distinct_actions(tmp_path: Path, monkeypatch) -> None:
+    """疑未同步→「去更新武将数据」经信号交主窗口打开公告更新；时间轴缺失→「查看说明」弹补齐说明。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    panel._refresh_audit_banner([
+        AuditIssue(kind="heroes_unsynced", message="heroes.json 疑未同步 1 人：乐广"),
+        AuditIssue(kind="timeline_missing", message="时间轴未初始化（缺少 data/mjs_adjustments.json）"),
+    ])
+    assert [_row_button(row).text() for row in panel._audit_rows] == ["去更新武将数据", "查看说明"]
+    requested: list[int] = []
+    panel.hero_update_requested.connect(lambda: requested.append(1))
+    viewers = _capture_viewer(monkeypatch)
+
+    _row_button(panel._audit_rows[0]).click()
+    assert requested == [1] and viewers == []  # 更新入口在主窗口的公告更新对话框，本面板只发信号
+
+    _row_button(panel._audit_rows[1]).click()
+    assert len(viewers) == 1
+    body = viewers[0].body.toPlainText()
+    assert "pull_data pull" in body and "import_hero_adjustments" in body
+    panel.close()
+
+
+def test_source_panel_rebuild_button_follows_corpus_state(tmp_path: Path, monkeypatch) -> None:
+    """维护对象面板操作行注入「重建语料」：仅对应语料待重建时出现，点击只重建该项，执行期间禁用。"""
+    _app()
+    root = _make_root(tmp_path)  # 全部语料「最新」
+    panel = _panel(root)
+    buttons = panel._rebuild_buttons
+    assert set(buttons) == {"武将分类", "专属牌", "卡牌点数", "装备属性", "元规则母本"}
+    assert all(button.isHidden() for button in buttons.values())
+    # 按钮在操作行最左：右侧已有按钮不挪位
+    assert panel._card_points._action_bar.actions_layout.itemAt(0).widget() is buttons["卡牌点数"]
+    assert buttons["卡牌点数"].text() == "重建语料"
+
+    _utime(root / "data" / "card_points.json", time.time())  # 源数据比语料新
+    panel.refresh()
+
+    assert {key for key, button in buttons.items() if not button.isHidden()} == {"卡牌点数"}
+    ran: list[list[str]] = []
+    monkeypatch.setattr(panel, "_run", lambda args: ran.append(args))
+    buttons["卡牌点数"].click()
+    assert ran == [["--force", "--only", "点数花色语料"]]
+
+    panel._set_busy(True)
+    assert not buttons["卡牌点数"].isEnabled()
+    panel._set_busy(False)
+    assert buttons["卡牌点数"].isEnabled()
+    panel.close()
 

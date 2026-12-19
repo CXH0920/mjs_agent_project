@@ -120,9 +120,8 @@ data/example_guides.json
 data/example_synergies.json
 # UI 视觉基线截图（改造阶段对比，改造已完成）
 docs/ui_baseline/*.png
-# 归档提案（历史记录，按需保留本地）
-docs/archive/proposals/CP-*.json
-docs/archive/proposals/CP-*.json.merged
+# 归档提案（历史记录，json/md 均不入库，按需保留本地）
+docs/archive/proposals/
 # 疑难登记待办（rule_doc_panel 本地维护，含实战/测试记录，按需保留本地）
 docs/rule_doc_pending.json
 # 函数调用链文档（个人人工 review 参考，不入版本库；历史提交中保留旧版）

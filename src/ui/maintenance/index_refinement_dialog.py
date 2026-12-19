@@ -92,6 +92,7 @@ class IndexRefinementDialog(QDialog):
         self._scope = "pending"  # 范围筛选：pending / curated / all；review 仅在有时效命中时注册
         self._current: PendingBlock | None = None
         self._dirty = False  # 当前条目存在未保存的人工修改
+        self._suggest_start_texts: dict[str, str] = {}  # 单块建议启动时的编辑器快照（见 _suggest_current）
         self._review_focus = review_focus
         # 批量/单块建议由 SuggestController 后台线程驱动，避免同步循环冻结 UI；
         # worker 生命周期与取消善后归控制器，对话框只接信号渲染
@@ -638,10 +639,12 @@ class IndexRefinementDialog(QDialog):
         # 无未保存内容（无人工修改、未填入 LLM 建议）的当前块出现——有内容待落盘时走
         # 「保存当前」，保存本身即刷新精化日期
         self._review_next_button.setVisible(self._scope == "review" and bool(self._session.stale_hits))
-        self._editor_pane.confirm_valid_button.setVisible(
+        confirm_primary = (
             has_current and not self._dirty and not batch_running
             and self._session.is_stale(self._current)
             and not any(self._field_state(f) == "llm" for f in fields_for(self._current.kind)))
+        self._editor_pane.confirm_valid_button.setVisible(confirm_primary)
+        self._editor_pane.set_confirm_primary(confirm_primary)
 
     # ---------------------------------------------------------------
     # LLM 建议
@@ -671,10 +674,17 @@ class IndexRefinementDialog(QDialog):
         """单块 LLM 建议：后台线程执行，窗口不冻结；结果回填编辑器（#21）。"""
         if self._current is None or self._controller.is_running:
             return
+        # 与批量建议同款脏确认：单块建议会整体替换编辑器内容
+        if self._dirty and not self._confirm_discard():
+            return
         generator = self._generator()
         if generator is None:
             return
         logger.info("单块建议启动：%s", self._current.label)
+        # 启动时编辑器快照：结果到达时内容有变即不覆盖（见 _on_suggest_result）。确认放弃后
+        # _dirty 仍为真、且请求在途期间编辑器仍可输入，二者都不能靠 _dirty 判定
+        self._suggest_start_texts = {field: self._field_editors[field].toPlainText()
+                                     for field in fields_for(self._current.kind)}
         self._controller.start([self._current], generator, single=True)
         # 「建议中…」文字与禁用态统一在 _update_overview_buttons 收口，
         # finished/取消两路径都经 _update_overview 到此恢复
@@ -734,7 +744,11 @@ class IndexRefinementDialog(QDialog):
             self._session.note_suggested(block, update)
             self._refresh_row_state(block)
             if is_single and is_current:
-                self._fill_suggestion(block, update)
+                texts = {f: self._field_editors[f].toPlainText() for f in fields_for(block.kind)}
+                if texts == self._suggest_start_texts:
+                    self._fill_suggestion(block, update)
+                else:
+                    show_toast(self, "建议期间编辑器有新输入，未覆盖；建议已记入该块，稍后可切回查看")
         elif is_single:
             QMessageBox.warning(
                 self, "建议失败",

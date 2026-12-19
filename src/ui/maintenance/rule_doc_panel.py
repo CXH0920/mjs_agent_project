@@ -117,6 +117,7 @@ class RuleDocPanel(QWidget):
         self._tabs.setObjectName("sectionTabs")
         self._audit_tab = AuditTab(self._root, self)
         self._audit_tab.sync_requested.connect(self._jump_to_diff)
+        self._audit_tab.check_requested.connect(self.refresh_all)
         self._tabs.addTab(self._audit_tab, "文档状态")
         self._diff_tab = DiffTab(self._root, self)
         self._diff_tab.apply_requested.connect(self._run_apply_json)
@@ -163,7 +164,10 @@ class RuleDocPanel(QWidget):
         self.refresh()
 
     def refresh_audit(self) -> None:
-        self._run_script(["audit_rule_doc.py"], self._on_audit_done)
+        self._audit_tab.set_checking(True)
+        if not self._run_script(["audit_rule_doc.py"], self._on_audit_done):
+            # 入口被拦（已有任务在跑）时不会有完成回调，检查态须就地撤回
+            self._audit_tab.set_checking(False)
 
     def refresh_diffs(self) -> None:
         json_path = rds.sync_json_path(self._root)
@@ -289,15 +293,16 @@ class RuleDocPanel(QWidget):
     def _run_script(self, args: list[str], on_finished,
                     sentinel_codes: set[int] | None = None,
                     sentinel_note: str = "",
-                    failure_codes: dict[int, str] | None = None) -> None:
-        """启动脚本；sentinel_codes 为"业务性非零退出码"（如 sync 的 1=有差异），
+                    failure_codes: dict[int, str] | None = None) -> bool:
+        """启动脚本，返回是否已启动（入口被拦时为 False）；
+        sentinel_codes 为"业务性非零退出码"（如 sync 的 1=有差异），
         failure_codes 为"业务失败但需定制文案"的退出码映射。
         """
         if self._runner.is_running() or (
             self._external_busy_check is not None and self._external_busy_check()
         ):
             QMessageBox.information(self, "正在执行", "已有任务运行中，请等待完成。")
-            return
+            return False
         # 清空上一轮输出缓冲，否则 _on_audit_done 解析到累积的多轮 WARN 行，
         # 计数/明细/角标全部翻倍
         self._clear_script_output()
@@ -314,6 +319,7 @@ class RuleDocPanel(QWidget):
                 on_finished, sentinel_codes, sentinel_note, failure_codes,
             )
             self.script_finished.emit(FAILED_TO_START_EXIT_CODE)
+        return True
 
     def _on_runner_finished(self, code: int) -> None:
         """ScriptRunner 完成回调：转发到原 _on_finished（保留签名供测试直接调用）。"""

@@ -119,6 +119,10 @@ def list_proposals(root: Path) -> list[dict]:
             "none": sum(1 for i in items if i.get("type") == NONE_TYPE),
             "approved": sum(1 for i in items if i.get("status") in ("approved", "revised")),
             "rejected": sum(1 for i in items if i.get("status") == "rejected"),
+            # 待处理按条目计数：无需动母本的判定记录不算待办，但也不再从总数里扣一次——
+            # 旧公式「总数 − none − approved − rejected」遇 none 且已驳回的条目会重复扣减成 -1
+            "pending": sum(1 for i in items if i.get("type") != NONE_TYPE and i.get("status") == "pending"),
+            "merged": p.with_suffix(p.suffix + ".merged").is_file(),  # 合入器回写的标记文件
         })
     return out
 
