@@ -18,6 +18,8 @@ from src.business.execution.script_runner import FAILED_TO_START_EXIT_CODE
 
 TICK_MS = 1000
 CHIP_REFRESH_TICKS = 15  # 状态栏胶囊的计时每 15 秒刷新；日志头部逐秒
+# 占用主窗口状态栏胶囊的长任务（数十秒以上）；秒级的检查/同步/合入只在本页显示进行中
+CHIP_KINDS = frozenset({"corpus", "index", "triage"})
 
 # 元规则脚本名 → 友好名（执行历史、日志头部、状态栏胶囊共用）
 RULE_DOC_SCRIPT_LABELS = {
@@ -43,6 +45,8 @@ def friendly_label(module: str, args: list[str]) -> str:
         return "重建语料+索引"
     if "--only" in args:
         return f"重建{args[args.index('--only') + 1]}"
+    if "--force" in args:
+        return "重建全部语料"
     return "语料维护"
 
 
@@ -76,6 +80,8 @@ class TaskProgress:
     _PLAN = re.compile(r"计划执行 (\d+) 个任务")
     _RUN = re.compile(r"^\[执行\] (.+?)  <-  ")
     _INDEX = "[索引] 语料已更新"
+    _PASS = "  ✅ 生成与校验通过"
+    _FAILS = ("  ❌ 执行失败：", "  ⚠️ 块数校验未通过")
     _STEP = re.compile(r"^\[(\d+)/(\d+)\] (.+?) → .+?（[\d.]+s）$")  # 分诊：[i/total] 变更 → 判定（耗时）
     _STAGE = re.compile(r"^\[(\d)/4\] ([^\s：…]+)")              # 索引器：[n/4] 阶段
 
@@ -86,6 +92,9 @@ class TaskProgress:
         self._done = 0
         self._tail = ""  # 跨输出块的不完整行
         self._indexing = False  # 语料任务：已进入随后的索引重建
+        self._current = ""  # 语料任务：正在执行的任务名
+        self._passed: list[str] = []  # 已通过生成与校验的任务名
+        self._failed: list[str] = []  # 执行失败或块数校验未通过的任务名
 
     def feed(self, chunk: str) -> str | None:
         """喂一段输出；本段含进度行时返回最新进度，否则 None。"""
@@ -111,8 +120,14 @@ class TaskProgress:
             return None
         if match := self._RUN.match(line):
             self._done += 1
+            self._current = match.group(1)
             prefix = f"{self._done}/{self._total} " if self._total else ""
-            return prefix + match.group(1)
+            return prefix + self._current
+        # 判定行（调度脚本自己打印，子进程输出带「|」前缀不会撞上）：不计进度，只记账
+        if self._current and line.startswith(self._FAILS):
+            self._failed.append(self._current)
+        elif self._current and line.startswith(self._PASS):
+            self._passed.append(self._current)
         if self._INDEX in line:
             self._indexing = True
             return "重建向量索引"
@@ -136,6 +151,19 @@ class TaskProgress:
             return ""
         rest = self._total - self._done
         return f"完成 {self._done} 项，剩余 {rest} 项待重建" if rest else f"完成 {self._done} 项"
+
+    def failure_text(self) -> str:
+        """语料任务失败的点名：完成、失败（列出名字）、未执行各几项；没有计划行时为空串。"""
+        if self._kind != "corpus" or not self._total:
+            return ""
+        # 调度脚本自身中途崩溃时，正在跑的那项没有判定行：记为没完成
+        failed = self._failed + ([self._current]
+                                 if self._done > len(self._passed) + len(self._failed) else [])
+        text = f"完成 {len(self._passed)} 项，失败 {len(failed)} 项"
+        if failed:
+            text += f"（{'、'.join(failed)}）"
+        rest = self._total - self._done
+        return text + (f"，其余 {rest} 项未执行" if rest > 0 else "")
 
 
 class MaintenanceTaskState(QObject):
@@ -168,7 +196,11 @@ class MaintenanceTaskState(QObject):
         self._ticks = 0
         self._progress = TaskProgress(kind)
         self._timer.start()
-        self.state_changed.emit("running", self._chip_text())
+        if kind in CHIP_KINDS:
+            self.state_changed.emit("running", self._chip_text())
+        else:
+            # 上一次失败的红色胶囊保留到「下一次任务开始」：秒级任务一开始就收起
+            self.state_changed.emit("idle", "")
 
     def note_output(self, text: str) -> None:
         if self._progress.feed(text):
@@ -246,7 +278,7 @@ class MaintenanceTaskState(QObject):
         if self.module.endswith("indexer"):
             return "✔ 索引重建完成" if code == 0 else "✘ 索引重建失败，详见上方输出"
         if self.module.endswith("maintain_rag") and code:
-            return "✘ 有语料任务失败：已完成的保留，其余未执行，详见上方输出"
+            return "✘ 有语料任务失败：" + (self._progress.failure_text() or "详见上方输出")
         return "✔ 执行完成" if code == 0 else "✘ 执行失败，详见上方输出"
 
     def result_text(self, outcome: str) -> str:
@@ -274,5 +306,5 @@ class MaintenanceTaskState(QObject):
     def _on_tick(self) -> None:
         self._ticks += 1
         self.tick.emit(self.header_text())
-        if self._ticks % CHIP_REFRESH_TICKS == 0:
+        if self._ticks % CHIP_REFRESH_TICKS == 0 and self._kind in CHIP_KINDS:
             self.state_changed.emit("running", self._chip_text())

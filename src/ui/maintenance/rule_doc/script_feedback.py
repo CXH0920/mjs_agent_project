@@ -35,7 +35,7 @@ _APPLIED_DIFFS_RE = re.compile(r"已应用 (\d+) 处确认差异")
 # 日志结论行用的说明（退出码 → 文案）：与下方结果条是同一个结论，不另写一套口径。
 # 宿主以 failure_codes / sentinel_codes 的形式交给 RuleDocPanel._run_script
 GENERATE_FAILURE_NOTES = {
-    1: "没有可用的分诊基线（缺少分诊基线快照与 heroes.json 写前快照），未生成分诊提案；"
+    1: "没有可用的分诊基线（缺少分诊基线快照与武将数据写前快照），未生成分诊提案；"
        "请先更新一次武将数据",
     3: "大模型通道不可用，未生成分诊提案：请确认「配置 → API 配置」中启用的档案可用；"
        "若为限流（HTTP 429）请稍后重试或更换档案",
@@ -48,7 +48,7 @@ APPLY_FAILURE_NOTES = {
 }
 # 文档已合入但元规则语料重建失败：属「完成但需留意」，按哨兵码收尾而不是失败
 APPLY_NOTICE_CODE = 4
-APPLY_NOTICE_NOTE = "文档已合入，但元规则语料重建失败"
+APPLY_NOTICE_NOTE = "已合入，但元规则语料重建失败"
 APPLY_JSON_FAILURE_NOTES = {
     1: "应用失败：文档可能已被修改，未写入（见上方明细，可刷新后重试）",
     2: "前置失败：确认清单或文档不可读，未写入",
@@ -96,7 +96,7 @@ def generate_result(code: int, outcome: str) -> Result:
             ("打开 API 配置", OPEN_API_CONFIG))
     if code == 1:
         return _failure("分诊未执行：没有可用的基线",
-                        "缺少分诊基线与 heroes.json 写前快照，无法界定变更范围；请先更新一次武将数据。", None)
+                        "缺少分诊基线与武将数据写前快照，无法界定变更范围；请先更新一次武将数据。", None)
     return _failure("分诊失败", "详见执行日志。")
 
 

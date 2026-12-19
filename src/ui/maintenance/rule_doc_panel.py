@@ -77,7 +77,7 @@ class RuleDocPanel(QWidget):
         # 崩溃/启动失败时回调不得把空输出解析成结论（见 _on_audit_done）
         self._last_run_ok = True
         # 最近一次脚本的结局（success/notice/failure/cancelled）：宿主据此写日志头、
-        # 执行历史与状态栏胶囊；notice 的说明文案（如「文档已合入，但语料重建失败」）
+        # 执行历史与状态栏胶囊；notice 的说明文案（如「已合入，但元规则语料重建失败」）
         # 供宿主写主窗口提示
         self._last_outcome = "success"
         self._last_note = ""
@@ -362,8 +362,7 @@ class RuleDocPanel(QWidget):
         elif code == 0:
             conclusion, outcome = "✔ 执行完成", "success"
         elif sentinel_codes and code in sentinel_codes:
-            note = ("：" + sentinel_note) if sentinel_note else ""
-            conclusion, outcome = "⚠ 执行完成" + note, "notice"
+            conclusion, outcome = "⚠ " + (sentinel_note or "执行完成，需留意"), "notice"
         elif failure_codes and code in failure_codes:
             conclusion, outcome = "✘ " + failure_codes[code], "failure"
         elif code == FAILED_TO_START_EXIT_CODE:

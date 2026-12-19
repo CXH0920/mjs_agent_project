@@ -203,6 +203,11 @@ class RagMaintenancePanel(QWidget):
         self._action_bar.add_action(self._index_button, ROLE_PRIMARY)
         layout.addWidget(self._action_bar)
 
+        # 页面级结果条（操作栏下方、审计横幅上方）：语料重建 / 合入成功后若向量索引落后，留一条「立即同步」
+        self._result_bar = ScriptResultBar(self)
+        self._result_bar.action_requested.connect(lambda _key: self._run_index())
+        layout.addWidget(self._result_bar)
+
         # 审计提示条：跨数据源人工维护清单，有提示才出现（默认收成一行摘要，可展开全部）
         self._banner_expanded = False  # 展开/收起跨刷新保留（处理中不被折叠回去）
         self._audit_issues: list[AuditIssue] = []  # 最近一次清单（切换按钮重渲染用）
@@ -227,11 +232,6 @@ class RagMaintenancePanel(QWidget):
         set_tone(self._audit_banner, TONE_SUCCESS)
         self._audit_banner.hide()
         layout.addWidget(self._audit_banner)
-
-        # 页面级结果条：语料重建 / 合入成功后若向量索引落后，留一条不打断的「立即同步」
-        self._result_bar = ScriptResultBar(self)
-        self._result_bar.action_requested.connect(lambda _key: self._run_index())
-        layout.addWidget(self._result_bar)
 
         # 工作台外壳：左栏导航 + 右侧面板（实例复用）+ 底部折叠日志
         self._workspace = MaintenanceWorkspace(self)

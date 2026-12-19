@@ -38,7 +38,7 @@ from src.business.rag import rule_doc_triage_service as triage
 from src.config.profiles import has_available_api_profile
 from src.ui.configuration.settings_dialog import SettingsDialog
 from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
-from src.ui.maintenance.rule_doc.script_feedback import OPEN_API_CONFIG
+from src.ui.maintenance.rule_doc.script_feedback import OPEN_API_CONFIG, generate_result
 from src.ui.maintenance.script_result_bar import ScriptResultBar
 from src.ui.shared.style import MUTED_TEXT, ROLE_SECONDARY, TONE_INFO, set_ui_role
 from src.ui.shared.widgets import EmptyState, show_toast
@@ -330,15 +330,10 @@ class ProposalTab(QWidget):
     # 生成 / 合入（脚本由宿主执行）
     # ---------------------------------------------------------------
     def _generate(self) -> None:
-        """分诊并起草：没有可用 API 档案时引导去配置，不静默降级成占位单。"""
+        """分诊并起草：没有可用 API 档案时分诊无从执行——不启动脚本，落结果条并给出
+        「打开 API 配置」（与脚本以退出码 3 报告通道不可用时是同一条）。"""
         if not has_available_api_profile():
-            answer = QMessageBox.question(
-                self, "未配置 API",
-                "元规则分诊需要调用大模型，当前没有可用的 API 档案。\n是否现在打开「配置 → API 配置」？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes)
-            if answer == QMessageBox.StandardButton.Yes:
-                SettingsDialog(parent=self.window()).exec()
+            self.show_result(generate_result(3, "failure"))
             return
         self.generate_requested.emit()
 

@@ -76,7 +76,7 @@ class Retriever:
             since = building_since()
             if since:
                 raise RuntimeError(
-                    f'向量索引重建未完成（{since} 起中断），已停止检索；'
+                    f'向量索引重建未完成（自 {since} 起中断），已停止检索；'
                     '请在「知识库维护」重建向量索引')
             import chromadb
             client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))

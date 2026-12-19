@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTabWidget,
     QTextBrowser,
@@ -56,6 +57,7 @@ _PLACEHOLDER_CHOICE = ("", "（请选择改判类型）")
 # 审阅类条目的「通过」只是确认判定/记录处置，按钮文案如实表达
 _PRIMARY_TEXTS = {rds.NONE_TYPE: "确认无需变更", rds.GUIDE_TYPE: "已按建议处理"}
 _TAB_CONTEXT = 2  # 证据页签序：变更原文 0 / 差异对比 1 / 文档上下文 2
+_RATIONALE_MAX_HEIGHT = 140  # 理由区上限：超出才出滚动条，不挤压下方的合入文本
 
 
 class ProposalItemConfirmDialog(QDialog):
@@ -113,7 +115,13 @@ class ProposalItemConfirmDialog(QDialog):
             label.setWordWrap(True)
         form.addRow("来源:", self._source_label)
         form.addRow("依据:", self._basis_label)
-        form.addRow("理由:", self._rationale_label)
+        # 理由放进限高滚动区（与语料有效性判定页的证据区同款）：过长时可滚动
+        self._rationale_scroll = QScrollArea()
+        self._rationale_scroll.setWidgetResizable(True)
+        self._rationale_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._rationale_scroll.setMaximumHeight(_RATIONALE_MAX_HEIGHT)  # 首次收口前的上限
+        self._rationale_scroll.setWidget(self._rationale_label)
+        form.addRow("理由:", self._rationale_scroll)
         right.addLayout(form)
         # 改判区（仅审阅类条目显示）：类型决定校验与合入方式，目标位置随之可改
         self._reclassify_box = QWidget()
@@ -212,6 +220,28 @@ class ProposalItemConfirmDialog(QDialog):
             self._tabs.blockSignals(True)
             self._tabs.setCurrentIndex(_TAB_CONTEXT if self._type == rds.GUIDE_TYPE else 0)
             self._tabs.blockSignals(False)
+        # 布局完成后按内容收口理由区高度（此时视口宽度才确定）
+        QTimer.singleShot(0, self._fit_rationale_height)
+
+    def _fit_rationale_height(self) -> None:
+        """理由区高度贴合内容（上限 _RATIONALE_MAX_HEIGHT，超出才出滚动条）。
+
+        QScrollArea 的 sizeHint 偏小，只设上限时长理由停在约三行高、读起来局促；按折行后的
+        实际高度定高，长内容撑到上限再滚动。改高度后本窗口的布局不会同步重算，立即失效重算
+        （做法同 validity_detail_pane._fit_evidence_height）。
+        """
+        width = self._rationale_scroll.viewport().width()
+        height = self._rationale_label.heightForWidth(width) if width else 0
+        if height:
+            self._rationale_scroll.setFixedHeight(min(_RATIONALE_MAX_HEIGHT, height + 4))
+            self.layout().invalidate()
+            self.layout().activate()
+
+    def resizeEvent(self, event) -> None:
+        # 宽度变化会改变理由的折行高度；此刻子控件尚未按新尺寸布局，读到的是旧视口宽度，
+        # 推迟到布局完成后再收口
+        super().resizeEvent(event)
+        QTimer.singleShot(0, self._fit_rationale_height)
 
     def _meta_text(self) -> str:
         """类型 + 目标位置（章节号带标题，落位一目了然）。"""

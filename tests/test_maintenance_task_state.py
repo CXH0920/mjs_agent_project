@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from src.ui.maintenance.maintenance_task_state import (
+    CHIP_REFRESH_TICKS,
     MaintenanceTaskState,
     TaskProgress,
     clock_text,
@@ -13,6 +14,15 @@ from src.ui.maintenance.maintenance_task_state import (
     rule_doc_script_label,
     script_label,
 )
+
+# maintain_rag 的真实输出形态（计划行、执行行、判定行、收尾行）：进度与点名都从这些现有行里认
+_FAILED_RUN = (
+    "计划执行 10 个任务：武将语料、卡牌语料、加强削弱语料、元规则、装备属性语料、其余五项\n"
+    + "".join(f"[执行] {name}  <-  build.py\n  ✅ 生成与校验通过\n" for name in (
+        "武将语料", "卡牌语料", "加强削弱语料", "元规则"))
+    + "[执行] 装备属性语料  <-  build_equip.py\n  ❌ 执行失败：build_equip.py\n"
+    "终止后续任务（可加 --keep-going 继续）。\n================================================================\n"
+    "完成，但有失败任务：装备属性语料\n")
 
 
 @pytest.fixture(autouse=True)
@@ -24,6 +34,7 @@ def test_friendly_label_matches_entry_names() -> None:
     assert friendly_label("src.rag.indexer", []) == "重建向量索引"
     assert friendly_label("src.scripts.maintain_rag", ["--force", "--build-index"]) == "重建语料+索引"
     assert friendly_label("src.scripts.maintain_rag", ["--force", "--only", "武将语料"]) == "重建武将语料"
+    assert friendly_label("src.scripts.maintain_rag", ["--force"]) == "重建全部语料"
     assert friendly_label("src.scripts.maintain_rag", []) == "语料维护"
 
 
@@ -76,6 +87,32 @@ class TestTaskProgress:
         progress = TaskProgress("corpus")
         assert progress.feed("  ✅ 生成与校验通过\n  | 输出\n") is None
         assert progress.text == ""
+
+    def test_corpus_verdict_lines_are_counted_not_shown(self) -> None:
+        """调度脚本的判定行只记账、不进进度：通过 / 失败的任务名是失败点名的依据。"""
+        progress = TaskProgress("corpus")
+        progress.feed("计划执行 3 个任务：甲、乙、丙\n")
+        progress.feed("[执行] 甲语料  <-  build_a.py\n  ✅ 生成与校验通过\n")
+        progress.feed("[执行] 乙语料  <-  build_b.py\n  ❌ 执行失败：build_b.py\n")
+        assert progress.text == "2/3 乙语料"  # 判定行不覆盖进度行
+        assert progress.failure_text() == "完成 1 项，失败 1 项（乙语料），其余 1 项未执行"
+
+    def test_block_count_failure_and_scheduler_crash_count_as_failed(self) -> None:
+        """块数校验未通过同样记失败；子进程输出里同形的「通过」行（带「|」前缀）不算数；
+        调度脚本自己中途崩溃时，正在跑的那项没有判定行，记为没完成。"""
+        progress = TaskProgress("corpus")
+        progress.feed("计划执行 2 个任务：甲、乙\n[执行] 甲语料  <-  a.py\n"
+                      "  |   ✅ 生成与校验通过\n  | ...（共 20 行输出，已截断）\n"
+                      "  ⚠️ 块数校验未通过\n")
+        assert progress.failure_text() == "完成 0 项，失败 1 项（甲语料），其余 1 项未执行"
+        progress = TaskProgress("corpus")
+        progress.feed("计划执行 2 个任务：甲、乙\n[执行] 甲语料  <-  a.py\n")
+        assert progress.failure_text() == "完成 0 项，失败 1 项（甲语料），其余 1 项未执行"
+
+    def test_failure_text_needs_plan_line(self) -> None:
+        """没有计划行（崩溃在计划之前，或本就不是语料任务）时无从点名，交回通用文案。"""
+        assert TaskProgress("corpus").failure_text() == ""
+        assert TaskProgress("index").failure_text() == ""
 
 
 class TestMaintenanceTaskState:
@@ -163,10 +200,24 @@ class TestMaintenanceTaskState:
         assert "索引重建失败" in task.conclusion_text(1, "failure")
         assert "退出码" not in task.conclusion_text(1, "failure")
 
+    def test_corpus_failure_conclusion_names_failed_tasks(self) -> None:
+        """R11.5：结论点名失败与数量——完成几项、失败几项（哪些）、其余几项未执行。"""
+        task = MaintenanceTaskState()
+        task.begin("重建全部语料", "src.scripts.maintain_rag", ["--force"], kind="corpus")
+        task.note_output(_FAILED_RUN)
+        assert task.conclusion_text(1, "failure") == (
+            "✘ 有语料任务失败：完成 4 项，失败 1 项（装备属性语料），其余 5 项未执行")
+        # 点名只进日志末行；日志头与主窗口提示仍是「任务名 · 失败 · 耗时」（5.1）
+        assert task.result_text("failure").startswith("重建全部语料 · 失败 · ")
+
     def test_result_text_and_failed_chip(self) -> None:
         task = MaintenanceTaskState()
         states = self._record(task)
         task.begin("合入元规则提案", "apply_rule_proposal", [], kind="rule_doc")
+        for _ in range(CHIP_REFRESH_TICKS):
+            task._on_tick()
+        # 秒级任务不占状态栏胶囊：开始即收起上一次的红色胶囊，计时到点也不弹进行中
+        assert states == [("idle", "")]
         assert task.result_text("failure").startswith("合入元规则提案 · 失败 · ")
         task.finish("failure")
         assert states[-1] == ("failed", "知识库：合入元规则提案失败")

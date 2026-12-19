@@ -727,8 +727,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 380 → 393：脚本结束信号接线——_on_finished 按结局四类（成功/提醒/失败/取消）
     # 给结论、结果条数据下沉 rule_doc/script_feedback、下一步意图经 host_action_requested
     # 上行宿主、cancel_script/running_task 供日志头部「取消」、页签角标「提案工作台（N）」；
-    # 结局判定与结果文案本体在 maintenance_task_state / script_feedback
-    "ui/maintenance/rule_doc_panel.py": 393,
+    # 结局判定与结果文案本体在 maintenance_task_state / script_feedback；
+    # 393 → 392：需留意的结论行统一为「⚠ + 原因」（不再拼「执行完成：」前缀），文案对齐需求 5.1
+    "ui/maintenance/rule_doc_panel.py": 392,
     # 953 → 781：清单/编辑构建与纯渲染拆入 refinement_list_pane / refinement_editor_pane
     # （审计 G4 切片 4.3；字段 34 → 12，方法数经 property 桥说明见 CLASS_BUDGETS 注释）
     # 790 → 806：构造加 focus_query 参数与 _apply_focus_query 定位（P1-1 审计

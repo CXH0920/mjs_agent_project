@@ -32,6 +32,9 @@ def test_generate_result_by_exit_code() -> None:
     assert "大模型通道不可用" in title and "未生成分诊提案" in message
     tone, title, _message, action = generate_result(1, "failure")
     assert (tone, action) == (TONE_DANGER, None) and "基线" in title
+    # 5.2 的说明面向用户说「武将数据写前快照」，不出现文件名
+    assert _message == "缺少分诊基线与武将数据写前快照，无法界定变更范围；请先更新一次武将数据。"
+    assert "武将数据写前快照" in GENERATE_FAILURE_NOTES[1] and "heroes.json" not in GENERATE_FAILURE_NOTES[1]
     tone, title, _message, action = generate_result(2, "failure")  # 崩溃等未约定码
     assert (tone, action) == (TONE_DANGER, ("查看日志", VIEW_LOG))
     tone, title, _message, action = generate_result(1, "cancelled")
@@ -58,6 +61,8 @@ def test_apply_proposal_result_covers_every_merge_outcome() -> None:
     tone, title, _message, action = apply_proposal_result(APPLY_NOTICE_CODE, "")
     assert (tone, action) == (TONE_WARNING, ("重建元规则语料", REBUILD_RULE_CORPUS))
     assert "已合入" in title and "无需重新合入" in _message
+    # 5.1：日志末行「⚠ + 原因」、主窗口提示「任务名：原因」与结果条结论是同一句
+    assert APPLY_NOTICE_NOTE == title == "已合入，但元规则语料重建失败"
     tone, title, _message, action = apply_proposal_result(9, "")
     assert (tone, action) == (TONE_DANGER, ("查看日志", VIEW_LOG)) and title == "合入失败"
     # 日志结论行覆盖全部业务失败码；「已合入但语料重建失败」单列为哨兵而非失败

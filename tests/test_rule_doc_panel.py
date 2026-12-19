@@ -22,6 +22,7 @@ from src.ui.maintenance.rule_doc.script_feedback import (
     REFRESH,
     SYNC_INDEX,
     VIEW_LOG,
+    generate_result,
 )
 from src.ui.maintenance.rule_doc_panel import RuleDocPanel
 
@@ -101,7 +102,7 @@ def test_sync_sentinel_exit_code(tmp_path):
     panel._on_finished(1, None, lambda: called.append(True),
                        sentinel_codes={1}, sentinel_note="检测到差异，见差异表")
     text = panel._last_output()
-    assert "⚠ 执行完成：检测到差异，见差异表" in text
+    assert "⚠ 检测到差异，见差异表" in text  # 需留意 = ⚠ + 原因（5.1）
     assert "✘" not in text and "退出码" not in text
     assert called == [True]
     assert panel._last_outcome == "notice"
@@ -856,36 +857,34 @@ def test_legacy_proposal_hides_triage_summary(tmp_path):
     assert "待确认 0 · 已确认 1 · 已驳回 0" in tab._summary_label.text()
 
 
-def test_generate_without_api_profile_guides_to_settings(tmp_path, monkeypatch):
-    """无可用档案：不启动脚本、引导打开「API 配置」；配置可用才发分诊请求。"""
+def test_generate_without_api_profile_shows_result_bar_with_config_entry(tmp_path, monkeypatch):
+    """无可用档案：不启动脚本、不弹询问框，页内落结果条「分诊未执行：大模型通道不可用」
+    +「打开 API 配置」；配置可用才发分诊请求。"""
     from PySide6.QtWidgets import QMessageBox
 
     _app()
     panel = RuleDocPanel(_make_root(tmp_path))
     tab = panel._proposal_tab
-    emitted, asked, opened = [], [], []
-    tab.generate_requested.connect(lambda: emitted.append(True))
+    runs, asked = [], []
+    # 分诊请求会经宿主真起子进程：拦在宿主入口，只验证「发没发请求」
+    monkeypatch.setattr(panel, "_run_script", lambda args, cb, **kw: runs.append(args))
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: (asked.append(a), QMessageBox.StandardButton.Yes)[1])
     monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.has_available_api_profile", lambda: False)
-    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
-                        lambda *a, **k: (asked.append(a), QMessageBox.StandardButton.No)[1])
-    class _FakeSettings:
-        def __init__(self, parent=None):
-            opened.append(parent)
 
-        def exec(self):
-            return 0
+    tab._generate()
 
-    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.SettingsDialog", _FakeSettings)
-    tab._generate()
-    assert emitted == [] and asked and "API 配置" in asked[0][2]
-    assert opened == []  # 答否：不开配置窗
-    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
-                        lambda *a, **k: QMessageBox.StandardButton.Yes)
-    tab._generate()
-    assert opened and emitted == []
+    bar = tab._result_bar
+    assert runs == [] and asked == []
+    assert not bar.isHidden() and bar.property("tone") == "danger"
+    assert bar.title_label.text() == "分诊未执行：大模型通道不可用"
+    assert bar._action_button.text() == "打开 API 配置"
+    # 与脚本以退出码 3 报告通道不可用时是同一条结果条
+    assert generate_result(3, "failure")[1] == bar.title_label.text()
+
     monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.has_available_api_profile", lambda: True)
     tab._generate()
-    assert emitted == [True]
+    assert runs == [["propose_rule_changes.py"]]
 
 
 def test_panel_runs_triage_with_llm_and_maps_exit_codes(tmp_path, monkeypatch):
@@ -1287,6 +1286,45 @@ def test_review_dialog_evidence_tab_and_default_page(tmp_path):
     fresh.load_item({"id": "P-02", "type": "revise_manual", "target": "1.3",
                      "suggested_text": "x"}, None, (2, 2))
     assert fresh._tabs.currentIndex() == 2  # 没手动切过：仍按类型选
+
+
+def test_review_dialog_rationale_scrolls_when_long_and_fits_when_short(tmp_path):
+    """R9.5：理由自动换行；过长时撑到限高后滚动，不挤压下方的合入文本；短理由时高度贴合内容。
+    不放进滚动区时长理由会把合入文本挤到最小高度；只设上限不收口时滚动区停在控件默认的
+    约三行高（长理由读起来局促），短理由则留白。"""
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import (
+        _RATIONALE_MAX_HEIGHT,
+        ProposalItemConfirmDialog,
+    )
+
+    app = _app()
+    long_item = {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "x",
+                 "rationale": "判定理由很长。" * 200}
+    dialog = ProposalItemConfirmDialog(long_item)
+    dialog.resize(1100, 680)
+    dialog.show()
+    scroll, text_edit = dialog._rationale_scroll, dialog._text_edit
+
+    def settled() -> None:
+        for _ in range(3):
+            app.processEvents()  # 送达推迟到布局完成后的高度收口
+
+    settled()
+    assert scroll.widget() is dialog._rationale_label and dialog._rationale_label.wordWrap()
+    # 长理由：撑到上限高度再出滚动条（不停在控件默认的约三行高）
+    assert scroll.height() == _RATIONALE_MAX_HEIGHT and scroll.verticalScrollBar().maximum() > 0
+    assert text_edit.height() > text_edit.minimumHeight()  # 合入文本没被挤到最小高度
+
+    dialog.load_item({**long_item, "id": "P-02", "rationale": "纯数值调整"})  # 连续审阅切到短理由
+    settled()
+    assert scroll.verticalScrollBar().maximum() == 0  # 完整可见，不出滚动条
+    assert scroll.height() < _RATIONALE_MAX_HEIGHT
+
+    dialog.resize(980, 600)  # 宽度变窄 → 折行变高：收口随新宽度重算
+    dialog.load_item(long_item)
+    settled()
+    assert scroll.height() == _RATIONALE_MAX_HEIGHT and scroll.verticalScrollBar().maximum() > 0
+    dialog.close()
 
 
 def test_review_dialog_continuous_mode_advances_until_done():

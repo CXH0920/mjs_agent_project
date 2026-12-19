@@ -22,6 +22,7 @@ from src.ui.maintenance.rag_maintenance_panel import (
     RagMaintenancePanel,
     index_state,
 )
+from src.ui.maintenance.rule_doc.script_feedback import APPLY_NOTICE_CODE, APPLY_NOTICE_NOTE
 from src.ui.shared.style import TONE_DANGER, TONE_PROPERTY, TONE_WARNING
 
 
@@ -1105,6 +1106,8 @@ def test_rule_doc_task_cancel_only_for_triage_and_failure_keeps_chip(
     panel._rule_doc._last_command = "apply_rule_proposal.py"  # 合入：写母本，不可取消
     panel._on_rule_doc_script_started()
     assert ws.cancel_button.isHidden()
+    # 秒级任务不占状态栏胶囊：上一次的红色胶囊随新任务开始收起
+    assert states[-1] == ("idle", "")
     panel._on_rule_doc_script_finished(4)
     panel.close()
 
@@ -1196,6 +1199,44 @@ def test_page_result_bar_offers_index_sync_after_corpus_rebuild(tmp_path: Path, 
     panel.close()
 
 
+def test_page_result_bar_sits_between_action_bar_and_audit_banner(tmp_path: Path) -> None:
+    """页面级结论的位置（R7.1）：操作栏下方、审计横幅上方——紧挨发起它的操作入口。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    layout = panel.layout()
+    action_at = layout.indexOf(panel._action_bar)
+    bar_at = layout.indexOf(panel._result_bar)
+    banner_at = layout.indexOf(panel._audit_banner)  # 横幅平时隐藏，但仍在布局里占位
+    assert 0 <= action_at < bar_at < banner_at < layout.indexOf(panel._workspace)
+    panel.close()
+
+
+def test_corpus_failure_conclusion_names_failed_corpus(tmp_path: Path, monkeypatch) -> None:
+    """语料重建有任务失败：结局为失败，日志末行点名完成 / 失败（哪些）/ 未执行各几项（R11.5）。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    monkeypatch.setattr(panel, "_runner", _StubRunner())
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, text: states.append(state))
+
+    panel._run(["--force"])
+    panel._append_log(
+        "计划执行 3 个任务：武将语料、卡牌语料、装备属性语料\n"
+        "[执行] 武将语料  <-  build_hero.py\n  ✅ 生成与校验通过\n"
+        "[执行] 卡牌语料  <-  build_card.py\n  ✅ 生成与校验通过\n"
+        "[执行] 装备属性语料  <-  build_equip.py\n  ❌ 执行失败：build_equip.py\n"
+        "完成，但有失败任务：装备属性语料\n".encode("utf-8"))
+    panel._on_finished(1)
+
+    assert "✘ 有语料任务失败：完成 2 项，失败 1 项（装备属性语料）" in panel._workspace.log.toPlainText()
+    assert panel._workspace.log_meta_label.text() == "重建全部语料 · 失败 · 0 秒"
+    assert toasts[-1] == "重建全部语料失败，详见「知识库维护」执行日志"
+    assert states == ["running", "failed"]
+    assert panel._log_runs[-1]["label"] == "重建全部语料 ✘ 0.0s"
+    panel.close()
+
+
 def test_page_result_bar_not_triggered_by_tasks_that_leave_corpus_alone(tmp_path: Path, monkeypatch) -> None:
     """分诊/检查不触碰语料：即使索引本就落后，也不把「待同步」算到它头上；合入会，故触发。"""
     _app()
@@ -1257,14 +1298,16 @@ def test_notice_outcome_reports_the_note_not_failure(tmp_path: Path, monkeypatch
 
     panel._on_rule_doc_script_started()
     rule_doc._on_finished(4, None, lambda: None,
-                          sentinel_codes={4}, sentinel_note="文档已合入，但元规则语料重建失败")
+                          sentinel_codes={APPLY_NOTICE_CODE}, sentinel_note=APPLY_NOTICE_NOTE)
     panel._on_rule_doc_script_finished(4)
 
-    assert toasts[-1] == "合入元规则提案：文档已合入，但元规则语料重建失败"
+    # 文案取自 script_feedback 的同一常量：提示「任务名：原因」，日志末行「⚠ 原因」（5.1）
+    assert APPLY_NOTICE_NOTE == "已合入，但元规则语料重建失败"
+    assert toasts[-1] == "合入元规则提案：已合入，但元规则语料重建失败"
     assert panel._workspace.log_meta_label.text() == "合入元规则提案 · 完成，需留意 · 0 秒"
     log = panel._workspace.log.toPlainText()
     # 结论行由元规则面板写一次，宿主收尾不重复追加
-    assert log.count("⚠ 执行完成：文档已合入，但元规则语料重建失败") == 1 and "✘" not in log
+    assert log.count("⚠ 已合入，但元规则语料重建失败") == 1 and "✘" not in log
     assert states[-1] == "idle"
     assert panel._log_runs[-1]["outcome"] == "notice"
     panel.close()

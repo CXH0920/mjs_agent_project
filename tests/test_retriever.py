@@ -188,4 +188,6 @@ def test_collection_rejects_unfinished_index(monkeypatch, tmp_path):
     retriever = Retriever()
     with pytest.raises(RuntimeError, match="重建未完成") as excinfo:
         retriever.collection
-    assert "2026-12-19 14:02:00" in str(excinfo.value)
+    # 文案见需求 5.4「检索被拒绝时」
+    assert str(excinfo.value) == ("向量索引重建未完成（自 2026-12-19 14:02:00 起中断），已停止检索；"
+                                  "请在「知识库维护」重建向量索引")
