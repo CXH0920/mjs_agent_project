@@ -118,6 +118,27 @@ def test_rag_banner_hero_update_request_opens_announcement_dialog(window, monkey
     assert opened == [1]
 
 
+def test_maintenance_task_chip_follows_panel_and_click_returns(window) -> None:
+    """知识库长任务状态经组合根桥接到状态栏胶囊（平时隐藏）；点击胶囊回维护页。"""
+    chip = window._status_chips.maintenance_label
+    assert chip.isHidden()
+
+    window._rag_maintenance.task_state_changed.emit("running", "知识库：重建向量索引 · 2:05")
+    assert not chip.isHidden() and chip.text() == "知识库：重建向量索引 · 2:05"
+    # 失败保留为红，直到下次任务或用户点击
+    window._rag_maintenance.task_state_changed.emit("failed", "知识库：重建向量索引失败")
+    assert chip.text() == "知识库：重建向量索引失败" and "a12622" in chip.styleSheet()
+
+    window._tabs.setCurrentIndex(0)
+    chip.mousePressEvent(None)
+    assert window._tabs.currentWidget() is window._rag_maintenance
+    assert chip.isHidden()  # 失败提示点过即收起（执行历史里仍可回看）
+
+    window._rag_maintenance.task_state_changed.emit("running", "知识库：重建向量索引 · 2:05")
+    window._rag_maintenance.task_state_changed.emit("idle", "")
+    assert chip.isHidden()
+
+
 @pytest.fixture
 def window(shared_window):
     shared_window._user_nav_collapsed = None

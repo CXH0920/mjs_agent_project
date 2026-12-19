@@ -252,6 +252,12 @@ class AiGenerationWorkflow(QObject):
         if not use_rag or not rag_generation_enabled():
             return ""
         summary = stale_summary()
+        if summary.index_status in ("未构建", "未完成"):
+            # 检索对这两种索引拒绝服务：本次生成整体不使用语料增强，
+            # 不是「可能不含最新调整」——此前只认「待同步」，未构建时静默无提示
+            how = ("在「知识库维护」点「重建语料+索引」" if summary.index_status == "未构建"
+                   else "在「知识库维护」重新重建向量索引")
+            return f"⚠ 向量索引{summary.index_status}，本次生成不使用语料增强；可{how}"
         if not summary.stale_tasks and summary.index_status != "待同步":
             return ""
         parts = []

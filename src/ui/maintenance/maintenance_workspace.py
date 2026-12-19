@@ -4,10 +4,11 @@
 布局重排方案的布局载体（业务逻辑保留在 rag_maintenance_panel.py）：
 - MaintenanceSourceNav：左栏 11 项（上组 5 个可编辑维护对象 + 下组 5 个只读语料
   与 1 个向量索引），每项状态点对齐其语料任务状态，「待重建/待同步」时显示
-  单项重建按钮；
+  单项重建按钮，有待办时名称旁显示数量角标；
 - MaintenanceWorkspace：左栏 + QStackedWidget（现有 5 个面板实例复用切换）+
   底部日志（默认折叠 32px，构建时自动展开 180px，折叠态显示未读输出条数；
-  头部历史下拉可回看最近执行，数据与弹窗由宿主提供）。
+  头部历史下拉可回看最近执行，数据与弹窗由宿主提供；可取消的长任务运行时
+  头部出现「取消」，终止动作由宿主执行）。
 """
 
 from __future__ import annotations
@@ -39,9 +40,9 @@ from src.ui.shared.style import (
 )
 from src.ui.shared.widgets import StatusBadge
 
-# 状态词 → 通知色调（最新=neutral / 待重建·待同步=warning / 缺源·未构建=danger）
+# 状态词 → 通知色调（最新=neutral / 待重建·待同步=warning / 缺源·未构建·未完成=danger）
 _STATUS_TONE = {"最新": TONE_NEUTRAL, "待重建": TONE_WARNING, "缺源": TONE_DANGER,
-                "待同步": TONE_WARNING, "未构建": TONE_DANGER}
+                "待同步": TONE_WARNING, "未构建": TONE_DANGER, "未完成": TONE_DANGER}
 
 
 class _NavItem(QFrame):
@@ -68,6 +69,10 @@ class _NavItem(QFrame):
         self.name_label.setObjectName("maintenanceItemName")
         self.name_label.setToolTip(key)
         layout.addWidget(self.name_label, 1)
+        # 待办角标：名称与状态词之间，没有待办时隐藏（见 set_badge）
+        self.badge_label = StatusBadge("", tone=TONE_WARNING)
+        self.badge_label.hide()
+        layout.addWidget(self.badge_label)
         self.status_label = QLabel("—")
         self.status_label.setObjectName("maintenanceStatusText")
         layout.addWidget(self.status_label)
@@ -97,8 +102,19 @@ class _NavItem(QFrame):
         set_tone(self.dot_label, tone)
         set_tone(self.status_label, tone)
         self.status_label.setText(status)
-        # 待同步（向量索引）与待重建同走单项重建入口（host 按任务名分派命令）
-        self.rebuild_button.setVisible(status in ("待重建", "待同步"))
+        # 待同步（向量索引）与待重建同走单项重建入口（host 按任务名分派命令）；
+        # 未构建/未完成的索引同样给 ↻——此前这两态只有红点、行内没有重建入口
+        self.rebuild_button.setVisible(status in ("待重建", "待同步", "未构建", "未完成"))
+
+    def set_badge(self, count: int, danger: bool, tooltip: str) -> None:
+        """待办角标：数量为 0 隐藏；错误级红、待办级橙；超过三位显示 999+。"""
+        if not count:
+            self.badge_label.hide()
+            return
+        self.badge_label.setText(str(count) if count < 1000 else "999+")
+        self.badge_label.set_tone(TONE_DANGER if danger else TONE_WARNING)
+        self.badge_label.setToolTip(tooltip)
+        self.badge_label.show()
 
 
 class MaintenanceSourceNav(QFrame):
@@ -192,6 +208,13 @@ class MaintenanceSourceNav(QFrame):
             row = states.get(item.task_name)
             item.set_status(row["status"] if row else "—")
 
+    def set_badges(self, badges: dict[str, tuple[int, bool, str]]) -> None:
+        """刷新左栏待办角标（badges: 左栏项 key -> (数量, 是否错误级, 悬停明细)）；
+        未登记的项清零。"""
+        for key, item in self._items.items():
+            count, danger, tooltip = badges.get(key, (0, False, ""))
+            item.set_badge(count, danger, tooltip)
+
     def _insert_before_stretch(self, row: QWidget) -> None:
         self._content_layout.insertWidget(self._content_layout.count() - 1, row)
 
@@ -202,6 +225,7 @@ class MaintenanceWorkspace(QWidget):
     rebuild_requested = Signal(str)
     meta_requested = Signal(str)
     history_selected = Signal(int)  # 历史下拉选中（userData 为执行快照索引）
+    cancel_requested = Signal()     # 日志头部「取消」：请求终止当前长任务
 
     LOG_COLLAPSED_HEIGHT = 32
     LOG_EXPANDED_HEIGHT = 180
@@ -254,6 +278,13 @@ class MaintenanceWorkspace(QWidget):
         self.log_meta_label = QLabel("")
         self.log_meta_label.setObjectName("scriptLogMeta")
         header_layout.addWidget(self.log_meta_label)
+        # 取消入口放在任务的主场：折叠与展开两种状态都可见；仅可取消任务运行时出现
+        self.cancel_button = QPushButton("取消")
+        self.cancel_button.setObjectName("scriptLogCancelButton")
+        self.cancel_button.setToolTip("停止当前任务；后果按任务与所处阶段在确认框说明")
+        self.cancel_button.clicked.connect(self.cancel_requested.emit)
+        self.cancel_button.hide()
+        header_layout.addWidget(self.cancel_button)
         self.log_toggle_button = QPushButton("展开日志")
         self.log_toggle_button.setObjectName("scriptLogToggleButton")
         self.log_toggle_button.clicked.connect(self._toggle_log)
@@ -318,6 +349,12 @@ class MaintenanceWorkspace(QWidget):
     def set_task_states(self, states: dict[str, dict]) -> None:
         self.nav.set_task_states(states)
 
+    def set_badges(self, badges: dict[str, tuple[int, bool, str]]) -> None:
+        self.nav.set_badges(badges)
+
+    def set_cancel_visible(self, visible: bool) -> None:
+        self.cancel_button.setVisible(visible)
+
     def set_interactive(self, enabled: bool) -> None:
         """构建执行期间禁用左栏切换与单项重建入口。"""
         self.nav.setEnabled(enabled)
@@ -361,7 +398,7 @@ class MaintenanceWorkspace(QWidget):
         self.log_unread_badge.hide()
 
     def set_log_meta(self, text: str) -> None:
-        """日志标题栏右侧元信息（退出码 · 耗时）。"""
+        """日志标题栏右侧元信息（执行中：任务 · 进度 · 已用时；结束后：结果 · 耗时）。"""
         self.log_meta_label.setText(text)
 
     def set_log_history(self, items: list[tuple[str, int]]) -> None:

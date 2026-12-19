@@ -6,6 +6,7 @@
 > 状态：已实施（2026-08-16）。实施中修正一处设计：确认值校验从"禁含竖线"改为"完整表格行 + 列数与 old 一致"（diff 的 new 值本身是完整表格行，天然含竖线）。
 > 第二轮改善（已实施）：① 差异表展示列（段/行号/类型/摘要）只读，仅「确认值」列可编辑；② 提案明细操作列 `[查看] [确认]` 并存，`[查看]` 打开 `ProposalDetailDialog`——复用 `rich_diff.py` 的 Git 风格 diff（红删绿增 + 字符级染色，与武将更新确认对话框同款），faq_revise/row_revise 用 `doc_target_line` 取文档当前行作 local 侧、新增类整行绿增，附「文档上下文」页签（`doc_section_context` 定位目标行 ± 附近内容）。
 > 第三轮改善（已实施）：数据段差异表新增第 7 列「操作」，每行 `[查看]` 打开 `DiffDetailDialog`——local 侧现场读文档当前行（`doc_line_at`，与 `apply_confirmed` 同一行号定位）、official 侧优先取「确认值」列当前文本；文档当前行与检查时快照不一致时显示警示条（应用会失败预警）；checkpoint 行显示"无自动建议值"说明；附「文档上下文」页签（`doc_context_around` 目标行 ±3 行）。
+> 第四轮（2026-12-19，补反馈与闭环，已实施）：① 提案操作列 `[查看] [确认]` 合并为一个「审阅」——`ProposalItemConfirmDialog` 重写为单窗口左右分栏（左：变更原文 / 差异对比 / 文档上下文，右：依据与决定），以回调模式连续审阅，`ProposalDetailDialog` 并入后删除；② 脚本结局不再按「退出码即状态」硬判，改为退出码 + 结局四类（成功 / 提醒 / 失败 / 取消）映射成页签内结果条（`rule_doc/script_feedback.py`），合入脚本补全退出码 3 / 4；③ 分诊起草可取消（日志头部「取消」），脚本期间页签入口置灰；④ 页签标题带「提案工作台（N）」。详见第三节与第四节。
 
 ## 一、目标
 
@@ -69,13 +70,13 @@ def apply_confirmed(confirmed: list[dict], doc_text: str) -> tuple[str, list[dic
 
 新增 CLI 参数 `--apply-json <path>`（读确认清单 JSON 数组，每项含 `section/line_no/old/new/message`）。
 
-**退出码协议**（与 `--json` 哨兵 1 不混用）：
+**退出码协议**（与 `--json` 哨兵 1 不混用；UI 结论由 `script_feedback.apply_json_result` 渲染为页签内结果条，2026-12-19 更新）：
 
-| 退出码 | 含义 | UI 结论 |
+| 退出码 | 含义 | UI 结果条（语气 · 结论 · 下一步） |
 |---|---|---|
-| 0 | 全部应用成功 | `✔ 已应用 N 处` |
-| 1 | 预检失败（≥1 行 old 不匹配等），未修改文档 | `✘ 应用失败：文档可能已被改动，未修改文档（见上方明细）` |
-| 2 | 前置失败（清单/文档不可读或格式错） | `✘ 前置失败：确认清单或文档不可读，未修改文档` |
+| 0 | 全部应用成功 | 成功 · 「已更新数据段」N 处已写入母本 · [重建元规则语料] |
+| 1 | 预检失败（常见为文档在检查后被改过），未修改文档 | 失败 · 「未写入：应用失败」（正文写明文档未被改动）· [刷新状态] |
+| 2 | 前置失败（清单/文档不可读或格式错） | 失败 · 「未写入：确认清单或文档不可读」· [查看日志] |
 
 ---
 
@@ -86,9 +87,23 @@ def apply_confirmed(confirmed: list[dict], doc_text: str) -> tuple[str, list[dic
 明细表 5 列 → 6 列：`提案号 | 类型 | 目标 | 建议文本 | 状态 | 操作`
 
 - 「状态」列中文映射：`pending→待确认 / approved→已确认 / revised→已修订 / rejected→已驳回`；
-- 「操作」列每行 `[确认]` 按钮（`setCellWidget`）→ 打开确认对话框；
+- 「操作」列每行一个「审阅」按钮（`setCellWidget`，双击行等同）→ 打开审阅窗口（见 3.2；2026-12-19 起原 `[查看] [确认]` 两按钮合并）；
 - 新增 `_proposal_summary_label`：`待确认 N · 已确认 N · 已驳回 N`；
-- 保存当前提案路径 `self._current_proposal_path`（对话框写回用）。
+- 保存当前提案路径 `self._current_proposal_path`（对话框写回用）；
+- 页签内结果条 `_result_bar`：分诊 / 合入结束后留一条结论 + 至多一个「下一步」，直到下一次操作（见 3.5）；页签标题带「提案工作台（N）」（N = 待处理条数，`RuleDocPanel.refresh()` 回写）。
+
+### 3.2 审阅窗口（`ProposalItemConfirmDialog`，2026-12-19 重写）
+
+单窗口左右分栏，取代「只读查看对话框 + 确认对话框」两步：
+
+| 区域 | 内容 |
+|---|---|
+| 左（证据） | 三页签：**变更原文**（分诊证据：变更类型 / 前后技能文本 / 同武将其他技能 / 属性新旧值）、**差异对比**（Git 风格字符级 diff：faq_revise / row_revise 取文档当前行为 local 侧，新增类整段绿增）、**文档上下文**（落位锚点段落黄底高亮，前后各 6 段） |
+| 右（决定） | 类型与落位（目标章节标题）、来源、判定依据、理由；改判区（类型下拉 + 落位输入框，仅 `none` / `revise_manual` / `triage_failed` 三类不落文档的条目显示）；草案文本（可编辑，校验提示）；底部「驳回」「修改后通过」「通过」+「关闭」（`none` 类隐藏「修改后通过」、主按钮为「确认无需变更」，`revise_manual` 类主按钮为「已按建议处理」）；位置标签「第 i / n 条」 |
+
+- 证据页签默认跟随条目类型：需人工修订（`revise_manual`）默认停在「文档上下文」，其余停在「变更原文」；用户手动切过页签后不再自动切。
+- **连续审阅**：从点开的行起，把后续仍为 `pending` 且非 `none` 的条目排成队列。`on_decide(status, edited_text, reclassified)` 由页签实现——写回成功返回下一条 `(item, change, (i, n))`、队列审完返回 `None`（关窗）、写盘失败返回 `False`（留在当前条目并可重试）。有下一条时三个决定按钮文案带「并下一条」；Ctrl+Return 触发主按钮。审完回到页签刷新清单并提示「已审阅 N 条：通过 a · 驳回 b」。
+- 逐条校验规则不变（表格类文本含竖线 / 修订后通过文本非空等）；非回调模式（`choice()` / `reclassified()`）保留，单条确认可直接复用。
 
 ### 3.2 确认对话框（新类 `ProposalItemConfirmDialog`）
 
@@ -140,6 +155,31 @@ def confirmed_diff_path(root: Path) -> Path:
     """B2 确认清单路径（scripts/.sync_confirmed_diffs.json）。"""
 ```
 
+### 3.5 脚本结局 → 结果条与下一步（2026-12-19 增补）
+
+脚本结束后，结论与至多一个「下一步」留在**发起动作的页签内**（`ScriptResultBar`，`proposal_tab` / `diff_tab` 各一条），直到下一次操作；不再让用户自己去日志里找退出码。映射是纯函数（`rule_doc/script_feedback.py`），口径为「退出码 + 结局四类」：
+
+| 脚本 | 退出码 | 结局 | 结果条（结论 · 下一步） |
+|---|---|---|---|
+| 分诊起草 `propose_rule_changes` | 0 | 成功 | 不出条（汇总条与提示已在页签内） |
+| | 1 | 失败 | 「分诊未执行：没有可用的基线」· 无（先更新一次武将数据） |
+| | 3 | 失败 | 「分诊未执行：大模型通道不可用」· [打开 API 配置] |
+| | 其他非 0 | 失败 | 「分诊失败」· [查看日志] |
+| | 用户取消 | 取消 | 「分诊已取消」（已完成的判定未保留） |
+| 合入 `apply_rule_proposal` | 0 | 成功 | 「合入完成」N 项已写入母本 · 无（索引同步由知识库维护页的结果条承接） |
+| | 1 | 失败 | 「未合入：条目有误，或合入后校验未过」（正文写明文档未被改动、已回滚）· [查看日志] |
+| | 2 | 失败 | 「未合入：前置校验未过」· [去数据段差异] |
+| | 3 | 失败 | 「合入后校验未过，且回滚失败」（文档停在已合入状态，须人工核对）· [查看日志] |
+| | 4 | 提醒 | 「已合入，但元规则语料重建失败」（无需重新合入）· [重建元规则语料] |
+| 应用差异 `sync_rule_stats --apply-json` | 0 | 成功 | 「已更新数据段」· [重建元规则语料] |
+| | 1 | 失败 | 「未写入：应用失败」（正文写明文档未被改动）· [刷新状态] |
+| | 2 | 失败 | 「未写入：确认清单或文档不可读」· [查看日志] |
+
+- 「提醒」只用于「主体完成、留一处要人跟进」（已合入但语料没建成）；没合入 / 没写入 / 没生成都按失败渲染，正文写明「文档未被改动」。结果条语气与结局词表（日志结论行、主窗口提示、状态栏胶囊）同口径，同一退出码两处都在：失败码文案表 `GENERATE_FAILURE_NOTES` / `APPLY_FAILURE_NOTES` / `APPLY_JSON_FAILURE_NOTES` 供日志结论行使用。
+- 下一步分两类执行：页签内能做的（打开 API 配置、切到数据段差异、刷新状态）自己处理；需要知识库维护页能力的（同步向量索引、重建元规则语料、展开日志）经 `RuleDocPanel.host_action_requested(str)` 交宿主执行。
+- 启动失败（`FAILED_TO_START_EXIT_CODE`）一律「✘ 任务启动失败，请查看日志」。
+- 脚本执行期间两个页签 `set_busy(True)` 置灰脚本入口（应用差异在跑时应用按钮显示「应用中…」），结束后恢复。
+
 ---
 
 ## 四、失败处理细节
@@ -148,7 +188,7 @@ def confirmed_diff_path(root: Path) -> Path:
 
 1. **文档绝不半更新**：批量改文档先全量预检，任一硬错误整批拒绝（all-or-nothing），与提案合入"errors 非空则不写回"一致；
 2. **失败可定位可重试**：逐条报告（段/行号/原因），确认状态持久化（提案 JSON / 确认清单），修复后重试不丢内容；
-3. **退出码即状态**：0 成功 / 1 业务失败 / 2 前置失败，UI 按码渲染结论；
+3. **退出码是结果类型的载体**（2026-12-19 修订）：脚本按结局返回不同的退出码，UI 再结合「是否点了取消」判成四种结局（成功 / 提醒 / 失败 / 取消）渲染结论；退出码本身不面向用户展示，只留在执行记录与 `rule_doc_ops.log`。各脚本取值见 2.4 / 3.5 / 4.3；
 4. **UI 校验前置**：能在 UI 拦住的（空值、竖线）不进脚本。
 
 ### 4.2 B2 失败场景全表
@@ -193,15 +233,19 @@ def confirmed_diff_path(root: Path) -> Path:
 
 **写回（rds.update_proposal_item）**：原子写（临时文件 + os.replace），异常时原 JSON 不变；合入进程运行中确认按钮禁用（复用"正在执行"），不做文件锁。
 
-**合入阶段**（复用现有 apply_rule_proposal.py）：
+**合入阶段**（复用现有 apply_rule_proposal.py；2026-12-19 补全退出码 2 / 3 / 4，结局五类）：
 
 | 场景 | 脚本行为 | UI 反馈 | 恢复路径 |
 |---|---|---|---|
-| 无 approved/revised 项 | 退出 0，"无可合入" | ✔ 无可合入的已确认项 | 去确认 |
-| 单项合入错误 | errors → 退出 1，未写回 | ✘ 合入失败 N 项 + 明细 | 提案未动，改后重试 |
-| audit --strict 失败 | 文档自动回滚 → 退出 1 | ✘ audit 未通过，文档已回滚 | 修文档/提案后重试 |
-| maintain 失败 | 退出 1 | ✘ 文档已合入，但语料重建失败，请到语料状态页重试 | 语料状态页重建 |
-| 成功 | 退出 0 → changelog + 归档 | ✔ 已合入 X 项 + 刷新 | — |
+| 无 approved/revised 项 | 退出 0，"无可合入" | ✔ 无可合入的已确认项 | 去审阅 |
+| 前置校验未过（母本有与提案无关的既有问题，常见为数据段漂移） | 不写入，退出 2 | ✘ 未合入：前置校验未过 · [去数据段差异] | 先处理既有问题再合入 |
+| 单项合入错误 | errors → 退出 1，未写回 | ✘ 未合入：条目有误 · [查看日志] | 提案未动，改后重试 |
+| 写入后 audit --strict 失败，文档自动回滚 | 退出 1 | ✘ 未合入：合入后校验未过（文档未被改动） | 修文档/提案后重试 |
+| 回滚本身写入失败 | 退出 3，文档停在已合入状态 | ✘ 合入后校验未过，且回滚失败 · [查看日志] | **立即人工核对母本** |
+| 文档已合入，元规则语料重建失败 | 变更记录与 `.merged` 标记已落盘，退出 4 | ⚠ 已合入，但元规则语料重建失败 · [重建元规则语料] | 重建元规则语料后同步向量索引；**不要重新合入** |
+| 成功 | 退出 0 → changelog + 归档 | ✔ 合入完成 N 项 | 同步向量索引（维护页结果条） |
+
+> 变更记录与归档标记先于语料重建落盘：语料失败后批次已标「已合入」，再次合入不会重复写入。
 
 ---
 
@@ -223,9 +267,11 @@ def confirmed_diff_path(root: Path) -> Path:
 | `$ python …` | 命令回显 | 默认 |
 | （无前缀） | 脚本 stdout/stderr 原样 | 默认 |
 | `✔ …` | 成功结论 | 绿 |
-| `⚠ …` | 部分成功/哨兵/警告 | 橙 |
+| `⚠ …` | 完成但需留意 / 哨兵 / 警告 | 橙 |
 | `✘ …` | 失败结论 | 红 |
+| `⊘ …` | 已取消（2026-12-19） | 灰蓝 |
 
+- 结论行文案由 `maintenance_task_state.MaintenanceTaskState.conclusion_text` / `RuleDocPanel._on_finished` 统一给出（2026-12-19），不再出现「退出码 N」；
 - 实现：`QPlainTextEdit.appendHtml` + `html.escape`（防脚本输出注入），脚本原始输出仍走 `appendPlainText`；
 - `toPlainText()` 不受影响 → `_last_output()` 解析兼容零破坏；
 - 追加后 `ensureCursorVisible()` 自动滚底；
@@ -242,14 +288,14 @@ def confirmed_diff_path(root: Path) -> Path:
 
 - 模块级 logger `logging.getLogger("rule_doc_ops")`（`propagate=False`，独立文件不混入 app.log）；
 - `RotatingFileHandler`（10MB × 5 备份，仿 `logging_config.py` 的 `_MANAGED_HANDLER_ATTR` 防重复注册），路径 `root/logs/rule_doc_ops.log`（root 变化时换 handler）；
-- `_on_finished` 统一出口写记录（记录 `self._last_command`），不散落；
+- `_on_finished` 统一出口写记录（记录 `self._last_command`），不散落；handler 注册与落笔两个函数 2026-12-19 下沉 `src/ui/maintenance/rule_doc_ops_log.py`（`ensure_ops_handler` / `log_operation`），`rule_doc_panel` 行数预算内只留调用；
 - UI 内部异常仍走现有 `logging`（app.log）——职责分离：**rule_doc_ops = 用户操作轨迹，app.log = 内部异常**。
 
 ### 5.4 不做的事
 
 - 不做日志级别过滤器 UI / 搜索 / 错误面板（当前量级不需要）；
 - 不给脚本输出加时间戳（破坏现有 `parse_audit_output` 等解析）；
-- 不做执行超时强杀（脚本秒级完成）。
+- 不做执行超时强杀（脚本秒级完成）；例外是分诊起草（逐条调用大模型，可达数分钟）——不设 UI 超时，改为可取消：知识库维护页日志头部「取消」按钮，每次确认后终止进程树（2026-12-19）。
 
 ---
 
@@ -271,6 +317,11 @@ def confirmed_diff_path(root: Path) -> Path:
 - `_append_marked` 后 `toPlainText()` 仍含纯文本（兼容 `_last_output`）；
 - `_on_finished` 落 rule_doc_ops 记录（tmp root 注入验证文件存在且含结论）。
 
+**结局反馈与审阅窗口（2026-12-19 增补）**
+- `tests/test_rule_doc_script_feedback.py`：分诊失败码文案表、下一步建议优先级、合入五类结局各自的结果条、提醒码不按失败；
+- `tests/test_script_result_bar.py`：结果条显隐与「下一步」意图键上报；
+- `tests/test_rule_doc_panel.py` 扩展：结果条下一步在页签内处理或经 `host_action_requested` 上行、合入五类结局、页签忙碌态、审阅窗口三页签与默认页、连续审阅推进到队列末尾、Ctrl+Return 触发主按钮、审阅会话写回与汇总提示。
+
 ---
 
 ## 七、实施顺序
@@ -286,6 +337,9 @@ def confirmed_diff_path(root: Path) -> Path:
 
 - `src/ui/maintenance/rule_doc_panel.py`
 - `src/ui/maintenance/rule_doc/pending_add_dialog.py`（疑难登记新增表单，2026-12-19）
+- `src/ui/maintenance/rule_doc/proposal_confirm_dialog.py` / `proposal_evidence.py`（审阅窗口与证据渲染，2026-12-19 重写）
+- `src/ui/maintenance/rule_doc/script_feedback.py`（脚本结局 → 结果条映射，2026-12-19）
+- `src/ui/maintenance/script_result_bar.py` / `maintenance_task_state.py` / `rule_doc_ops_log.py`（结果条控件、任务状态中枢、执行轨迹日志）
 - `src/business/rag/rule_doc_service.py`
 - `scripts/sync_rule_stats.py`
 - `tests/test_sync_rule_stats.py`、`tests/test_rule_doc_service.py`、`tests/test_rule_doc_panel.py`

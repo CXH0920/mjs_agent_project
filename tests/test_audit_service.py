@@ -152,7 +152,27 @@ def test_audit_summary_self_failure_degrades_to_single_issue(
 
     assert [issue.kind for issue in issues] == ["audit_self_failed"]
     assert "审计自身失败" in issues[0].message
+    assert issues[0].severity == "error" and issues[0].count == 1  # 角标标红
     assert any("审计自身失败" in r.message for r in caplog.records)
+
+
+def test_data_file_problems_are_error_level_and_issues_carry_counts(tmp_path: Path) -> None:
+    """数据文件缺失 / 结构非法 = 错误级（角标标红、排在待办前）；条目带待处理对象数，
+    界面不解析文案取数：清单型 target 取长度，其余在产生条目处给出。"""
+    root = _make_root(tmp_path / "proj", [{"name": "曹操"}, {"name": "刘备"}, {"name": "孙权"}])
+    _write(root / "data" / "card_points.json", {"cards": "不是数组"})  # 结构非法
+    # equip_attrs.json 缺失
+    issues = audit_summary(root)
+    by_kind = {issue.kind: issue for issue in issues}
+
+    assert {kind for kind, issue in by_kind.items() if issue.severity == "error"} == {
+        "equip_attrs_unreadable", "card_points_structure"}
+    assert by_kind["equip_attrs_unreadable"].count == 1
+    assert by_kind["card_points_structure"].target_tab == "卡牌点数维护"
+    unclassified = by_kind["unclassified_hero"]  # 一般待办：warning
+    assert unclassified.severity == "warning"
+    assert unclassified.count is None and unclassified.target == ["孙权"]  # 清单型：长度即对象数
+    assert by_kind["timeline_missing"].severity == "warning"
 
 
 def test_curated_stale_issue_carries_structured_target(tmp_path: Path) -> None:

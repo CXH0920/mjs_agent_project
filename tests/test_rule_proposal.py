@@ -494,6 +494,54 @@ def test_main_preflight_failure_writes_nothing(monkeypatch, tmp_path):
     assert doc.read_text(encoding="utf-8") == DOC
 
 
+def test_main_rollback_write_failure_exits_3(monkeypatch, tmp_path):
+    """回滚写入失败：文档停在已合入状态，结束信号 3 与「已回滚（1）」区分。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    audits = iter([(True, ""), (False, "模拟校验失败")])
+    monkeypatch.setattr(arp, "run_audit_strict", lambda _p: next(audits))
+    real_write = arp.atomic_write_text
+    writes = []
+
+    def fail_second_write(path, content):
+        writes.append(str(path))
+        if len(writes) == 2:
+            raise OSError("文档被占用")
+        real_write(path, content)
+
+    monkeypatch.setattr(arp, "atomic_write_text", fail_second_write)
+    monkeypatch.setattr("sys.argv", ["apply_rule_proposal", "--proposal",
+                                     str(_approved_proposal(tmp_path)),
+                                     "--doc", str(doc), "--skip-maintain"])
+    with pytest.raises(SystemExit) as exc:
+        arp.main()
+
+    assert exc.value.code == 3
+    assert "| 19 | 自动链测试条目 | 人工确认 |" in doc.read_text(encoding="utf-8")  # 停在已合入状态
+
+
+def test_main_corpus_rebuild_failure_exits_4_after_archiving(monkeypatch, tmp_path):
+    """文档已合入但语料重建失败：结束信号 4，批次照常记 changelog 与「已合入」标记。
+
+    标记缺失时同一批已确认条目可被再次合入（FAQ 追加类重复落行）。
+    """
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    proposal = _approved_proposal(tmp_path)
+    monkeypatch.setattr(arp, "run_audit_strict", lambda _p: (True, ""))
+    monkeypatch.setattr(arp, "run_maintain_rules", lambda: (False, "❌ 执行失败：build_rule_doc_corpus.py"))
+    monkeypatch.setattr(arp, "append_changelog", lambda *a, **k: changelog.append(a))
+    changelog = []
+    monkeypatch.setattr("sys.argv", ["apply_rule_proposal", "--proposal", str(proposal),
+                                     "--doc", str(doc)])
+    with pytest.raises(SystemExit) as exc:
+        arp.main()
+
+    assert exc.value.code == 4
+    assert changelog and (tmp_path / "CP-test.json.merged").is_file()
+    assert "| 19 | 自动链测试条目 | 人工确认 |" in doc.read_text(encoding="utf-8")
+
+
 def test_non_merge_types_skipped_even_when_approved():
     """无需动母本 / 修订指引 / 判定失败的条目即使被确认也不落文档（旧行为报"未知类型"整单失败）。"""
     proposal = {"items": [

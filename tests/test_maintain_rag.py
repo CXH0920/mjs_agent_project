@@ -8,6 +8,7 @@
 import builtins
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from src.scripts import maintain_rag
@@ -246,6 +247,49 @@ class TestMainLoop:
         assert final['ok'] is False and final['failed'] == 2
         out = capsys.readouterr().out
         assert '块数校验未通过' in out and '任务A' in final['reason']
+
+    def test_all_success_returns_zero(self, fake_root, monkeypatch):
+        """结束信号：全成功返回 0。"""
+        self._patch_main_dependencies(
+            monkeypatch,
+            run_script=lambda script, timeout=180: (True, ''),
+            verify_outputs=lambda task: (True, []),
+        )
+        assert maintain_rag.main() == 0
+
+    def test_task_failure_returns_one(self, fake_root, monkeypatch):
+        """回归：任务失败此前也以 0 结束，合入脚本与周更脚本只认结束信号，失败被当成成功放过。"""
+        self._patch_main_dependencies(
+            monkeypatch,
+            run_script=lambda script, timeout=180: (False, '❌ 崩了'),
+            verify_outputs=lambda task: (True, []),
+        )
+        assert maintain_rag.main() == 1
+
+    def test_index_failure_returns_two_when_corpus_succeeded(self, fake_root, monkeypatch):
+        """语料成功但 --build-index 的索引重建失败：与「有任务失败」分开（处置不同）。"""
+        self._patch_main_dependencies(
+            monkeypatch,
+            run_script=lambda script, timeout=180: (True, ''),
+            verify_outputs=lambda task: (True, []),
+        )
+        monkeypatch.setattr(sys, 'argv', ['maintain_rag', '--build-index'])
+        calls: list[dict] = []
+
+        def _fake_run(cmd, **kwargs):
+            calls.append({"cmd": cmd, **kwargs})
+            return SimpleNamespace(returncode=1)
+
+        monkeypatch.setattr(maintain_rag.subprocess, 'run', _fake_run)
+        assert maintain_rag.main() == 2
+        # 索引子进程输出不捕获（阶段行要实时进界面日志），且以 -u 启动免得管道块缓冲
+        assert calls[0]["cmd"][1:3] == ['-u', '-m'] and "capture_output" not in calls[0]
+
+    def test_check_mode_returns_zero_without_running(self, fake_root, monkeypatch):
+        self._patch_main_dependencies(monkeypatch, run_script=lambda *a, **k: None,
+                                      verify_outputs=lambda task: (True, []))
+        monkeypatch.setattr(sys, 'argv', ['maintain_rag', '--check'])
+        assert maintain_rag.main() == 0
 
 
 class TestVerifyOutputsSnapshot:

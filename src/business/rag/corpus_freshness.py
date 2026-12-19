@@ -107,19 +107,18 @@ def index_state(root: Path) -> dict:
 
     mtime 之外还比对索引盖的编码器指纹（见 _index_fingerprint_stale）：指纹缺失
     或不符同报「待同步」——处置与语料落后一致，左栏 ↻ 重建入口与生成前提示照常生效。
+
+    构建标记（src.rag/index_build_marker）优先于一切时间判定：标记在即「未完成」。
+    写入阶段被中断的索引，段文件时间可能晚于全部语料，按 mtime 会被判成最新。
     """
+    from src.rag.index_build_marker import building_since  # noqa: PLC0415 — 同 _index_fingerprint_stale
+
+    since = building_since(root / INDEX_DIR)
+    if since:
+        return {"name": INDEX_TASK_NAME, "status": "未完成", "built": _segment_mtime(root),
+                "building_since": since}
     seg_root = root / INDEX_DIR
-    built = 0.0
-    if seg_root.is_dir():
-        for sub in seg_root.iterdir():
-            if not sub.is_dir():
-                continue  # chroma.sqlite3 落在根层，只遍历段子目录
-            for file in sub.iterdir():
-                if file.is_file():
-                    try:
-                        built = max(built, file.stat().st_mtime)
-                    except OSError:
-                        continue
+    built = _segment_mtime(root)
     if built == 0.0:
         status = "未构建"
     else:
@@ -133,7 +132,24 @@ def index_state(root: Path) -> dict:
         # 容差与 task_states 的 +1 同口径，避免同秒写入的抖动误报
         corpus_stale = corpus_max > built + 1
         status = "待同步" if corpus_stale or _index_fingerprint_stale(seg_root) else "最新"
-    return {"name": INDEX_TASK_NAME, "status": status, "built": built}
+    return {"name": INDEX_TASK_NAME, "status": status, "built": built, "building_since": None}
+
+
+def _segment_mtime(root: Path) -> float:
+    """索引段目录（chroma/<uuid>/）下二进制文件的最新 mtime；无段文件为 0.0。"""
+    built = 0.0
+    seg_root = root / INDEX_DIR
+    if seg_root.is_dir():
+        for sub in seg_root.iterdir():
+            if not sub.is_dir():
+                continue  # chroma.sqlite3 落在根层，只遍历段子目录
+            for file in sub.iterdir():
+                if file.is_file():
+                    try:
+                        built = max(built, file.stat().st_mtime)
+                    except OSError:
+                        continue
+    return built
 
 
 def _index_fingerprint_stale(seg_root: Path) -> bool:
@@ -167,7 +183,7 @@ class CorpusStaleSummary:
     """语料欠账摘要（供采集联动提醒与生成前预检消费）。"""
 
     stale_tasks: list[str]   # 状态为「待重建」的任务名（「缺源」不入：首装缺源≠过期）
-    index_status: str        # index_state 的 status（最新/待同步/未构建）
+    index_status: str        # index_state 的 status（最新/待同步/未构建/未完成）
     corpus_built_at: str     # 全部语料输出最近一次构建时间（"%m-%d %H:%M"）
 
 

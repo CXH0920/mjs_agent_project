@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 from src.business.maintenance.maintenance_repositories import build
 from src.business.rag.audit_service import AuditIssue, audit_summary
 from src.ui.maintenance import rag_maintenance_panel as rag_panel
@@ -22,6 +22,7 @@ from src.ui.maintenance.rag_maintenance_panel import (
     RagMaintenancePanel,
     index_state,
 )
+from src.ui.shared.style import TONE_DANGER, TONE_PROPERTY, TONE_WARNING
 
 
 def _app() -> QApplication:
@@ -321,6 +322,38 @@ def test_refine_button_shows_pending_count(tmp_path: Path) -> None:
     panel.close()
 
 
+def test_refine_button_shows_review_count(tmp_path: Path) -> None:
+    """已精化块在官方调整后可能过时：按钮并列报「N 待复核」，入口是同一对话框的「待复核」范围。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = _panel(root)
+    before = panel._refine_button.text()
+    _write(root / "data" / "heroes.json", [{"name": "诸葛亮"}])
+    _write(root / "data" / "mjs_adjustments.json", {
+        "events": [{"date": "2026-11-05", "hero": "诸葛亮", "change_type": "调整",
+                    "skills": [{"skill": "观星"}]}]})
+    _write(root / "data" / "rag_corpus" / "武将RAG语料.json", [
+        {"block_id": "hero_1_观星", "hero": "诸葛亮", "skill": "观星",
+         "curated": {"updated_at": "2026-10-01", "method": "manual"}},
+    ])
+    panel.refresh()
+    assert panel._refine_button.text() == before[:-1] + " · 1 待复核）"
+    panel.close()
+
+
+def test_nav_rule_doc_badge_counts_pending_proposals(tmp_path: Path) -> None:
+    """「元规则母本」角标含提案待处理数：不必进页签也知道还有提案没审。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    badge = panel._workspace.nav._items["元规则母本"].badge_label
+    assert not badge.isVisibleTo(panel)
+    panel._rule_doc._proposal_tab._proposal_pending = 2
+    panel.refresh()
+    assert badge.text() == "2" and badge.isVisibleTo(panel)
+    assert "提案 2 条待处理（提案工作台）" in badge.toolTip()
+    panel.close()
+
+
 # ---------------------------------------------------------------
 # 布局重排（maintenance_workspace）新增用例
 # ---------------------------------------------------------------
@@ -377,8 +410,20 @@ def test_index_rebuild_button_runs_indexer(tmp_path: Path, monkeypatch) -> None:
     panel.close()
 
 
-def test_audit_banner_limits_rows_and_folds_rest(tmp_path: Path) -> None:
-    """审计提示默认显示 3 条，超出折叠为「展开全部（还有 N 条）」按钮。"""
+def _row_text(row) -> str:
+    """审计横幅一行上的说明文字。"""
+    return row.findChild(QLabel, "noticeBannerMessage").text()
+
+
+def _row_button(row) -> QPushButton:
+    """审计横幅一行上的动作按钮（每行至多一个）。"""
+    buttons = row.findChildren(QPushButton)
+    assert len(buttons) == 1
+    return buttons[0]
+
+
+def test_audit_banner_collapsed_to_one_line_by_default(tmp_path: Path) -> None:
+    """审计提示默认只留一行摘要 + 「展开全部」：数量已分到左栏角标，明细与动作按需展开。"""
     _app()
     root = _make_root(tmp_path)
     _write(root / "data" / "special_cards.json", [
@@ -388,11 +433,11 @@ def test_audit_banner_limits_rows_and_folds_rest(tmp_path: Path) -> None:
     panel = _panel(root)
     issues = audit_summary(root)
     assert len(issues) > 3
-    assert len(panel._audit_rows) == 4  # 3 条提示 + 切换按钮
-    note = next(row for row in panel._audit_rows
-                if "展开全部" in getattr(row, "text", lambda: "")())
-    assert note.text() == f"展开全部（还有 {len(issues) - 3} 条）"
-    assert all(row.isVisibleTo(panel) for row in panel._audit_rows)
+    assert len(panel._audit_rows) == 1
+    errors = sum(issue.severity == "error" for issue in issues)
+    expected = f"共 {len(issues)} 条待办" + (f"，其中错误 {errors} 条" if errors else "")
+    assert _row_text(panel._audit_rows[0]) == f"· {expected}（各对象数量见左栏角标）"
+    assert _row_button(panel._audit_rows[0]).text() == "展开全部"
     # 无提示时横幅整体隐藏
     panel._refresh_audit_banner([])
     assert not panel._audit_banner.isVisibleTo(panel)
@@ -400,9 +445,10 @@ def test_audit_banner_limits_rows_and_folds_rest(tmp_path: Path) -> None:
 
 
 def test_audit_banner_expand_and_collapse(tmp_path: Path) -> None:
-    """点「展开全部」显示全部提示行；再点「收起」回到 3 条；展开态跨刷新保留。"""
+    """点「展开全部」逐条显示（错误在前）+「收起」；再点回到一行摘要；展开态跨刷新保留。"""
     _app()
     root = _make_root(tmp_path)
+    (root / "data" / "equip_attrs.json").unlink()  # 数据源缺失 = 错误级条目
     _write(root / "data" / "special_cards.json", [
         {"category": "专属牌", "name": "龙泉剑", "hero": "白蹄乌", "settlement": ""},
         {"category": "专属牌", "name": "青釭剑", "hero": "乐广", "settlement": ""},
@@ -410,24 +456,46 @@ def test_audit_banner_expand_and_collapse(tmp_path: Path) -> None:
     panel = _panel(root)
     issues = audit_summary(root)
     assert len(issues) > 3
+    assert any(issue.severity == "error" for issue in issues)
 
-    def find_toggle():
-        return next(row for row in panel._audit_rows
-                    if "展开全部" in getattr(row, "text", lambda: "")()
-                    or getattr(row, "text", lambda: "")() == "收起")
-
-    find_toggle().click()  # 展开
+    _row_button(panel._audit_rows[0]).click()  # 展开
     assert panel._banner_expanded is True
     assert len(panel._audit_rows) == len(issues) + 1
     assert all(row.isVisibleTo(panel) for row in panel._audit_rows)
-    assert find_toggle().text() == "收起"
+    assert _row_button(panel._audit_rows[-1]).text() == "收起"
+    texts = [_row_text(row)[2:] for row in panel._audit_rows[:-1]]
+    assert texts == [issue.message for issue in sorted(
+        issues, key=lambda issue: issue.severity != "error")]  # 逐条一条不少，错误在前
     # 展开态跨刷新保留（切页/保存触发的 refresh 不把处理中的清单折叠回去）
     panel._refresh_audit_banner(audit_summary(root))
     assert panel._banner_expanded is True
     assert len(panel._audit_rows) == len(issues) + 1
-    find_toggle().click()  # 收起
+    _row_button(panel._audit_rows[-1]).click()  # 收起
     assert panel._banner_expanded is False
-    assert len(panel._audit_rows) == 4
+    assert len(panel._audit_rows) == 1
+    assert _row_button(panel._audit_rows[0]).text() == "展开全部"
+    panel.close()
+
+
+def test_nav_badges_group_audit_issues_by_target(tmp_path: Path) -> None:
+    """左栏角标：条目按落点归到对应项、数量相加、错误级标红、悬停拼明细；无待办的项不出角标。"""
+    _app()
+    root = _make_root(tmp_path)
+    _write(root / "data" / "hero_classification.json",
+           {"hero_categories": {"乐广": ["爆发型"]}})  # 仅「张华」未归类
+    (root / "data" / "equip_attrs.json").unlink()      # 数据源缺失 = 错误级
+    panel = _panel(root)
+    nav = panel._workspace.nav
+    # 索引精化条目落在操作栏入口，不归任何左栏项
+    assert not nav._items["武将语料"].badge_label.isVisibleTo(panel)
+    classification = nav._items["武将分类"].badge_label
+    assert classification.text() == "1" and classification.isVisibleTo(panel)
+    assert "未归类武将" in classification.toolTip()
+    equip = nav._items["装备属性"].badge_label
+    assert equip.text() == "1" and equip.isVisibleTo(panel)
+    assert "错误：" in equip.toolTip() and "待办：" in classification.toolTip()
+    assert equip.property(TONE_PROPERTY) == TONE_DANGER
+    assert classification.property(TONE_PROPERTY) == TONE_WARNING
     panel.close()
 
 
@@ -564,7 +632,7 @@ def test_log_history_combo_lists_runs_newest_first(tmp_path: Path) -> None:
 
 
 def test_history_selected_opens_viewer_with_full_text(tmp_path: Path, monkeypatch) -> None:
-    """历史下拉点选：弹只读查看器显示该次完整输出（含失败明细与退出码）。"""
+    """历史下拉点选：弹只读查看器显示该次完整输出（含失败明细与结局）。"""
     _app()
     panel = _panel(_make_root(tmp_path))
     panel._begin_log_run("重建武将语料")
@@ -578,7 +646,8 @@ def test_history_selected_opens_viewer_with_full_text(tmp_path: Path, monkeypatc
     panel._show_log_run(0)
     assert opened
     assert "执行失败：build_rag_corpus.py" in opened[0].body.toPlainText()
-    assert "退出码 1" in opened[0].meta_label.text()
+    # 结局用词而非退出码：退出码留在执行记录日志里排障
+    assert "失败" in opened[0].meta_label.text() and "退出码" not in opened[0].meta_label.text()
     # 越界索引静默忽略（下拉重建期间的迟到信号）
     panel._show_log_run(99)
     assert len(opened) == 1
@@ -813,22 +882,16 @@ def test_triage_backlog_absent_without_changes_or_baseline(tmp_path: Path) -> No
     assert not any(i.kind == "rule_doc_triage_backlog" for i in audit_summary(root))
 
 
-def _row_button(row) -> QPushButton:
-    """审计横幅一行上的动作按钮（每行至多一个）。"""
-    buttons = row.findChildren(QPushButton)
-    assert len(buttons) == 1
-    return buttons[0]
-
-
 def test_pending_refinement_and_stale_corpus_rows_get_actions(tmp_path: Path, monkeypatch) -> None:
     """此前无按钮的两类条目补上动作：待精化→「去精化」；武将语料落后→「重建武将语料」直接执行。"""
     _app()
     panel = _panel(_make_root(tmp_path))
+    panel._banner_expanded = True  # 横幅默认收成一行，逐条动作按钮展开后才有
     panel._refresh_audit_banner([
         AuditIssue(kind="pending_refinement", message="索引字段待精化 2 块"),
         AuditIssue(kind="hero_corpus_stale", message="武将语料与 heroes.json 不一致 1 处", target=[]),
     ])
-    assert [_row_button(row).text() for row in panel._audit_rows] == ["去精化", "重建武将语料"]
+    assert [_row_button(row).text() for row in panel._audit_rows[:-1]] == ["去精化", "重建武将语料"]  # 末行是「收起」
     opened: list[str] = []
     ran: list[list[str]] = []
     monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": opened.append(review_level))
@@ -846,11 +909,12 @@ def test_sync_risk_rows_route_to_distinct_actions(tmp_path: Path, monkeypatch) -
     """疑未同步→「去更新武将数据」经信号交主窗口打开公告更新；时间轴缺失→「查看说明」弹补齐说明。"""
     _app()
     panel = _panel(_make_root(tmp_path))
+    panel._banner_expanded = True
     panel._refresh_audit_banner([
         AuditIssue(kind="heroes_unsynced", message="heroes.json 疑未同步 1 人：乐广"),
         AuditIssue(kind="timeline_missing", message="时间轴未初始化（缺少 data/mjs_adjustments.json）"),
     ])
-    assert [_row_button(row).text() for row in panel._audit_rows] == ["去更新武将数据", "查看说明"]
+    assert [_row_button(row).text() for row in panel._audit_rows[:-1]] == ["去更新武将数据", "查看说明"]
     requested: list[int] = []
     panel.hero_update_requested.connect(lambda: requested.append(1))
     viewers = _capture_viewer(monkeypatch)
@@ -890,5 +954,372 @@ def test_source_panel_rebuild_button_follows_corpus_state(tmp_path: Path, monkey
     assert not buttons["卡牌点数"].isEnabled()
     panel._set_busy(False)
     assert buttons["卡牌点数"].isEnabled()
+    panel.close()
+
+
+# ---------------------------------------------------------------
+# 长任务反馈：进度 / 取消 / 结局（maintenance_task_state 接线）
+# ---------------------------------------------------------------
+
+class _StubRunner:
+    """记录 run / cancel 调用的运行器桩：run 返回 True 表示已启动（不发 finished）。"""
+
+    def __init__(self) -> None:
+        self.run_calls: list[list[str]] = []
+        self.cancelled = 0
+        self.running = False
+
+    def is_running(self) -> bool:
+        return self.running
+
+    def run(self, python, script, args, working_dir) -> bool:
+        self.run_calls.append(list(args))
+        self.running = True
+        return True
+
+    def cancel(self) -> None:
+        self.cancelled += 1
+        self.running = False
+
+
+def _no_toasts(panel, monkeypatch) -> list[str]:
+    """拦截主窗口提示，返回捕获的文案列表（防在无窗口环境下创建覆盖层）。"""
+    toasts: list[str] = []
+    monkeypatch.setattr(rag_panel, "show_toast",
+                        lambda parent, message, tone=None, duration=0: toasts.append(message))
+    return toasts
+
+
+def test_index_rebuild_reports_progress_and_success_without_exit_codes(
+        tmp_path: Path, monkeypatch) -> None:
+    """重建向量索引：子进程加 -u，日志头部显示进度与已用时，「取消」可见，结局不带退出码。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[tuple[str, str]] = []
+    panel.task_state_changed.connect(lambda state, text: states.append((state, text)))
+
+    panel._run_index()
+
+    ws = panel._workspace
+    assert runner.run_calls == [["-u", "-m", "src.rag.indexer"]]
+    assert ws.cancel_button.isVisibleTo(panel)
+    assert ws.log_meta_label.text() == "重建向量索引 · 已用 0 秒"
+    assert states == [("running", "知识库：重建向量索引 · 0:00")]
+    assert not panel._diagnose_button.isEnabled()  # 执行期间诊断入口一并禁用
+    panel._append_log("[3/4] 向量化 1310 块（batch=32）...\n".encode("utf-8"))
+    assert ws.log_meta_label.text() == "重建向量索引 · 3/4 向量化 · 已用 0 秒"
+
+    panel._on_finished(0)
+
+    assert ws.cancel_button.isHidden()
+    assert ws.log_meta_label.text() == "重建向量索引 · 成功 · 0 秒"
+    assert "✔ 索引重建完成" in ws.log.toPlainText()
+    assert "退出码" not in ws.log.toPlainText() and "退出码" not in ws.log_meta_label.text()
+    assert panel._diagnose_button.isEnabled() and panel._index_button.isEnabled()
+    assert states[-1] == ("idle", "")
+    assert toasts and "成功" in toasts[-1]
+    assert panel._log_runs[-1]["label"] == "重建向量索引 ✔ 0.0s"
+    panel.close()
+
+
+def test_cancel_asks_then_records_cancelled_with_stage_consequence(
+        tmp_path: Path, monkeypatch) -> None:
+    """取消先确认；写入阶段的后果写进确认框；收尾按「已取消」记，不看退出码。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    toasts = _no_toasts(panel, monkeypatch)
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+        lambda parent, title, text, *args, **kwargs: (asked.append(text), next(answers))[1])
+    panel._run_index()
+    ws = panel._workspace
+
+    panel._cancel_run()  # 向量化阶段点取消后选否：进程不动
+    assert runner.cancelled == 0 and "保持原样" in asked[0]
+    panel._append_log("[4/4] 写入向量库 → x\n".encode("utf-8"))
+    panel._cancel_run()
+    assert runner.cancelled == 1 and "不完整的索引" in asked[1]
+    panel._on_finished(1)
+
+    # 日志头写明停在哪（5.1：任务名 · 已取消 · 停在哪 · 耗时），与日志末行同一句说明
+    assert ws.log_meta_label.text() == "重建向量索引 · 已取消 · 索引不完整，需要重新重建向量索引 · 0 秒"
+    assert "⊘ 已取消：索引不完整" in ws.log.toPlainText()
+    assert toasts[-1].startswith("已取消")
+    assert panel._log_runs[-1]["label"] == "重建向量索引 ⊘ 0.0s"
+    panel.close()
+
+
+def test_start_failure_resets_busy_and_marks_history(tmp_path: Path, monkeypatch) -> None:
+    """启动失败不走 finished：忙状态就地复位，结局按失败记入日志头与执行历史。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+
+    class _FailRunner(_StubRunner):
+        def run(self, python, script, args, working_dir) -> bool:
+            return False
+
+    monkeypatch.setattr(panel, "_runner", _FailRunner())
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, text: states.append(state))
+
+    panel._run_index()
+
+    assert panel._index_button.isEnabled() and panel._workspace.cancel_button.isHidden()
+    assert panel._workspace.log_meta_label.text() == "重建向量索引 · 失败 · 0 秒"
+    assert "任务启动失败" in panel._workspace.log.toPlainText()
+    assert states == ["running", "failed"]
+    assert panel._log_runs[-1]["label"] == "重建向量索引 ✘ 0.0s"
+    assert toasts and "失败" in toasts[-1]
+    panel.close()
+
+
+def test_rule_doc_task_cancel_only_for_triage_and_failure_keeps_chip(
+        tmp_path: Path, monkeypatch) -> None:
+    """元规则脚本：只有分诊可取消（写母本的脚本不提供取消）；失败时胶囊保留为红。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    states: list[tuple[str, str]] = []
+    panel.task_state_changed.connect(lambda state, text: states.append((state, text)))
+    ws = panel._workspace
+
+    panel._rule_doc._last_command = "propose_rule_changes.py"
+    panel._on_rule_doc_script_started()
+    assert ws.cancel_button.isVisibleTo(panel)
+    panel._on_rule_doc_output("[8/23] 司马懿·忍 → 无需动母本（12.3s）\n".encode("utf-8"))
+    assert ws.log_meta_label.text() == "元规则分诊起草 · 8/23 司马懿·忍 · 已用 0 秒"
+    panel._rule_doc._on_finished(3, None, lambda: None, failure_codes={3: "通道不可用"})
+    panel._on_rule_doc_script_finished(3)
+    assert ws.log_meta_label.text() == "元规则分诊起草 · 失败 · 0 秒"
+    assert ws.cancel_button.isHidden()
+    assert states[-1] == ("failed", "知识库：元规则分诊起草失败")
+
+    panel._rule_doc._last_command = "apply_rule_proposal.py"  # 合入：写母本，不可取消
+    panel._on_rule_doc_script_started()
+    assert ws.cancel_button.isHidden()
+    panel._on_rule_doc_script_finished(4)
+    panel.close()
+
+
+def test_cancel_routes_to_rule_doc_runner(tmp_path: Path, monkeypatch) -> None:
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    runner.running = True
+    monkeypatch.setattr(panel._rule_doc, "_runner", runner)
+    _no_toasts(panel, monkeypatch)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+        lambda parent, title, text, *args, **kwargs: (asked.append(text), QMessageBox.StandardButton.Yes)[1])
+    panel._rule_doc._last_command = "propose_rule_changes.py"
+    panel._on_rule_doc_script_started()
+
+    panel._cancel_run()
+
+    assert runner.cancelled == 1 and panel._rule_doc._cancelled is True
+    assert "费用无法收回" in asked[0]
+    panel.close()
+
+
+def test_index_meta_notes_unfinished_rebuild(tmp_path: Path, monkeypatch) -> None:
+    """上次重建未完成：索引元信息置顶说明索引不可用，需重新重建。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    opened = _capture_viewer(monkeypatch)
+    panel._task_rows[INDEX_TASK_NAME] = dict(
+        panel._task_rows[INDEX_TASK_NAME], status="未完成", building_since="2026-12-19 14:02:00")
+
+    panel._show_corpus_meta("向量索引")
+
+    meta = opened[0].meta_label.text()
+    assert meta.startswith("⚠ 上次重建自 2026-12-19 14:02:00 起未完成，索引不可用")
+    assert "状态：未完成" in meta and "data_level0.bin" in opened[0].body.toPlainText()
+
+
+def test_nav_index_row_offers_rebuild_when_unbuilt_or_unfinished(tmp_path: Path) -> None:
+    """索引未构建/未完成时行内也给 ↻（此前这两态只有红点、没有重建入口）。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    button = panel._workspace.nav.rebuild_button(INDEX_TASK_NAME)
+    assert button.isHidden()  # 最新
+    for status in ("未构建", "未完成"):
+        panel._workspace.set_task_states({INDEX_TASK_NAME: {"status": status}})
+        assert not button.isHidden()
+        assert panel._workspace.nav.status_text(INDEX_TASK_NAME) == status
+    panel._workspace.set_task_states({INDEX_TASK_NAME: {"status": "最新"}})
+    assert button.isHidden()
+    panel.close()
+
+
+# ---------------------------------------------------------------
+# 结果条与闭环：页面级「立即同步」、元规则下一步、精化后的索引询问
+# ---------------------------------------------------------------
+
+def _stale_corpus(root: Path) -> None:
+    """让语料新于索引：索引状态变「待同步」。"""
+    _utime(root / "data" / "rag_corpus" / "武将RAG语料.json", time.time() + 60)
+
+
+def test_page_result_bar_offers_index_sync_after_corpus_rebuild(tmp_path: Path, monkeypatch) -> None:
+    """语料重建成功且索引落后：页面级结果条带「立即同步」；索引跟上后随之收起。"""
+    _app()
+    root = _make_root(tmp_path)
+    _stale_corpus(root)
+    panel = _panel(root)
+    monkeypatch.setattr(panel, "_runner", _StubRunner())
+    _no_toasts(panel, monkeypatch)
+    bar = panel._result_bar
+    assert bar.isHidden()  # 平时不出现：由「任务完成」触发，而不是常驻催促
+
+    panel._run(["--force", "--only", "武将语料"])
+    panel._on_finished(0)
+
+    assert not bar.isHidden() and bar.title_label.text() == "向量索引待同步"
+    assert "重建武将语料完成" in bar.message_label.text()
+    ran: list[str] = []
+    monkeypatch.setattr(panel, "_run_index", lambda: ran.append("index"))
+    bar._action_button.click()
+    assert ran == ["index"]
+    # 索引已另行同步：刷新时结果条收起
+    _utime(root / "data" / "rag_index" / "chroma" / "seg-uuid" / "data_level0.bin", time.time() + 120)
+    panel.refresh()
+    assert bar.isHidden()
+    panel.close()
+
+
+def test_page_result_bar_not_triggered_by_tasks_that_leave_corpus_alone(tmp_path: Path, monkeypatch) -> None:
+    """分诊/检查不触碰语料：即使索引本就落后，也不把「待同步」算到它头上；合入会，故触发。"""
+    _app()
+    root = _make_root(tmp_path)
+    _stale_corpus(root)
+    panel = _panel(root)
+    _no_toasts(panel, monkeypatch)
+    rule_doc = panel._rule_doc
+    rule_doc._last_outcome, rule_doc._last_note = "success", ""
+
+    rule_doc._last_command = "propose_rule_changes.py"
+    panel._on_rule_doc_script_started()
+    panel._on_rule_doc_script_finished(0)
+    assert panel._result_bar.isHidden()
+
+    rule_doc._last_command = "apply_rule_proposal.py"  # 合入会顺带重建元规则语料
+    panel._on_rule_doc_script_started()
+    panel._on_rule_doc_script_finished(0)
+    assert not panel._result_bar.isHidden()
+    assert "合入元规则提案完成" in panel._result_bar.message_label.text()
+    panel.close()
+
+
+def test_corpus_done_index_failed_is_notice_with_rebuild_entry(tmp_path: Path, monkeypatch) -> None:
+    """语料已更新、向量索引没建成（退出码 2）：按「完成，需留意」收尾——不弹失败、不留红胶囊，
+    并留一条指向「未完成」索引的结果条。"""
+    _app()
+    root = _make_root(tmp_path)
+    _stale_corpus(root)
+    panel = _panel(root)
+    monkeypatch.setattr(panel, "_runner", _StubRunner())
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, text: states.append(state))
+
+    panel._run(["--force", "--build-index"])
+    # 索引重建中断：索引目录旁留下构建标记（见 src/rag/index_build_marker.py）
+    (root / "data" / "rag_index" / "chroma.building").write_text("2026-12-19 14:02:00", encoding="utf-8")
+    panel._on_finished(2)
+
+    assert "向量索引重建失败" in toasts[-1] and "失败，详见" not in toasts[-1]
+    assert panel._workspace.log_meta_label.text() == "重建语料+索引 · 完成，需留意 · 0 秒"
+    assert "⚠ 语料已更新，但向量索引重建失败" in panel._workspace.log.toPlainText()
+    assert states[-1] == "idle"
+    assert panel._result_bar.title_label.text() == "向量索引未完成"
+    assert "向量检索不可用" in panel._result_bar.message_label.text()
+    panel.close()
+
+
+def test_notice_outcome_reports_the_note_not_failure(tmp_path: Path, monkeypatch) -> None:
+    """「文档已合入但语料重建失败」按需留意收尾：提示带原因，不记成失败、不留红胶囊。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, text: states.append(state))
+    rule_doc = panel._rule_doc
+    rule_doc._last_command = "apply_rule_proposal.py"
+
+    panel._on_rule_doc_script_started()
+    rule_doc._on_finished(4, None, lambda: None,
+                          sentinel_codes={4}, sentinel_note="文档已合入，但元规则语料重建失败")
+    panel._on_rule_doc_script_finished(4)
+
+    assert toasts[-1] == "合入元规则提案：文档已合入，但元规则语料重建失败"
+    assert panel._workspace.log_meta_label.text() == "合入元规则提案 · 完成，需留意 · 0 秒"
+    log = panel._workspace.log.toPlainText()
+    # 结论行由元规则面板写一次，宿主收尾不重复追加
+    assert log.count("⚠ 执行完成：文档已合入，但元规则语料重建失败") == 1 and "✘" not in log
+    assert states[-1] == "idle"
+    assert panel._log_runs[-1]["outcome"] == "notice"
+    panel.close()
+
+
+def test_rule_doc_next_steps_reach_maintenance_capabilities(tmp_path: Path, monkeypatch) -> None:
+    """元规则结果条的「下一步」落到本页能力：重建元规则语料、同步索引、展开日志。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    ran: list = []
+    monkeypatch.setattr(panel, "_run", lambda args: ran.append(("run", args)))
+    monkeypatch.setattr(panel, "_run_index", lambda: ran.append(("index",)))
+
+    panel._rule_doc.host_action_requested.emit("rebuild_rule_corpus")
+    panel._rule_doc.host_action_requested.emit("sync_index")
+    panel._rule_doc.host_action_requested.emit("view_log")
+
+    assert ran == [("run", ["--force", "--only", "元规则"]), ("index",)]
+    assert panel._workspace.is_log_expanded()
+    panel.close()
+
+
+def test_open_refinement_asks_index_rebuild_only_when_corpus_written(tmp_path: Path, monkeypatch) -> None:
+    """精化窗口关闭：本次有写盘才询问重建向量索引（精化字段进向量文本）；没写不问。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = _panel(root)
+    rebuilt: list[int] = []
+    monkeypatch.setattr(panel, "_run_index", lambda: rebuilt.append(1))
+    monkeypatch.setattr(panel, "refresh", lambda: None)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda _p, _t, text, *_a, **_k: asked.append(text) or QMessageBox.StandardButton.Yes)
+    state = {"write": False}
+
+    class _FakeRefinement:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def resize(self, *_args) -> None:
+            pass
+
+        def exec(self) -> int:
+            if state["write"]:
+                _utime(root / "data" / "rag_corpus" / "卡牌RAG语料.json", time.time() + 5)
+            return 0
+
+    monkeypatch.setattr(rag_panel, "IndexRefinementDialog", _FakeRefinement)
+
+    panel._open_refinement()
+    assert asked == [] and rebuilt == []
+
+    state["write"] = True
+    panel._open_refinement()
+    assert len(asked) == 1 and "精化写入了语料" in asked[0] and rebuilt == [1]
     panel.close()
 

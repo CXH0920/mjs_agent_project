@@ -175,6 +175,29 @@ def test_index_state_missing_dir(tmp_path: Path) -> None:
     assert index_state(root)["status"] == "未构建"
 
 
+def test_index_state_unfinished_when_build_marker_present(tmp_path: Path) -> None:
+    """构建标记在即「未完成」：写入阶段被中断的索引段文件可能比全部语料都新，
+    只看 mtime 会被判成最新。"""
+    from src.rag import index_build_marker as marker
+
+    root = _make_root(tmp_path)
+    seg = root / "data" / "rag_index" / "chroma" / "seg-uuid" / "data_level0.bin"
+    _utime(seg, time.time() + 60)  # 比全部语料都新：mtime 口径下是「最新」
+    marker.marker_path(root / "data" / "rag_index" / "chroma").write_text(
+        "2026-12-19 14:02:00", encoding="utf-8")
+
+    row = index_state(root)
+
+    assert row["status"] == "未完成" and row["building_since"] == "2026-12-19 14:02:00"
+    assert stale_summary(root).index_status == "未完成"
+    marker.marker_path(root / "data" / "rag_index" / "chroma").unlink()
+    assert index_state(root)["status"] == "最新"  # 一次成功重建清除标记后恢复时间口径
+
+
+def test_index_state_reports_no_building_marker_when_absent(tmp_path: Path) -> None:
+    assert index_state(_make_root(tmp_path))["building_since"] is None
+
+
 def _write_index_fingerprint(root: Path, fingerprint: str | None) -> None:
     """在索引目录写入带指定编码器指纹的最小 chroma 库（旧版本构建的索引传 None）。"""
     db = root / "data" / "rag_index" / "chroma" / "chroma.sqlite3"

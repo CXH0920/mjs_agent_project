@@ -12,6 +12,9 @@ RAG 语料维护调度主脚本（maintain_rag.py）
     python -m src.scripts.maintain_rag --only 武将 # 只跑名称包含"武将"的任务
     python -m src.scripts.maintain_rag --keep-going # 单个失败后继续执行其余任务
 
+结束信号（调用方据此区分结局：合入脚本、周更脚本、知识库维护页）：
+    0 成功；1 有任务失败（或 --strict-audit 中止）；2 语料成功但索引重建失败。
+
 依赖：仅 Python 标准库；需在项目根目录运行（与 data/ docs/ src/ 同级）。
 """
 import argparse
@@ -232,6 +235,7 @@ def summarize_counts():
 # ---------------------------------------------------------------------------
 
 def main():
+    """执行一轮维护，返回结束信号（见模块说明；不再以 sys.exit 表达任务结局）。"""
     install_crash_logger("maintain_rag")
     main_started = time.monotonic()
     parser = argparse.ArgumentParser(description='RAG 语料维护调度脚本')
@@ -253,7 +257,7 @@ def main():
             print("  - " + it)
         print("=" * 60)
         if args.strict_audit:
-            sys.exit(1)
+            return 1
 
     rule_issues = audit_rule_doc.audit(doc_path=audit_rule_doc.DEFAULT_DOC,
                                        snapshot_path=audit_rule_doc.DEFAULT_SNAPSHOT,
@@ -261,7 +265,7 @@ def main():
                                        update_snapshot=False, print_report=True)
     if args.strict_audit and any(i['level'] in ('ERROR', 'WARN') for i in rule_issues):
         print('[audit] 元规则文档校验未通过（--strict-audit），中止。')
-        sys.exit(1)
+        return 1
 
     state = load_state()
     state.setdefault('files', {})
@@ -294,7 +298,7 @@ def main():
         if not args.check:
             print('提示：若源文件未变但语料疑似过期，可加 --force 强制重跑。')
         summarize_counts()
-        return
+        return 0
 
     print(f'\n计划执行 {len(plan)} 个任务：' + '、'.join(t['name'] for t, _ in plan))
     for task, reason in plan:
@@ -303,7 +307,7 @@ def main():
     if args.check:
         print('\n[--check] 检测完成，未执行任何脚本。')
         summarize_counts()
-        return
+        return 0
 
     failed = []
     from src.config.task_ledger import record_task
@@ -362,23 +366,23 @@ def main():
                 reason='、'.join(failed) if failed else '')
 
     # 语料更新后的索引联动：--build-index 显式重建；否则仅提示
+    index_failed = False
     if not failed and succeeded:
         if args.build_index:
             print('\n[索引] 语料已更新，重建向量索引 ...')
             try:
+                # 子进程输出直接透传、不捕获：索引重建要 2 到 3 分钟，阶段行需实时进入
+                # 调用方的日志（界面据此显示进度、判断是否已进入写入阶段）；-u 关掉子进程
+                # 的块缓冲，否则走管道时阶段行会成批迟到
                 proc = subprocess.run(
-                    [sys.executable, '-m', 'src.rag.indexer'], cwd=ROOT,
-                    capture_output=True, text=True, encoding='utf-8',
-                    errors='replace', timeout=600)
-                out = ((proc.stdout or '') + (proc.stderr or '')).strip()
+                    [sys.executable, '-u', '-m', 'src.rag.indexer'], cwd=ROOT, timeout=600)
                 if proc.returncode == 0:
                     print('  ✅ 索引重建完成')
                 else:
+                    index_failed = True
                     print('  ❌ 索引重建失败（可稍后手动执行 python -m src.rag.indexer）')
-                if out:
-                    for ln in out.splitlines()[:15]:
-                        print('  | ' + ln)
             except Exception as e:
+                index_failed = True
                 print(f'  ❌ 索引重建异常：{e}')
         else:
             print('\n提示：语料已更新，可运行 python -m src.rag.indexer 重建向量索引')
@@ -386,12 +390,18 @@ def main():
     print('\n' + '=' * 64)
     if failed:
         print(f'完成，但有失败任务：{"、".join(failed)}')
+    elif index_failed:
+        print('语料任务全部成功，但向量索引重建失败 ❌')
     else:
         print('全部任务执行成功 ✅')
     summarize_counts()
     print('=' * 64)
+    # 任务失败也曾以 0 结束：合入脚本与周更脚本只认结束信号，失败因此被当成成功放过
+    if failed:
+        return 1
+    return 2 if index_failed else 0
 
 
 if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
-    main()
+    sys.exit(main())

@@ -6,14 +6,13 @@
 （复用现有 5 个面板）+ 底部折叠执行日志。本面板只保留业务逻辑：语料与索引
 状态计算、审计提示、索引精化与本地一键执行 scripts/maintain_rag.py /
 src.rag.indexer（ScriptRunner，实时输出日志；面板只显示当前执行，历史留
-内存快照经下拉弹窗回看）、只读语料内容查看（readonly_viewer_dialog）、攻略/配队
+内存快照经下拉弹窗回看）、长任务的进度/取消/结局反馈（进行中状态在
+maintenance_task_state）、只读语料元信息查看（corpus_meta_viewer）、攻略/配队
 语料的有效性判定页入口（corpus_validity_dialog）。
 """
 
 from __future__ import annotations
 
-import json
-import re
 import sys
 import time
 from pathlib import Path
@@ -28,9 +27,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from src.business.execution.script_runner import ScriptRunner
+from src.business.execution.script_runner import FAILED_TO_START_EXIT_CODE, ScriptRunner
 from src.business.maintenance.maintenance_repositories import MaintenanceRepositories
-from src.business.rag.audit_service import CORPUS_DIR, AuditIssue, audit_summary
+from src.business.rag.audit_service import AuditIssue, audit_summary
 from src.business.rag.corpus_freshness import (  # noqa: F401 — re-export，模块级名字保持兼容
     INDEX_DIR,
     INDEX_TASK_NAME,
@@ -40,28 +39,55 @@ from src.business.rag.corpus_freshness import (  # noqa: F401 — re-export，�
 from src.business.rag.corpus_validity_service import KIND_COMBO, KIND_GUIDE
 from src.business.rag.hero_brief import load_hero_briefs
 from src.business.rag.refinement_service import list_pending
-from src.business.rag.task_defs import TASKS as _RAG_TASKS
 from src.config.env import PROJECT_ROOT
 from src.ui.maintenance.card_points_panel import CardPointsPanel
+from src.ui.maintenance.corpus_meta_viewer import (
+    show_corpus_meta,
+    show_index_meta,
+    show_timeline_help,
+)
 from src.ui.maintenance.corpus_validity_dialog import CorpusValidityDialog
 from src.ui.maintenance.equip_attrs_panel import EquipAttrsPanel
 from src.ui.maintenance.hero_classification_panel import HeroClassificationPanel
 from src.ui.maintenance.index_refinement_dialog import IndexRefinementDialog
+from src.ui.maintenance.maintenance_task_state import (
+    OUTCOME_MARKS,
+    OUTCOME_WORDS,
+    MaintenanceTaskState,
+    friendly_label,
+    rule_doc_script_label,
+)
+from src.ui.maintenance.maintenance_todo_badges import (
+    banner_order,
+    banner_summary,
+    nav_badges,
+    refine_button_text,
+    refinement_counts,
+    status_summary,
+)
 from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
 from src.ui.maintenance.readonly_viewer_dialog import ReadonlyViewerDialog
+from src.ui.maintenance.rule_doc.script_feedback import (
+    REBUILD_RULE_CORPUS,
+    SYNC_INDEX,
+    VIEW_LOG,
+)
 from src.ui.maintenance.rule_doc_panel import RuleDocPanel
+from src.ui.maintenance.script_result_bar import ScriptResultBar
 from src.ui.maintenance.special_cards_panel import SpecialCardsPanel
 from src.ui.shared.style import (
     ROLE_PRIMARY,
     ROLE_SECONDARY,
     SPACE_MD,
     SPACE_SM,
+    TONE_DANGER,
+    TONE_INFO,
     TONE_SUCCESS,
     TONE_WARNING,
     set_tone,
     set_ui_role,
 )
-from src.ui.shared.widgets import PageActionBar
+from src.ui.shared.widgets import PageActionBar, show_toast
 
 # 语料任务/索引新鲜度判定（TASK_DEFS、task_states、INDEX_*、index_state、块数缓存）
 # 已下沉 src/business/rag/corpus_freshness.py（P0-2：采集完成提醒/芯片菜单/生成
@@ -95,36 +121,13 @@ PYTHON = sys.executable
 _MAX_LOG_RUNS = 10
 _MAX_RUN_TEXT_CHARS = 100_000
 
-# 元规则脚本名 → 历史条目友好名（解析快照正文首行的 "$ python -m ..." 命令）
-_RULE_DOC_SCRIPT_LABELS = {
-    "audit_rule_doc": "元规则文档检查",
-    "sync_rule_stats": "元规则数据同步",
-    "propose_rule_changes": "元规则分诊起草",
-    "apply_rule_proposal": "合入元规则提案",
-}
+# 可做索引精化的两份语料：精化窗口关闭前后比对修改时间，判断本次是否有写盘
+REFINED_CORPUS_FILES = ("武将RAG语料.json", "卡牌RAG语料.json")
 
-# 横幅「查看说明」正文：时间轴缺失的影响与补齐方式（事实源：pull_data.PRIVATE_PATHS、
-# import_hero_adjustments 模块说明、README「数据与合规」）
-_TIMELINE_HELP = """\
-缺失期间：
-  · 武将数据新鲜度退回按文件时间估算；
-  · 攻略/配队语料的有效性判定失去对照依据，不再产生待判定；
-  · 本提示会一直出现。
 
-补齐方式（二选一）：
-
-1. 同步私有数据仓（已有私有仓时用这个）
-   时间轴随维护数据一并不入公开仓，由私有数据仓同步到本地：
-       python -m src.scripts.pull_data pull
-   私有仓默认在项目同级目录 mjs_data_private，位置不同时用环境变量 MJS_DATA_REPO 指定。
-   pull 会覆盖工作区中与私有仓不同的文件，覆盖前自动备份到 data/backups/。
-
-2. 首次初始化（私有仓里也还没有时间轴时）
-       python -m src.scripts.import_hero_adjustments --input <调整记录.json>
-   从外部抓取的全量快照建立时间轴，可重复执行。
-
-补齐后回到本页点「刷新状态」，左栏语料状态点会提示需要重建的语料。
-"""
+def _corpus_stamp(corpus_dir: Path) -> tuple[float, ...]:
+    return tuple(path.stat().st_mtime if (path := corpus_dir / name).exists() else 0.0
+                 for name in REFINED_CORPUS_FILES)
 
 
 class RagMaintenancePanel(QWidget):
@@ -137,6 +140,8 @@ class RagMaintenancePanel(QWidget):
     data_changed = Signal()
     # 横幅「去更新武将数据」：更新入口（公告更新对话框）在主窗口，经组合根（main_window）桥接
     hero_update_requested = Signal()
+    # 长任务状态 (running/failed/idle, 胶囊文案)：状态栏胶囊在主窗口，经组合根桥接
+    task_state_changed = Signal(str, str)
 
     def __init__(self, root: Path = PROJECT_ROOT, hero_names: set[str] | None = None,
                  *, repositories: MaintenanceRepositories, parent=None):
@@ -152,7 +157,11 @@ class RagMaintenancePanel(QWidget):
         # 执行历史内存快照（会话内）：底部日志面板只显示当前执行，历史经下拉弹窗回看
         self._log_runs: list[dict] = []
         self._active_run: dict | None = None
+        # 长任务进行中状态（计时/进度/取消意图），两路执行共用
+        self._task = MaintenanceTaskState(self)
+        self._task.state_changed.connect(self.task_state_changed.emit)
         self._setup_ui()
+        self._task.tick.connect(self._workspace.set_log_meta)
         self.refresh()
 
     @staticmethod
@@ -194,7 +203,7 @@ class RagMaintenancePanel(QWidget):
         self._action_bar.add_action(self._index_button, ROLE_PRIMARY)
         layout.addWidget(self._action_bar)
 
-        # 审计提示条：跨数据源人工维护清单，有提示才出现（默认 3 条，可展开全部）
+        # 审计提示条：跨数据源人工维护清单，有提示才出现（默认收成一行摘要，可展开全部）
         self._banner_expanded = False  # 展开/收起跨刷新保留（处理中不被折叠回去）
         self._audit_issues: list[AuditIssue] = []  # 最近一次清单（切换按钮重渲染用）
         self._audit_banner = QFrame()
@@ -219,6 +228,11 @@ class RagMaintenancePanel(QWidget):
         self._audit_banner.hide()
         layout.addWidget(self._audit_banner)
 
+        # 页面级结果条：语料重建 / 合入成功后若向量索引落后，留一条不打断的「立即同步」
+        self._result_bar = ScriptResultBar(self)
+        self._result_bar.action_requested.connect(lambda _key: self._run_index())
+        layout.addWidget(self._result_bar)
+
         # 工作台外壳：左栏导航 + 右侧面板（实例复用）+ 底部折叠日志
         self._workspace = MaintenanceWorkspace(self)
         self._log = self._workspace.log
@@ -226,6 +240,7 @@ class RagMaintenancePanel(QWidget):
         self._workspace.rebuild_requested.connect(self._on_rebuild_requested)
         self._workspace.meta_requested.connect(self._show_corpus_meta)
         self._workspace.history_selected.connect(self._show_log_run)
+        self._workspace.cancel_requested.connect(self._cancel_run)
         layout.addWidget(self._workspace, 1)
 
     def _setup_sources(self) -> None:
@@ -239,6 +254,7 @@ class RagMaintenancePanel(QWidget):
         self._rule_doc.script_started.connect(self._on_rule_doc_script_started)
         self._rule_doc.script_output.connect(self._on_rule_doc_output)
         self._rule_doc.script_finished.connect(self._on_rule_doc_script_finished)
+        self._rule_doc.host_action_requested.connect(self._on_rule_doc_host_action)
         self._special_cards = SpecialCardsPanel(
             self._repositories.special_cards, self._hero_names,
             root=self._root)
@@ -295,76 +311,60 @@ class RagMaintenancePanel(QWidget):
 
     def _on_rule_doc_script_started(self) -> None:
         # 元规则脚本与语料构建互斥（共享日志出口与快照），启动即锁页面执行入口
+        label, module, cancellable = self._rule_doc.running_task()
+        self._task.begin(label, module, [], kind="triage" if module.endswith(
+            "propose_rule_changes") else "rule_doc", cancellable=cancellable)
         self._set_busy(True)
         self._workspace.expand_log()
-        self._workspace.set_log_meta("执行中…")
-        # 命令行此刻拿不到（script_started 无参），封口时从快照正文首行解析
+        self._workspace.set_log_meta(self._task.header_text())
+        # 历史条目先用占位名，封口时从快照正文首行解析（见 _finish_log_run）
         self._begin_log_run("元规则脚本")
 
     def _on_rule_doc_output(self, data: bytes) -> None:
         text = bytes(data).decode("utf-8", errors="replace")
+        self._task.note_output(text)
         self._workspace.on_log_output(text)
         self._workspace.log.appendPlainText(text.rstrip("\n"))
         self._append_log_run_text(text)
 
     def _on_rule_doc_script_finished(self, code: int) -> None:
-        self._set_busy(False)
-        self._workspace.set_log_meta(f"退出码 {code}")
-        self._finish_log_run(code, None)
+        rule_doc = self._rule_doc
+        # 合入会顺带重建元规则语料；分诊/检查/同步文档不触碰语料，不触发索引同步提示
+        self._finish_task(code, rule_doc._last_outcome, rule_doc._last_note,
+                          corpus_changed=rule_doc._last_command.startswith("apply_rule_proposal"))
 
     def reload_data(self) -> None:
         """重新加载语料状态与四个子维护面板。"""
+        self._rule_doc.reload_data()  # 先于 refresh：左栏「元规则母本」角标取提案待处理数
         self.refresh()
         self._special_cards.reload_data()
         self._classification.reload_data()
         self._card_points.reload_data()
         self._equip_attrs.reload_data()
-        self._rule_doc.reload_data()
 
     def refresh(self) -> None:
         rows = task_states(self._root)
-        # 索引精化入口：按钮带待精化数量角标；无待办时文案带 ✓ 但仍可进入浏览/管理已精化块
         pending = list_pending(self._root / "data" / "rag_corpus")
-        pending_count = len(pending)
-        self._refine_button.setText(f"索引精化（{pending_count}）" if pending_count else "索引精化 ✓")
         self._task_rows = {row["name"]: row for row in rows}
         # 向量索引状态并入左栏（set_task_states 按任务名匹配，同 dict 机制）
         self._task_rows[INDEX_TASK_NAME] = index_state(self._root)
         self._workspace.set_task_states(self._task_rows)
+        if not self._result_bar.isHidden():
+            # 结果条显示期间索引状态变了（如已另行同步）就随之收起
+            self._result_bar.show_result(self._sync_result())
         for key, task_name in EDITABLE_SOURCE_ITEMS:
             self._rebuild_buttons[key].setVisible(self._task_rows[task_name]["status"] == "待重建")
         issues = audit_summary(self._root, pending)
-        self._refresh_status_summary(rows, issues, self._task_rows[INDEX_TASK_NAME])
+        # 待办数字一次算清（maintenance_todo_badges）：左栏角标、精化按钮、操作栏摘要、
+        # 横幅摘要同源，不在各处各数一遍
+        self._refine_button.setText(refine_button_text(*refinement_counts(issues, len(pending))))
+        self._workspace.set_badges(nav_badges(issues, self._rule_doc._proposal_tab.pending_count))
+        self._action_bar.set_status(*status_summary(rows, issues, self._task_rows[INDEX_TASK_NAME]))
         self._refresh_audit_banner(issues)
 
-    def _refresh_status_summary(self, rows: list[dict], issues: list[AuditIssue],
-                                index_row: dict) -> None:
-        """全局操作栏状态摘要：语料 N 最新 · N 待重建 · 提示 N · 索引状态。"""
-        fresh = sum(row["status"] == "最新" for row in rows)
-        stale = sum(row["status"] == "待重建" for row in rows)
-        missing = sum(row["status"] == "缺源" for row in rows)
-        index_stale = index_row["status"] != "最新"
-        if stale or missing or index_stale:
-            parts = [f"语料 {fresh} 最新"]
-            if stale:
-                parts.append(f"{stale} 待重建")
-            if missing:
-                parts.append(f"{missing} 缺源")
-            if issues:
-                parts.append(f"提示 {len(issues)}")
-            if index_stale:
-                parts.append(f"索引{index_row['status']}")
-            self._action_bar.set_status(" · ".join(parts), TONE_WARNING)
-        else:
-            summary = "所有语料与数据源一致"
-            if issues:
-                summary += f" · 提示 {len(issues)}"
-            self._action_bar.set_status(summary, TONE_SUCCESS)
-
     # ---------------------------------------------------------------
-    # 审计提示条（逐条 + 跳转按钮；最多 3 条，超出折叠为「还有 N 条」）
+    # 审计提示条（默认收成一行摘要；展开后逐条 + 跳转按钮，错误在前）
     # ---------------------------------------------------------------
-    _MAX_AUDIT_ROWS = 3
     # 特殊按钮文案；其余类型统一用「去检查」。没有落点页签的类型（target_tab 为空）
     # 也在此登记：横幅按钮的有无据此判定，动作见 _jump_to_issue
     _ISSUE_BUTTON_TEXT = {
@@ -399,20 +399,16 @@ class RagMaintenancePanel(QWidget):
             row.setParent(None)
             row.deleteLater()
         self._audit_rows.clear()
-        shown = issues if self._banner_expanded else issues[:self._MAX_AUDIT_ROWS]
-        for issue in shown:
-            row = self._build_audit_row(issue)
-            self._audit_list_layout.addWidget(row)
-            self._audit_rows.append(row)
-        if len(issues) > self._MAX_AUDIT_ROWS:
-            toggle = QPushButton(
-                "收起" if self._banner_expanded
-                else f"展开全部（还有 {len(issues) - self._MAX_AUDIT_ROWS} 条）")
-            set_ui_role(toggle, ROLE_SECONDARY)
-            toggle.clicked.connect(self._toggle_audit_banner)
-            self._audit_list_layout.addWidget(toggle)
-            self._audit_rows.append(toggle)
-        self._audit_list.setVisible(True)
+        if self._banner_expanded:
+            for issue in banner_order(issues):
+                has_action = bool(issue.target_tab) or issue.kind in self._ISSUE_BUTTON_TEXT
+                button = self._ISSUE_BUTTON_TEXT.get(issue.kind, "去检查") if has_action else ""
+                self._add_audit_row(issue.message, button,
+                                    lambda _=False, iss=issue: self._jump_to_issue(iss))
+            self._add_audit_row("", "收起", self._toggle_audit_banner)
+        else:
+            # 默认只留一行：数量已分到左栏各项的角标上，明细与动作按需展开
+            self._add_audit_row(banner_summary(issues), "展开全部", self._toggle_audit_banner)
         self._audit_banner.show()
 
     def _toggle_audit_banner(self) -> None:
@@ -420,19 +416,29 @@ class RagMaintenancePanel(QWidget):
         self._banner_expanded = not self._banner_expanded
         self._refresh_audit_banner(self._audit_issues)
 
-    def _build_audit_row(self, issue: AuditIssue) -> QWidget:
+    def _add_audit_row(self, text: str, button_text: str, on_click=None) -> None:
+        """横幅里的一行：说明文字 + 右侧一个按钮；入布局并登记到 _audit_rows（重建时回收）。"""
+        row = self._build_audit_row(text, button_text, on_click)
+        self._audit_list_layout.addWidget(row)
+        self._audit_rows.append(row)
+
+    def _build_audit_row(self, text: str, button_text: str, on_click=None) -> QWidget:
+        """一行 = 可选说明文字 + 右侧一个按钮；无文字的行（「收起」）不出空的项目符号。"""
         row = QWidget()
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
-        label = QLabel("· " + issue.message)
-        label.setObjectName("noticeBannerMessage")
-        label.setWordWrap(True)
-        layout.addWidget(label, 1)
-        if issue.target_tab or issue.kind in self._ISSUE_BUTTON_TEXT:
-            button = QPushButton(self._ISSUE_BUTTON_TEXT.get(issue.kind, "去检查"))
+        if text:
+            label = QLabel("· " + text)
+            label.setObjectName("noticeBannerMessage")
+            label.setWordWrap(True)
+            layout.addWidget(label, 1)
+        else:
+            layout.addStretch(1)
+        if button_text:
+            button = QPushButton(button_text)
             set_ui_role(button, ROLE_SECONDARY)
-            button.clicked.connect(lambda _=False, iss=issue: self._jump_to_issue(iss))
+            button.clicked.connect(on_click)
             layout.addWidget(button)
         return row
 
@@ -459,7 +465,7 @@ class RagMaintenancePanel(QWidget):
             self.hero_update_requested.emit()
             return
         if issue.kind == "timeline_missing":
-            self._show_timeline_help()
+            show_timeline_help(self)
             return
         if not issue.target_tab:
             return
@@ -478,95 +484,15 @@ class RagMaintenancePanel(QWidget):
     def _show_corpus_meta(self, key: str) -> None:
         """只读语料项点击：弹出该语料的元信息与内容查看器（不切右侧）。"""
         if key == INDEX_TASK_NAME:
-            self._show_index_meta()
+            show_index_meta(self._root, self._task_rows.get(INDEX_TASK_NAME), self)
             return
         if key in VALIDITY_KIND_BY_KEY:
             # 攻略/配队语料进有效性判定页（兼顾浏览），不再弹只读内容查看器
             self._open_validity(VALIDITY_KIND_BY_KEY[key])
             return
         row = self._task_rows.get(READONLY_TASK_BY_KEY.get(key, ""))
-        if row is None:
-            return
-        expected = next(
-            (task.get("expected") for task in _RAG_TASKS if task["name"] == row["name"]), None)
-        expect_text = "动态" if expected is None else str(expected)
-        built = ""
-        for rel in row["outputs"]:
-            path = self._root / CORPUS_DIR / rel
-            if path.exists():
-                built = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(path.stat().st_mtime))
-                break
-        count = "—" if row["count"] is None else str(row["count"])
-        body, body_meta = self._load_corpus_text(row)
-        meta_text = (
-            f"任务：{row['name']}｜状态：{row['status']}｜输出块数：{count}（期望 {expect_text}）\n"
-            f"来源文件：{'、'.join(row['sources'])}\n"
-            f"上次构建：{built or '尚未构建'}{body_meta}"
-        )
-        dialog = ReadonlyViewerDialog(
-            f"语料内容 · {key}", row["name"], meta_text, body, parent=self)
-        dialog.exec()
-
-    def _load_corpus_text(self, row: dict) -> tuple[str, str]:
-        """读语料正文：优先同名 .md 伴文件（与 json 同次构建生成），缺失降级 json 摘要。
-
-        返回 (body, body_meta)。
-        """
-        rel = row["outputs"][0]
-        md_path = self._root / CORPUS_DIR / (rel.rsplit(".", 1)[0] + ".md")
-        try:
-            body = md_path.read_text(encoding="utf-8")
-        except OSError:
-            return self._summarize_corpus_json(rel)
-        return body, f"\n正文：{len(body)} 字符（{md_path.name}）"
-
-    def _summarize_corpus_json(self, rel: str) -> tuple[str, str]:
-        """.md 伴文件缺失/不可读时的降级：json 前 50 块的 block_id 摘要。"""
-        path = self._root / CORPUS_DIR / rel
-        try:
-            blocks = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            return f"（正文不可读：{error}）", "\n正文：读取失败"
-        lines = [
-            f"{block.get('block_id', '?')}｜"
-            f"{block.get('name') or block.get('hero') or block.get('skill') or ''}"
-            for block in blocks[:50] if isinstance(block, dict)
-        ]
-        body = "\n".join(lines) or "（语料为空）"
-        return body, "\n正文：json 前 50 块摘要（.md 伴文件缺失）"
-
-    def _show_index_meta(self) -> None:
-        """向量索引左栏行点击：弹索引元信息与段目录文件清单。"""
-        row = self._task_rows.get(INDEX_TASK_NAME)
-        if row is None:
-            return
-        built = (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(row["built"]))
-                 if row["built"] else "尚未构建")
-        seg_root = self._root / INDEX_DIR
-        files: list[str] = []
-        total = 0
-        if seg_root.is_dir():
-            for sub in sorted(seg_root.iterdir()):
-                if not sub.is_dir():
-                    continue
-                for file in sorted(sub.iterdir()):
-                    if file.is_file():
-                        size = file.stat().st_size
-                        total += size
-                        files.append(f"{sub.name}/{file.name}  {size / 1024:.1f} KB")
-        meta_text = (f"状态：{row['status']}｜上次构建：{built}\n"
-                     f"目录：{seg_root}｜总大小：{total / 1024 / 1024:.1f} MB")
-        dialog = ReadonlyViewerDialog(
-            "向量索引", "检索用向量库（chroma）", meta_text,
-            "\n".join(files) if files else "（索引目录为空）", parent=self)
-        dialog.exec()
-
-    def _show_timeline_help(self) -> None:
-        """横幅「查看说明」：时间轴缺失的影响与两种补齐方式（随私有数据仓同步 / 首次初始化）。"""
-        ReadonlyViewerDialog(
-            "时间轴缺失说明", "data/mjs_adjustments.json",
-            "武将变更时间轴记录每次官方调整的日期与涉及的武将，是语料块版本戳与过时判定的事实源",
-            _TIMELINE_HELP, parent=self).exec()
+        if row is not None:
+            show_corpus_meta(self._root, row, key, self)
 
     def _open_refinement(self, review_level: str = "") -> None:
         """打开索引精化弹窗；review_level（skill/hero/card）非空时进「待复核」范围并定位该类首条。
@@ -581,9 +507,29 @@ class RagMaintenancePanel(QWidget):
             review_hits=hits, review_focus=review_level)
         # 工作台内容的最小尺寸接近整屏，固定 1160x720 会在显示后被最小尺寸约束
         # 撑大（感知为"小窗一闪再变大"）；按主窗口大小预置尺寸，一次到位不跳变
+        corpus_dir = self._root / "data" / "rag_corpus"
+        before = _corpus_stamp(corpus_dir)
         dialog.resize(self.window().size())
         dialog.exec()
         self.refresh()
+        if _corpus_stamp(corpus_dir) != before:
+            # 精化字段会进向量文本：不重建索引，向量检索仍是旧内容
+            self._ask_rebuild_index(
+                "本次精化写入了语料，需重建向量索引后才对向量检索生效（分钟级）。现在重建？")
+
+    def _ask_rebuild_index(self, message: str) -> bool:
+        """精化 / 判定写盘后的闭环询问；返回是否已启动重建。
+
+        选否则不重建，左栏「向量索引」仍显示待同步，由调用方照常刷新。
+        """
+        answer = QMessageBox.question(
+            self, "重建向量索引", message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return False
+        self._run_index()  # 结束后由 _finish_task 统一 refresh
+        return True
 
     def _open_validity(self, kind: str) -> None:
         """打开语料有效性判定页（左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口）。
@@ -596,13 +542,8 @@ class RagMaintenancePanel(QWidget):
         # 与索引精化同款：按主窗口大小预置尺寸，否则工作台最小尺寸会把小窗撑到整屏
         dialog.resize(self.window().size())
         dialog.exec()
-        if dialog.index_outdated and QMessageBox.question(
-                self, "重建向量索引",
-                "本次判定改变了语料的注入状态，需重建向量索引后才对向量检索生效"
-                "（分钟级）。现在重建？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
-            self._run_index()  # 结束后由 _on_finished 统一 refresh
+        if dialog.index_outdated and self._ask_rebuild_index(
+                "本次判定改变了语料的注入状态，需重建向量索引后才对向量检索生效（分钟级）。现在重建？"):
             return
         self.refresh()
 
@@ -628,61 +569,107 @@ class RagMaintenancePanel(QWidget):
         if self._runner.is_running() or self._rule_doc.is_script_running():
             QMessageBox.information(self, "正在执行", "已有维护任务运行中，请等待完成。")
             return
+        # 子进程加 -u：脚本阶段行是普通 print，走管道时按块缓冲，进度会成批迟到
+        kind = "index" if module.endswith("indexer") else "corpus"
+        self._task.begin(friendly_label(module, extra_args), module, extra_args,
+                         kind=kind, cancellable=True)
         self._set_busy(True)
         self._workspace.expand_log()
-        self._workspace.set_log_meta("执行中…")
-        self._begin_log_run(self._friendly_label(module, extra_args))
+        self._workspace.set_log_meta(self._task.header_text())
+        self._begin_log_run(self._task.label)
         command_line = "$ python -m " + module + " " + " ".join(extra_args)
         self._active_run["text"] = command_line  # 快照首行即命令行（路②经输出转发自然带入）
         self._log.clear()
         self._log.appendPlainText(command_line)
-        self._run_started = time.monotonic()
-        if self._runner.run(PYTHON, None, ['-m', module] + extra_args, self._root) is False:
+        if self._runner.run(PYTHON, None, ['-u', '-m', module] + extra_args, self._root) is False:
             # 启动失败不再走 finished（避免与 run() 返回值抢语义），
             # 忙状态必须在此复位，否则整页按钮永久禁用
-            self._set_busy(False)
-            self._workspace.set_log_meta("启动失败")
-            self._log.appendPlainText("\n✘ 任务启动失败，请查看日志")
-            self._finish_log_run(-1, None)
+            self._finish_task(FAILED_TO_START_EXIT_CODE, "failure")
 
     def _append_log(self, data: bytes) -> None:
         text = bytes(data).decode("utf-8", errors="replace")
+        self._task.note_output(text)
         self._workspace.on_log_output(text)
         self._log.appendPlainText(text.rstrip("\n"))
         self._append_log_run_text(text)
 
     def _on_finished(self, code: int) -> None:
+        self._finish_task(code, *self._task.outcome_for(code))
+
+    def _finish_task(self, code: int, outcome: str, note: str = "",
+                     corpus_changed: bool = True) -> None:
+        """两路执行共用的收尾：结局写日志头/日志末行/执行历史，主窗口提示，更新胶囊。"""
+        task = self._task
         self._set_busy(False)
-        elapsed = time.monotonic() - getattr(self, "_run_started", time.monotonic())
-        self._workspace.set_log_meta(f"退出码 {code} · {elapsed:.1f}s")
-        if code == 0:
-            self._log.appendPlainText("\n✔ 执行完成")
-        else:
-            self._log.appendPlainText(f"\n✘ 执行失败（退出码 {code}）")
-        self._finish_log_run(code, elapsed)
+        self._workspace.set_log_meta(task.result_text(outcome))
+        if not task.conclusion_logged_elsewhere:
+            self._log.appendPlainText("\n" + task.conclusion_text(code, outcome, note))
+        self._toast_task_result(outcome, note)
+        elapsed = task.elapsed()
+        task.finish(outcome)
+        self._finish_log_run(code, elapsed, outcome)
         self.refresh()
+        # 语料有变更的收尾（含索引没建成的提醒）都看一眼向量索引，落后就留同步入口
+        if outcome in ("success", "notice") and corpus_changed:
+            self._result_bar.show_result(self._sync_result(task.label))
+
+    def _sync_result(self, done: str = "") -> tuple | None:
+        """向量索引落后或未完成时的页面级结果条；索引最新返回 None（结果条随之隐藏）。"""
+        status = self._task_rows[INDEX_TASK_NAME]["status"]
+        if status not in ("待同步", "未构建", "未完成"):
+            return None
+        lead = f"{done}完成；" if done else ""
+        tail = ("重建完成前向量检索不可用。" if status == "未完成"
+                else "同步前向量检索仍是旧内容。")
+        return (TONE_WARNING, f"向量索引{status}", lead + tail, ("立即同步", SYNC_INDEX))
+
+    def _toast_task_result(self, outcome: str, note: str = "") -> None:
+        """提示弹在主窗口：长任务期间用户多半已切到别的页面。"""
+        task = self._task
+        if outcome == "failure":
+            show_toast(self.window(), f"{task.label}失败，详见「知识库维护」执行日志",
+                       TONE_DANGER, duration=4000)
+            return
+        if outcome == "notice":
+            text = f"{task.label}：{note or OUTCOME_WORDS['notice']}"
+        elif outcome == "cancelled":
+            # 取消要说清停在哪：完成了多少、索引动没动（与日志结论行同一句说明）
+            stop = task.cancel_note()
+            text = f"已取消：{task.label}" + (f"，{stop}" if stop else "")
+        else:
+            text = task.result_text(outcome)
+        tone = {"notice": TONE_WARNING, "cancelled": TONE_INFO}.get(outcome, TONE_SUCCESS)
+        show_toast(self.window(), text, tone)
+
+    def _on_rule_doc_host_action(self, key: str) -> None:
+        """元规则页签结果条的「下一步」落到本页能力：同步索引 / 重建元规则语料 / 看日志。"""
+        if key == VIEW_LOG:
+            self._workspace.expand_log()
+        elif key == REBUILD_RULE_CORPUS:
+            self._run(["--force", "--only", "元规则"])
+        elif key == SYNC_INDEX:
+            self._run_index()
+
+    def _cancel_run(self) -> None:
+        """日志头部「取消」：确认后终止进程树，收尾按「已取消」记（结局不看退出码）。"""
+        task = self._task
+        answer = QMessageBox.question(
+            self, "取消任务", task.cancel_warning(),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        task.request_cancel()
+        if self._rule_doc.is_script_running():
+            self._rule_doc.cancel_script()
+        else:
+            self._runner.cancel()
 
     # ---------------------------------------------------------------
     # 执行历史快照（会话内）：面板只显示当前执行，历史经下拉弹窗回看
     # ---------------------------------------------------------------
-    @staticmethod
-    def _friendly_label(module: str, args: list[str]) -> str:
-        """路①命令 → 历史条目友好名（与操作栏/左栏 ↻ 的动作名对齐）。"""
-        if module.endswith("indexer"):
-            return "重建向量索引"
-        if "--build-index" in args:
-            return "重建语料+索引"
-        if "--only" in args:
-            return f"重建{args[args.index('--only') + 1]}"
-        return "语料维护"
-
-    @staticmethod
-    def _rule_doc_script_label(text: str) -> str:
-        """路②快照正文首行（"$ python -m src.scripts.<脚本>.py …"）→ 友好名。"""
-        match = re.search(r"(\w+)\.py", text.splitlines()[0] if text else "")
-        if match:
-            return _RULE_DOC_SCRIPT_LABELS.get(match.group(1), "元规则脚本")
-        return "元规则脚本"
+    # 友好名计算在 maintenance_task_state（两路执行与胶囊共用）；保留面板级名字供既有调用
+    _friendly_label = staticmethod(friendly_label)
 
     def _begin_log_run(self, label: str) -> None:
         run = {"label": label, "started": time.strftime("%m-%d %H:%M:%S"),
@@ -698,17 +685,17 @@ class RagMaintenancePanel(QWidget):
         merged = self._active_run["text"] + text
         self._active_run["text"] = merged[:_MAX_RUN_TEXT_CHARS]
 
-    def _finish_log_run(self, code: int, elapsed: float | None) -> None:
+    def _finish_log_run(self, code: int, elapsed: float | None,
+                        outcome: str | None = None) -> None:
         run, self._active_run = self._active_run, None
         if run is None:
             return
-        run["code"], run["elapsed"] = code, elapsed
+        outcome = outcome or ("success" if code == 0 else "failure")
+        run["code"], run["elapsed"], run["outcome"] = code, elapsed, outcome
         if run["label"] == "元规则脚本":
-            run["label"] = self._rule_doc_script_label(run["text"])
-        if elapsed is not None:
-            run["label"] += f" ✔ {elapsed:.1f}s" if code == 0 else f" ✘ {elapsed:.1f}s"
-        else:
-            run["label"] += " ✔" if code == 0 else " ✘"
+            run["label"] = rule_doc_script_label(run["text"])
+        mark = OUTCOME_MARKS[outcome]
+        run["label"] += f"{mark} {elapsed:.1f}s" if elapsed is not None else mark
         self._sync_history_combo()
 
     def _sync_history_combo(self) -> None:
@@ -722,7 +709,8 @@ class RagMaintenancePanel(QWidget):
             return
         run = self._log_runs[index]
         first_line = run["text"].splitlines()[0] if run["text"] else "（无输出）"
-        code_text = "执行中…" if run["code"] is None else f"退出码 {run['code']}"
+        # 结局用词而非退出码：退出码留在 rule_doc_ops / 台账里排障用
+        code_text = "执行中…" if run["code"] is None else OUTCOME_WORDS[run["outcome"]]
         elapsed_text = "" if run["elapsed"] is None else f" · {run['elapsed']:.1f}s"
         dialog = ReadonlyViewerDialog(
             "执行历史", run["label"],
@@ -731,10 +719,12 @@ class RagMaintenancePanel(QWidget):
         dialog.exec()
 
     def _set_busy(self, busy: bool) -> None:
-        # 执行期间一并禁用「索引精化」入口（#55）、左栏切换/单项重建、面板内「重建语料」
-        # 与元规则脚本入口
+        # 执行期间一并禁用「索引精化」「检索诊断」入口、左栏切换/单项重建、
+        # 面板内「重建语料」与元规则脚本入口；可取消的长任务运行时露出「取消」
         for button in (self._refresh_button, self._corpus_button, self._index_button,
-                       self._refine_button, *self._rebuild_buttons.values()):
+                       self._refine_button, self._diagnose_button,
+                       *self._rebuild_buttons.values()):
             button.setEnabled(not busy)
         self._workspace.set_interactive(not busy)
+        self._workspace.set_cancel_visible(busy and self._task.cancellable)
         self._rule_doc.set_scripts_enabled(not busy)

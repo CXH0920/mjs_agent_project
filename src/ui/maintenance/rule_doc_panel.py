@@ -13,7 +13,6 @@ pending）收敛在 src/ui/maintenance/rule_doc/ 下（第二轮第 15 批审查
 from __future__ import annotations
 
 import logging
-import logging.handlers
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -22,43 +21,32 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget
 from src.business.execution.script_runner import FAILED_TO_START_EXIT_CODE, ScriptRunner
 from src.business.rag import rule_doc_service as rds
+from src.ui.maintenance.maintenance_task_state import CANCELLABLE_SCRIPTS, script_label
 from src.ui.maintenance.rule_doc.audit_tab import AuditTab
 from src.ui.maintenance.rule_doc.diff_tab import DiffTab
 from src.ui.maintenance.rule_doc.pending_tab import PendingTab
 from src.ui.maintenance.rule_doc.proposal_tab import ProposalTab
-from src.ui.shared.style import ROLE_PRIMARY, TONE_INFO, TONE_SUCCESS, TONE_WARNING
+from src.ui.maintenance.rule_doc.script_feedback import (
+    APPLY_FAILURE_NOTES,
+    APPLY_JSON_FAILURE_NOTES,
+    APPLY_NOTICE_CODE,
+    APPLY_NOTICE_NOTE,
+    GENERATE_FAILURE_NOTES,
+    GOTO_DIFF,
+    REFRESH,
+    apply_json_result,
+    apply_proposal_result,
+    generate_result,
+    next_step_status,
+)
+from src.ui.maintenance.rule_doc_ops_log import ensure_ops_handler, log_operation
+from src.ui.shared.style import ROLE_PRIMARY, TONE_INFO
 from src.ui.shared.widgets import PageActionBar
 
 PYTHON = sys.executable
 
-# ---------------------------------------------------------------------------
-# 执行记录日志（logs/rule_doc_ops.log）：用户操作轨迹，与 app.log（内部异常）分离
-# ---------------------------------------------------------------------------
 logger = logging.getLogger(__name__)
-_OPS_LOGGER = logging.getLogger("rule_doc_ops")
-_OPS_LOGGER.propagate = False
-_OPS_HANDLER_ROOT: Path | None = None
-
-
-def _ensure_ops_handler(root: Path) -> None:
-    """按项目根注册 rule_doc_ops 文件 handler（root 变化时换绑，防重复注册）。"""
-    global _OPS_HANDLER_ROOT
-    if _OPS_HANDLER_ROOT == root:
-        return
-    if _OPS_HANDLER_ROOT is not None:
-        for handler in _OPS_LOGGER.handlers[:]:
-            _OPS_LOGGER.removeHandler(handler)
-            handler.close()
-    log_path = root / "logs" / "rule_doc_ops.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    handler = logging.handlers.RotatingFileHandler(
-        log_path, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8")
-    handler.setFormatter(logging.Formatter(
-        "%(asctime)s [%(levelname)s] %(message)s", datefmt="%Y-%m-%d %H:%M:%S"))
-    handler.setLevel(logging.INFO)
-    _OPS_LOGGER.addHandler(handler)
-    _OPS_LOGGER.setLevel(logging.INFO)
-    _OPS_HANDLER_ROOT = root
+# 执行记录日志（logs/rule_doc_ops.log）的注册与写入在 rule_doc_ops_log.py
 
 
 class RuleDocPanel(QWidget):
@@ -69,6 +57,9 @@ class RuleDocPanel(QWidget):
     script_started = Signal()
     script_output = Signal(bytes)
     script_finished = Signal(int)
+    # 结果条「下一步」里本面板没有的能力（同步索引 / 重建元规则语料 / 看日志）：
+    # 请求知识库维护面板执行（意图键见 rule_doc/script_feedback）
+    host_action_requested = Signal(str)
     _last_exit_code = 0  # 最近一次脚本退出码（完成回调区分成功与业务失败码）
 
     def __init__(self, root: Path, parent=None, *,
@@ -85,13 +76,19 @@ class RuleDocPanel(QWidget):
         # 最近一次脚本运行是否有业务产物可解析（0/哨兵码/业务失败码为 True）；
         # 崩溃/启动失败时回调不得把空输出解析成结论（见 _on_audit_done）
         self._last_run_ok = True
+        # 最近一次脚本的结局（success/notice/failure/cancelled）：宿主据此写日志头、
+        # 执行历史与状态栏胶囊；notice 的说明文案（如「文档已合入，但语料重建失败」）
+        # 供宿主写主窗口提示
+        self._last_outcome = "success"
+        self._last_note = ""
+        self._cancelled = False  # 用户主动取消在途：收尾按「已取消」记，不看退出码
         self._pending_sync = False
         # 尚未完成 audit+sync 检查（A2 未检查引导）
         self._checked = False
         # 脚本输出缓冲：替代原内嵌日志控件，供 _last_output() 解析与测试注入
         self._output_text = ""
         self._last_command = ""
-        _ensure_ops_handler(root)
+        ensure_ops_handler(root)
         self._setup_ui()
         self.refresh()
 
@@ -121,13 +118,15 @@ class RuleDocPanel(QWidget):
         self._tabs.addTab(self._audit_tab, "文档状态")
         self._diff_tab = DiffTab(self._root, self)
         self._diff_tab.apply_requested.connect(self._run_apply_json)
+        self._diff_tab.next_step_requested.connect(self._on_next_step)
         self._tabs.addTab(self._diff_tab, "数据段差异")
         self._proposal_tab = ProposalTab(self._root, self)
         self._proposal_tab.generate_requested.connect(self._generate_proposal)
         self._proposal_tab.apply_requested.connect(self._apply_proposal)
+        self._proposal_tab.next_step_requested.connect(self._on_next_step)
         self._tabs.addTab(self._proposal_tab, "提案工作台")
         self._pending_tab = PendingTab(self._root, self)
-        self._pending_tab.proposal_created.connect(self._on_pending_converted)
+        self._pending_tab.proposal_created.connect(self._proposal_tab.refresh_proposals)  # 疑难转提案后刷新清单
         self._tabs.addTab(self._pending_tab, "疑难登记")
         layout.addWidget(self._tabs, 1)
 
@@ -139,6 +138,9 @@ class RuleDocPanel(QWidget):
         self._proposal_tab.refresh_proposals()
         self._pending_tab.refresh()
         self._proposal_tab.load_detail()
+        # 页签角标：提案工作台（待处理条数）——不必进页签也知道还有多少没审
+        pending = self._proposal_tab.pending_count
+        self._tabs.setTabText(2, f"提案工作台（{pending}）" if pending else "提案工作台")
         if not self._checked:
             # A2：打开页面尚未检查时给出明确的第一步指引
             self._action_bar.set_status("尚未检查，点击「刷新状态」开始检查文档", TONE_INFO)
@@ -206,9 +208,12 @@ class RuleDocPanel(QWidget):
 
     def _on_apply_json_done(self) -> None:
         """应用完成后重跑 --json 刷新差异表（成功行消失，失败行保留）。"""
+        # 结果条先落：随后的 refresh_diffs 会清空输出缓冲，条数要从本次输出取
+        self._diff_tab.show_result(apply_json_result(self._last_exit_code, self._last_output()))
         self.refresh_diffs()
 
     def _on_generate_done(self) -> None:
+        self._proposal_tab.show_result(generate_result(self._last_exit_code, self._last_outcome))
         if self._last_exit_code != 0:
             # 脚本失败（通道不可用/无基线）时没有新提案，不能报成"无新变更"
             self._proposal_tab.refresh_proposals()
@@ -217,36 +222,26 @@ class RuleDocPanel(QWidget):
 
     def _on_apply_proposal_done(self) -> None:
         self._proposal_tab.refresh_proposals()
-
-    def _on_pending_converted(self) -> None:
-        """疑难转提案：刷新提案工作台清单。"""
-        self._proposal_tab.refresh_proposals()
+        self._proposal_tab.show_result(
+            apply_proposal_result(self._last_exit_code, self._last_output()))
 
     def _jump_to_diff(self) -> None:
         """audit 明细「去同步」：切到数据段差异页签。"""
         self._tabs.setCurrentIndex(self._tabs.indexOf(self._diff_tab))
 
+    def _on_next_step(self, key: str) -> None:
+        """结果条「下一步」：切页签 / 重新检查就地做，其余交知识库维护面板。"""
+        if key == GOTO_DIFF:
+            self._jump_to_diff()
+        elif key == REFRESH:
+            self.refresh_all()
+        else:
+            self.host_action_requested.emit(key)
+
     def _compose_next_step(self, diffs: list[dict]) -> tuple[str, str]:
-        """按审计/差异/提案/疑难状态给出下一步建议（A3）。"""
-        counts = self._audit_tab.counts
-        full = sum(1 for d in diffs if d["kind"] == "full")
-        candidate = sum(1 for d in diffs if d["kind"] == "candidate")
-        checkpoint = sum(1 for d in diffs if d["kind"] == "checkpoint")
-        if counts["ERROR"]:
-            return "文档校验有 ERROR，请查看「文档状态」", TONE_WARNING
-        if full:
-            return f"全自动差异 {full} 处可一键应用（数据段差异页）", TONE_WARNING
-        if counts["WARN"]:
-            return "文档校验有告警，查看「文档状态」", TONE_WARNING
-        if candidate:
-            return f"候选差异 {candidate} 处需人工确认（数据段差异页）", TONE_WARNING
-        if checkpoint:
-            return f"校验点 {checkpoint} 处需人工核对（数据段差异页）", TONE_WARNING
-        if self._proposal_tab.pending_count:
-            return f"提案 {self._proposal_tab.pending_count} 条待确认（提案工作台）", TONE_WARNING
-        if self._pending_tab.open_count:
-            return f"疑难 {self._pending_tab.open_count} 条待消化（疑难登记）", TONE_WARNING
-        return "校验通过、数据一致、无待办", TONE_SUCCESS
+        """按审计/差异/提案/疑难状态给出下一步建议（A3；文案在 rule_doc/script_feedback）。"""
+        return next_step_status(self._audit_tab.counts, diffs,
+                                self._proposal_tab.pending_count, self._pending_tab.open_count)
 
     # ---------------------------------------------------------------
     # 脚本执行（ScriptRunner 封装 QProcess；页签的意图信号在此启动）
@@ -255,13 +250,21 @@ class RuleDocPanel(QWidget):
         """本面板脚本运行器是否在执行（供宿主做跨面板互斥检查）。"""
         return self._runner.is_running()
 
-    def set_scripts_enabled(self, enabled: bool) -> None:
-        """宿主构建执行期间禁用本面板脚本入口。
+    def running_task(self) -> tuple[str, str, bool]:
+        """运行中脚本的 (友好名, 脚本名, 是否可取消)；空闲或未知时为占位名、不可取消。"""
+        name = self._last_command.split()[0].removesuffix(".py") if self._last_command else ""
+        return script_label(name), name, name in CANCELLABLE_SCRIPTS
 
-        仅管壳上「刷新状态」按钮：子页签脚本按钮的启用随勾选数/提案状态
-        实时重算，外壳强禁会被覆盖，由 _run_script 的入口拦截兜底。
-        """
+    def cancel_script(self) -> None:
+        """终止运行中的脚本（宿主日志头部「取消」的落点）；收尾按「已取消」记。"""
+        self._cancelled = True
+        self._runner.cancel()
+
+    def set_scripts_enabled(self, enabled: bool) -> None:
+        """宿主构建执行期间禁用本面板脚本入口（壳上按钮与子页签脚本按钮一并置灰）。"""
         self._refresh_button.setEnabled(enabled)
+        for tab in (self._proposal_tab, self._diff_tab):
+            tab.set_busy(not enabled)
 
     def focus_proposal(self) -> None:
         """切到提案工作台（知识库维护横幅「去分诊」的落点）。"""
@@ -272,23 +275,20 @@ class RuleDocPanel(QWidget):
         # 退出码 3 = 大模型通道不可用（未配置档案或开头判定全部失败），脚本已给出指引
         self._proposal_ids_before_generate = self._proposal_tab.proposal_ids()
         self._run_script(["propose_rule_changes.py"], self._on_generate_done,
-                         failure_codes={3: "大模型通道不可用，未生成分诊提案：请确认「配置 → API 配置」中启用的档案可用；"
-                                           "若为限流（HTTP 429）请稍后重试或更换档案"})
+                         failure_codes=GENERATE_FAILURE_NOTES)
 
     def _apply_proposal(self, path: str) -> None:
-        # 退出码 2 = 合入前置校验未过（母本既有问题，未写回文档），与合入后被回滚区分
+        # 退出码含义与文案见 rule_doc/script_feedback：2 前置校验未过、3 回滚写入失败、
+        # 4 文档已合入但语料重建失败（哨兵：完成但需留意，不是失败）
         self._run_script(["apply_rule_proposal.py", "--proposal", str(path)],
                          self._on_apply_proposal_done,
-                         failure_codes={2: "合入前置校验未通过：母本存在与提案无关的既有问题（常见为数据段漂移），"
-                                           "请先在「文档状态 / 数据段差异」处理后再合入"})
+                         sentinel_codes={APPLY_NOTICE_CODE}, sentinel_note=APPLY_NOTICE_NOTE,
+                         failure_codes=APPLY_FAILURE_NOTES)
 
     def _run_apply_json(self, path) -> None:
         self._run_script(
             ["sync_rule_stats.py", "--apply-json", str(path)], self._on_apply_json_done,
-            failure_codes={
-                1: "应用失败：文档可能已被修改，未写入（见上方明细，可刷新后重试）",
-                2: "前置失败：确认清单或文档不可读，未写入",
-            })
+            failure_codes=APPLY_JSON_FAILURE_NOTES)
 
     def _run_script(self, args: list[str], on_finished,
                     sentinel_codes: set[int] | None = None,
@@ -308,10 +308,14 @@ class RuleDocPanel(QWidget):
         self._clear_script_output()
         module = 'src.scripts.' + args[0].removesuffix('.py')
         self._last_command = " ".join(args)
+        self._cancelled = False
         self.script_started.emit()
+        for tab in (self._proposal_tab, self._diff_tab):
+            tab.set_busy(True, self._last_command)  # 脚本入口置灰并写明在跑什么
         self._emit_output("$ python -m " + module + " " + " ".join(args[1:]))
         self._pending_finished = (on_finished, sentinel_codes, sentinel_note, failure_codes)
-        if self._runner.run(PYTHON, None, ['-m', module] + args[1:], self._root) is False:
+        # -u：分诊的逐条进度行靠 flush 输出，其余脚本的输出走管道时按块缓冲会成批迟到
+        if self._runner.run(PYTHON, None, ['-u', '-m', module] + args[1:], self._root) is False:
             # 启动失败不再走 finished（避免与 run() 返回值抢语义），
             # 这里直接按失败收尾，否则面板永久停在"执行中"
             self._on_finished(
@@ -323,7 +327,9 @@ class RuleDocPanel(QWidget):
 
     def _on_runner_finished(self, code: int) -> None:
         """ScriptRunner 完成回调：转发到原 _on_finished（保留签名供测试直接调用）。"""
-        self._on_finished(code, None, *self._pending_finished)
+        # 已成功收尾（退出码 0）的不因取消点击晚到而记成取消
+        self._on_finished(code, None, *self._pending_finished,
+                          cancelled=self._cancelled and code != 0)
         self.script_finished.emit(code)
 
     def _append_log(self, data: bytes) -> None:
@@ -348,27 +354,34 @@ class RuleDocPanel(QWidget):
     def _on_finished(self, code: int, _status, on_finished,
                      sentinel_codes: set[int] | None = None,
                      sentinel_note: str = "",
-                     failure_codes: dict[int, str] | None = None) -> None:
-        if code == 0:
-            conclusion, kind = "✔ 执行完成", "success"
+                     failure_codes: dict[int, str] | None = None,
+                     cancelled: bool = False) -> None:
+        # 结论行四种措辞（成功/提示/失败/已取消）；退出码只进执行记录，不面向用户
+        if cancelled:
+            conclusion, outcome = "⊘ 已取消", "cancelled"
+        elif code == 0:
+            conclusion, outcome = "✔ 执行完成", "success"
         elif sentinel_codes and code in sentinel_codes:
             note = ("：" + sentinel_note) if sentinel_note else ""
-            conclusion, kind = "⚠ 执行完成（退出码 %d%s）" % (code, note), "warning"
+            conclusion, outcome = "⚠ 执行完成" + note, "notice"
         elif failure_codes and code in failure_codes:
-            conclusion, kind = "✘ " + failure_codes[code], "error"
+            conclusion, outcome = "✘ " + failure_codes[code], "failure"
+        elif code == FAILED_TO_START_EXIT_CODE:
+            conclusion, outcome = "✘ 任务启动失败，请查看日志", "failure"
         else:
-            conclusion, kind = "✘ 执行失败（退出码 %d）" % code, "error"
-        self._append_marked(conclusion, kind)
+            conclusion, outcome = "✘ 执行失败，详见上方输出", "failure"
+        self._append_marked(conclusion, outcome)
         # 执行记录持久化（rule_doc_ops.log）：用户操作轨迹
-        _OPS_LOGGER.info("%s → exit=%d %s", self._last_command, code, conclusion)
-        # 非 0 且非哨兵/业务失败码 = 崩溃或启动失败，输出无业务产物；
+        log_operation(self._last_command, code, conclusion)
+        # 非 0 且非哨兵/业务失败码 = 崩溃、启动失败或已取消，输出无业务产物；
         # 业务失败码（如 --apply-json 的 1/2）有定制文案且回调仍需刷新状态
-        self._last_run_ok = (
-            code == 0
-            or bool(sentinel_codes and code in sentinel_codes)
-            or bool(failure_codes and code in failure_codes)
-        )
+        self._last_run_ok = (outcome in ("success", "notice")
+                             or bool(failure_codes and code in failure_codes))
         self._last_exit_code = code
+        self._last_outcome = outcome
+        self._last_note = sentinel_note if outcome == "notice" else ""
+        for tab in (self._proposal_tab, self._diff_tab):
+            tab.set_busy(False)
         try:
             on_finished()
         except Exception as exc:

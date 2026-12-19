@@ -52,6 +52,10 @@ class AuditIssue:
     - target_tab: 跳转目标一级页签名（空表示没有落点页签；动作由 UI 按 kind 给出）；
     - target: 定位数据，按 kind 解释（未归类武将名列表 / 专属牌 (category, name)
       / 牌名列表）。
+    - severity: "warning"=一般待办；"error"=数据文件缺失/无法解析/结构非法或审计
+      自身失败（角标标红，排在待办前）。
+    - count: 待处理对象数（左栏角标用）；target 是结构化清单时取其长度，否则在
+      产生条目处直接给出，界面不解析文案取数。
     """
 
     kind: str
@@ -59,6 +63,13 @@ class AuditIssue:
     severity: str = "warning"
     target_tab: str = ""
     target: object = None
+    count: int | None = None
+
+
+def _data_error(kind: str, message: str, target_tab: str) -> AuditIssue:
+    """数据文件缺失 / 无法解析 / 结构非法：错误级（红），比一般待办更该先处理。"""
+    return AuditIssue(kind=kind, message=message, target_tab=target_tab,
+                      severity="error", count=1)
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +379,7 @@ def audit_summary(root: Path, pending_refinement: list | None = None) -> list[Au
         return [AuditIssue(
             kind="audit_self_failed",
             message=f"语料审计自身失败（{type(error).__name__}: {error}），请检查各数据文件结构",
+            severity="error", count=1,
         )]
 
 
@@ -388,11 +400,9 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
         heroes_load_failed = True
         logger.warning("heroes.json 读取失败，跳过武将相关校验: %s", error)
     if heroes_load_failed:
-        issues.append(AuditIssue(
-            kind="heroes_source_unavailable",
-            message="data/heroes.json 缺失或无法解析，武将归类/引用校验已跳过",
-            target_tab="武将分类维护",
-        ))
+        issues.append(_data_error(
+            "heroes_source_unavailable",
+            "data/heroes.json 缺失或无法解析，武将归类/引用校验已跳过", "武将分类维护"))
     try:
         classification = json.loads(classification_path.read_text(encoding="utf-8"))
         if not heroes_load_failed:
@@ -413,11 +423,9 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                     target=orphan,
                 ))
     except (OSError, json.JSONDecodeError):
-        issues.append(AuditIssue(
-            kind="classification_unreadable",
-            message="data/hero_classification.json 缺失或无法解析",
-            target_tab="武将分类维护",
-        ))
+        issues.append(_data_error(
+            "classification_unreadable", "data/hero_classification.json 缺失或无法解析",
+            "武将分类维护"))
     try:
         specials = json.loads(special_path.read_text(encoding="utf-8"))
         if not isinstance(specials, list):
@@ -434,7 +442,8 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                 kind="unknown_hero",
                 message=f"专属牌引用未知武将 {len(unknown)} 人：{'、'.join(unknown[:8])}",
                 target_tab="专属牌维护",
-                target=target,
+                target=target,  # 只是首个命中（定位用），对象数另给
+                count=len(unknown),
             ))
         missing_items = collect_missing_settlements(specials)
         if missing_items:
@@ -445,23 +454,18 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                 message=f"专属牌/战法牌缺结算详情 {len(missing_items)} 个：{'、'.join(names[:8])}",
                 target_tab="专属牌维护",
                 target=(str(first.get("category", "")), str(first.get("name", ""))),
+                count=len(missing_items),
             ))
     except (OSError, json.JSONDecodeError, ValueError):
-        issues.append(AuditIssue(
-            kind="specials_unreadable",
-            message="data/special_cards.json 缺失或无法解析",
-            target_tab="专属牌维护",
-        ))
+        issues.append(_data_error(
+            "specials_unreadable", "data/special_cards.json 缺失或无法解析", "专属牌维护"))
     # 卡牌点数源校验（data/card_points.json，原 xlsx sheet1 + 判定规则）
     points_path = root / "data" / "card_points.json"
     try:
         payload = json.loads(points_path.read_text(encoding="utf-8"))
         for item in collect_card_points(payload):
             if item["kind"] == "structure":
-                issues.append(AuditIssue(
-                    kind="card_points_structure", message=item["message"],
-                    target_tab="卡牌点数维护",
-                ))
+                issues.append(_data_error("card_points_structure", item["message"], "卡牌点数维护"))
             elif item["kind"] == "total":
                 issues.append(AuditIssue(
                     kind="card_points_total", message=item["message"],
@@ -483,21 +487,15 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                     target_tab="卡牌点数维护",
                 ))
     except (OSError, json.JSONDecodeError):
-        issues.append(AuditIssue(
-            kind="card_points_unreadable",
-            message="data/card_points.json 缺失或无法解析",
-            target_tab="卡牌点数维护",
-        ))
+        issues.append(_data_error(
+            "card_points_unreadable", "data/card_points.json 缺失或无法解析", "卡牌点数维护"))
     # 装备属性源校验（data/equip_attrs.json，原 xlsx sheet2）
     equips_path = root / "data" / "equip_attrs.json"
     try:
         equips = json.loads(equips_path.read_text(encoding="utf-8"))
         for item in collect_equip_attrs(equips):
             if item["kind"] == "structure":
-                issues.append(AuditIssue(
-                    kind="equip_attrs_structure", message=item["message"],
-                    target_tab="装备属性维护",
-                ))
+                issues.append(_data_error("equip_attrs_structure", item["message"], "装备属性维护"))
             elif item["kind"] == "count":
                 issues.append(AuditIssue(
                     kind="equip_attrs_count", message=item["message"],
@@ -514,11 +512,8 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                     target_tab="装备属性维护",
                 ))
     except (OSError, json.JSONDecodeError):
-        issues.append(AuditIssue(
-            kind="equip_attrs_unreadable",
-            message="data/equip_attrs.json 缺失或无法解析",
-            target_tab="装备属性维护",
-        ))
+        issues.append(_data_error(
+            "equip_attrs_unreadable", "data/equip_attrs.json 缺失或无法解析", "装备属性维护"))
     # 索引精化待办：无 curated 且索引字段为空的语料块（语料未构建时清单为空，静默跳过）
     if pending_refinement is None:
         pending_refinement = list_pending(root / CORPUS_DIR)
@@ -527,6 +522,7 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             kind="pending_refinement",
             message=f"索引字段待精化 {len(pending_refinement)} 块（卡牌/武将语料）",
             severity="warning",
+            count=len(pending_refinement),
         ))
     # 精化时效：curated 精化早于该技能最近官方调整（复核提示，非确证过时，不自动改数据）
     stale_hits = collect_stale_curated(root)
@@ -575,12 +571,14 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             kind="guide_validity_pending",
             message=f"攻略语料待判定 {validity['guide']} 个武将（基线后有官方调整），请确认是否仍有效",
             target_tab="武将攻略",
+            count=validity["guide"],
         ))
     if validity["combo"]:
         issues.append(AuditIssue(
             kind="combo_validity_pending",
             message=f"配队语料待判定 {validity['combo']} 对（基线后有官方调整），请确认是否仍有效",
             target_tab="组合语料",
+            count=validity["combo"],
         ))
     # 武将语料内容落后于 heroes.json（文本过期/缺失/多余技能块）：处置是重建武将语料，无跳转页签。
     # 示例把文本过期的排前面——它是会盖住最新技能描述的那一类
@@ -611,12 +609,13 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             message=f"{backlog['total']} 条武将数据变更未分诊（{backlog['mechanism']} 条疑似机制），"
                     f"请在元规则母本「提案工作台」分诊并起草",
             target_tab="元规则母本维护",
+            count=backlog["total"],
         ))
     return issues
 
 
 def collect_timeline_risk_messages(root: Path) -> list[str]:
-    """时间轴风险摘要（供 UI 横幅；逐条详情见 scripts/rag_audit.audit_version_timeline）。"""
+    """时间轴风险摘要（供 UI 横幅）。逐条详情见 scripts/rag_audit.audit_version_timeline。"""
     from src.data.hero_timeline import (  # noqa: PLC0415
         hero_last_change,
         load_timeline,
@@ -628,17 +627,16 @@ def collect_timeline_risk_messages(root: Path) -> list[str]:
     # 显式传 root 路径：无参 load_timeline() 固定读 PROJECT_ROOT 默认文件，
     # root != PROJECT_ROOT（测试 tmp_path）时会读到与存在性检查不同的文件
     timeline = load_timeline(timeline_path)
-    messages = []
     try:
         heroes = json.loads((root / "data" / "heroes.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return messages
+        return []
     unsynced = []
     for hero in heroes:
         name = str(hero.get("name", ""))
         last = hero_last_change(name, timeline)
         if last and str(hero.get("last_updated") or "") < last:
             unsynced.append(name)
-    if unsynced:
-        messages.append(f"heroes.json 疑未同步 {len(unsynced)} 人：{'、'.join(unsynced[:5])}")
-    return messages
+    if not unsynced:
+        return []
+    return [f"heroes.json 疑未同步 {len(unsynced)} 人：{'、'.join(unsynced[:5])}"]

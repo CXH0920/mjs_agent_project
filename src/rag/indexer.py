@@ -10,7 +10,7 @@ import sys
 import time
 
 from src.data.hero_timeline import CORPUS_BASE_DATE
-from src.rag import config
+from src.rag import config, index_build_marker
 from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
@@ -280,6 +280,9 @@ def build_index(rebuild=True):
     coll_name = 'mjs_rag_v1'
     fingerprint = encoder_fingerprint()
     if rebuild:
+        # 标记先于任何写入动作：此后直到条数核对通过，中断（失败/取消/被杀）
+        # 都会留下不完整索引，新鲜度与检索据标记报「未完成」并拒绝服务
+        index_build_marker.mark_building()
         # 索引完全可由语料重建；整目录删除顺带清掉历次 delete_collection 留下的
         # 孤立段目录（实测 21 组 / 80.9MB 里绝大部分是残留）。删不掉（文件被
         # 占用/锁）会让重建建立在残留旧向量上，必须中止而不是静默继续
@@ -308,6 +311,7 @@ def build_index(rebuild=True):
                 f'索引 {coll_name} 编码器指纹不匹配：索引为 {stored_fp}，'
                 f'当前为 {fingerprint}；跨编码器不能增量同步，'
                 f'请全量重建（python -m src.rag.indexer）')
+        index_build_marker.mark_building()  # 增量同步同样分批写入，中断即不完整
     ids = [b[0] for b in all_blocks]
     metas = [b[2] for b in all_blocks]
     BATCH = 200
@@ -347,6 +351,7 @@ def build_index(rebuild=True):
         raise RuntimeError(
             f'索引 {coll_name} 条数不一致：语料 {len(ids)} 块，库中 {stored} 块（疑似写入中断）'
         )
+    index_build_marker.clear_building()
     print('-' * 60)
     print(f'✅ 索引构建完成：集合 {coll_name}，{stored} 块，总耗时 {total:.1f}s')
     print(f'   编码器指纹：{fingerprint}')

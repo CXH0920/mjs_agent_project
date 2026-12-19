@@ -7,6 +7,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+import pytest
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QDialog
 from src.data.combo_manager import ComboManager
@@ -573,6 +574,28 @@ def test_rag_stale_hint_empty_when_corpus_fresh(tmp_path: Path, monkeypatch) -> 
     workflow.request_guide_incremental()
 
     assert _ProgressDialog.instances[-1].rag_stale_hint == ""
+
+
+@pytest.mark.parametrize("index_status, way_out", [
+    ("未构建", "重建语料+索引"), ("未完成", "重新重建向量索引")])
+def test_rag_stale_hint_for_unbuilt_or_unfinished_index(
+    tmp_path: Path, monkeypatch, index_status: str, way_out: str) -> None:
+    """回归：提示此前只认「待同步」，索引未构建/未完成（检索拒绝服务）时静默无提示。"""
+    workflow, _, _ = _workflow(tmp_path)
+    monkeypatch.setattr(workflow_module, "BackendChooseDialog", _BackendDialog)
+    monkeypatch.setattr(workflow_module, "GuideProgressDialog", _ProgressDialog)
+    monkeypatch.setattr(
+        workflow_module, "estimate_generation_cost",
+        lambda count, kind, model=None, use_rag=None: {"items": count, "estimated_cost_cny": 0.0},
+    )
+    monkeypatch.setattr(workflow_module, "rag_generation_enabled", lambda: True)
+    monkeypatch.setattr(workflow_module, "stale_summary",
+                        lambda: _stale_summary([], index_status=index_status))
+
+    workflow.request_guide_incremental()
+
+    hint = _ProgressDialog.instances[-1].rag_stale_hint
+    assert f"向量索引{index_status}" in hint and "不使用语料增强" in hint and way_out in hint
 
 
 def test_rag_stale_hint_skipped_for_classic_mode(tmp_path: Path, monkeypatch) -> None:

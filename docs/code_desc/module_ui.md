@@ -32,7 +32,7 @@ src/ui/
 │   ├── poll_coordinator.py     # 轮询后台编排、结果过滤、闲置暂停判定与状态提交（含帧静止整拍跳过、冷却期探测路由——连续 2 拍拒识才解除冷却）
 │   ├── frame_fingerprint.py    # 轮询闲置检测的整帧指纹（降采样灰度 + MAD 判等）
 │   ├── app_services.py         # 协作对象组合根（可无头构造，一次挂载 QObject 父子与窗口引用）
-│   ├── status_chips.py         # 模拟器 ADB / OCR 轮询两个常驻状态胶囊
+│   ├── status_chips.py         # 模拟器 ADB / OCR 轮询常驻胶囊 + 知识库长任务胶囊（任务中才出现）
 │   ├── data_freshness_chip.py  # 数据新鲜度常驻胶囊（四类数据健康度聚合，点击弹详情菜单；语料状态可点跳转行）
 │   ├── progress_reporter.py    # 状态栏全局消息文本与业务进度条（统一渲染出口）
 │   ├── announcement_update_coordinator.py # 公告管线与武将更新阶段机协调器（含横幅关闭状态指纹与按实际落盘武将的精确消费）
@@ -127,7 +127,7 @@ src/ui/
 阶段六新增常驻状态与服务装配的收敛点（1f9417b 进一步拆分）：
 
 - **`AppServices`** — `MainWindow` 的协作对象组合根。构造 `DataFacade` / 三个 Fetch 服务 / `AiGenerationWorkflow` / `CaptureService` / `OcrService` / `PollCoordinator` / `AnnouncementManager` / `AnnouncementService` / `CardRepository` / `CardSyncService` / `WinRatesProvider` / `PeakWinRatesProvider` / `PeakPickRanksProvider` / `CardPointsRepository`，并在 `attach(parent)` 中一次性挂载 QObject 父子与 `AiGenerationWorkflow.set_window(parent)`（组合根无头构造时窗口引用为 None，只 `setParent` 会漏弹窗归属）。`MainWindow.__init__` 从 `_services` 解包到 `_fetch_service` / `_guide_service` / `_capture_service` 等惯用属性，其余接线/建 UI 代码零感知；`__new__` 式测试与属性替换依赖普通实例属性，刻意不做 property 委托。
-- **`StatusChips`** — 底部状态栏的常驻胶囊（模拟器 ADB / OCR 轮询），自足组件点击默认发出 `emulator_config_requested` 由主窗口连到 `_open_emulator_config`，轮询处于 `idle_paused` 时点击改为发出 `poll_resume_requested` 恢复轮询。胶囊文案/色/背景由内部 `_EMULATOR_STYLES` / `_POLL_STYLES` 常量表驱动，`set_emulator_state()` 与 `set_poll_state()` 在业务回调中渲染。
+- **`StatusChips`** — 底部状态栏的常驻胶囊（模拟器 ADB / OCR 轮询），自足组件点击默认发出 `emulator_config_requested` 由主窗口连到 `_open_emulator_config`，轮询处于 `idle_paused` 时点击改为发出 `poll_resume_requested` 恢复轮询。胶囊文案/色/背景由内部 `_EMULATOR_STYLES` / `_POLL_STYLES` 常量表驱动，`set_emulator_state()` 与 `set_poll_state()` 在业务回调中渲染。第三枚是**知识库长任务胶囊**（2026-12-19）：平时隐藏不占位，`set_maintenance_state(state, text)` 由主窗口把知识库维护面板的 `task_state_changed` 桥接过来——`running` 蓝（任务名 + 计时）、`failed` 红（保留到点击或下次任务）、其余隐藏；点击发出 `maintenance_clicked`（主窗口连到 `_goto_rag_maintenance`）并收起失败提示。任务名与结局措辞出自 `src/ui/maintenance/maintenance_task_state.py`（归 `module_rag.md` 3.12）。
 - **`ProgressReporter`** — 状态栏全局消息文本与业务进度条的统一渲染出口。业务侧只调 `show_message()` / `show_event_message()` / `show_progress()` / `set_default_message()` 等 API，不直接摸状态栏控件；`show_message()` 设置普通状态文本，`show_event_message()` 显示事件提示并 5 秒后回落到默认统计文案，`show_progress(current, total)` 设置确定进度条，`show_indeterminate_progress(text)` 设置不确定进度条，`hide_progress()` 隐藏进度条。完成/事件类消息的停留时长由 `EVENT_MESSAGE_DURATION_MS=5000` 控制。`ProgressReporter` 在 `MainWindow.__init__` 中早于信号接线创建，`_setup_status_bar()` 只负责挂载到状态栏。
 - **`PollCoordinator`** — OCR 轮询管线已从 `MainWindow` 下沉为独立协调器（1f9417b）。轮询后台线程与结果过滤全部在 `PollCoordinator` 内完成，`MainWindow` 只消费三条界面出口信号：`hero_selection_matched`（选将命中 → 推荐页灌入）、`match_guide_matched`（对局命中 → 攻略页灌入）、`page_switch_requested`（自动跳转工作区）。`set_peak_recognizing_provider()` 注入巅峰赛识别会话查询，供轮询路由丢弃会话中的泄漏结果。
 - **`AnnouncementUpdateCoordinator`** — 公告管线与武将更新阶段机已从 `MainWindow` 下沉为独立协调器（1f9417b）。承接公告驱动的武将更新全流程编排：公告检查、横幅三态、确认流程与多阶段采集令牌机。`attach(window, banner, update_button)` 挂载横幅控件与更新按钮作为其刷新目标与弹窗归属；`check_announcements()` / `open_announcement_dialog()` / `update_hero_data_from_announcements()` 三个公开方法分别对应菜单入口、公告记录入口和横幅更新入口。
@@ -236,7 +236,7 @@ MainWindow
  ├── AnnouncementService ── 公告检查与 diff
  ├── AnnouncementUpdateCoordinator ── 公告管线与武将更新阶段机
  ├── ProgressReporter ── 状态栏消息文本与进度条（统一渲染出口）
- ├── StatusChips ── 模拟器 ADB / OCR 轮询常驻状态胶囊
+ ├── StatusChips ── 模拟器 ADB / OCR 轮询常驻状态胶囊 + 知识库长任务胶囊（任务中才出现）
  └── DataFreshnessChip ── 数据新鲜度常驻胶囊（服务信号 + data/ 目录监听自足刷新）
 ```
 
@@ -791,8 +791,7 @@ def update_recommendations(self, data: list[dict]) -> None:
 | `IndexRefinementDialog` | 索引精化：LLM 建议/人工补全卡牌与武将语料索引字段（curated，重建不覆盖）；审计时效跳转定位 + 过期复核逐站导航 + 批量建议进度小窗（详见 [`./module_rag.md`](./module_rag.md) §4.4） |
 | `SuggestProgressDialog` | 批量 LLM 建议非模态进度小窗（进度/失败数/最新完成 + 取消善后，归 `module_rag.md`） |
 | `ReadonlyViewerDialog` | 只读长文本查看器（语料内容查看与执行历史回看共用，归 `module_rag.md`） |
-| `ProposalDetailDialog` | 元规则提案项差异对比 + 文档上下文（只读） |
-| `ProposalItemConfirmDialog` | 元规则提案项逐条确认（approved/revised/rejected + 可编辑文本） |
+| `ProposalItemConfirmDialog` | 元规则提案项审阅窗口（2026-12-19 重写）：左侧证据三页签（变更原文 / 差异对比 / 文档上下文）+ 右侧依据与决定（approved/revised/rejected + 可编辑文本 + 改判），从点开的行起连续审阅；只读的 `ProposalDetailDialog` 并入后删除（详见 [`./module_rag.md`](./module_rag.md) §4.4） |
 | `DiffDetailDialog` | 数据段差异详情（行号定位 + Git 风格 diff + 文档过期警示） |
 | `CardSyncDialog` | 卡牌百科变更捕获与同步确认（官网手牌库 diff 检查 + 勾选应用） |
 | `BaikeIgnoreManagerDialog` | 百科忽略名单管理：查看/恢复被压制的武将与卡牌差异条目 |

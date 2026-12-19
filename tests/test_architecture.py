@@ -689,7 +689,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 信号 → 切页知识库维护，切页回调自动 refresh，属组合根桥接既定模式）
     # 639 → 642：知识库横幅「去更新武将数据」桥接 announcement_coordinator.
     # open_announcement_dialog（更新入口只在主窗口，同属组合根桥接既定模式）
-    "ui/app/main_window.py": 642,
+    # 642 → 646：状态栏维护任务胶囊桥接——面板 task_state_changed 接
+    # set_maintenance_state、胶囊点击接 _goto_rag_maintenance（跨页可见任务进行中/
+    # 失败，同属组合根桥接既定模式，胶囊本体在 status_chips）
+    "ui/app/main_window.py": 646,
     # 首启向导主体（spec_onboarding T4–T6 三段体检 + T9 一键修复接线）。
     # 546 为复核修复后实测值（EnvCheckWorker 引用 GC 窗口修复 + 深链协调器
     # 整只重建防端口倒退）；三段渲染/协调器/预热接线为单一对话框内聚职责，
@@ -721,7 +724,11 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 374 → 380：文档状态页空态「开始检查」接线——check_requested 接 refresh_all，
     # 走与「刷新状态」相同的串行检查；_run_script 返回是否已启动，入口被拦时
     # 就地撤回检查态（页签本体改动在 rule_doc/audit_tab.py）
-    "ui/maintenance/rule_doc_panel.py": 380,
+    # 380 → 393：脚本结束信号接线——_on_finished 按结局四类（成功/提醒/失败/取消）
+    # 给结论、结果条数据下沉 rule_doc/script_feedback、下一步意图经 host_action_requested
+    # 上行宿主、cancel_script/running_task 供日志头部「取消」、页签角标「提案工作台（N）」；
+    # 结局判定与结果文案本体在 maintenance_task_state / script_feedback
+    "ui/maintenance/rule_doc_panel.py": 393,
     # 953 → 781：清单/编辑构建与纯渲染拆入 refinement_list_pane / refinement_editor_pane
     # （审计 G4 切片 4.3；字段 34 → 12，方法数经 property 桥说明见 CLASS_BUDGETS 注释）
     # 790 → 806：构造加 focus_query 参数与 _apply_focus_query 定位（P1-1 审计
@@ -1032,7 +1039,7 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 「去更新武将数据」/「查看说明」两类并经 hero_update_requested 交主窗口桥接，
     # 说明正文 _TIMELINE_HELP 与 _show_timeline_help 在本面板），及 5 个维护对象
     # 面板操作行注入「重建语料」（随语料状态显隐、执行期间禁用）
-    "ui/maintenance/rag_maintenance_panel.py": 740,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）
+    "ui/maintenance/rag_maintenance_panel.py": 730,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）；740 → 726：任务状态中枢接线（进度 / 取消 / 结局收尾 / 结果条 / 横幅收成一行摘要）的同时，语料查看器、时间轴说明、执行轨迹日志、友好名、状态摘要下沉 corpus_meta_viewer / rule_doc_ops_log / maintenance_task_state / maintenance_todo_badges（补反馈与闭环）；726 → 730：取消收尾如实说明停在哪——主窗口提示带完成/剩余数量与索引是否改动（取消说明本体在 maintenance_task_state，面板只多取一次 cancel_note 与两行注释）
     # 首次入册（实测 505 越过 500 绊线）：公告检查失败的收尾不再用空占位 diff 覆盖上次
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处

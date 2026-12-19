@@ -70,6 +70,14 @@ class Retriever:
     @property
     def collection(self):
         if self._collection is None:
+            # 构建标记在 = 上次写入阶段被中断，库里的条数不可信：与指纹错配同样
+            # 宁可拒绝服务，由 rag_prompt 降级为无 RAG
+            from src.rag.index_build_marker import building_since
+            since = building_since()
+            if since:
+                raise RuntimeError(
+                    f'向量索引重建未完成（{since} 起中断），已停止检索；'
+                    '请在「知识库维护」重建向量索引')
             import chromadb
             client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
             coll = client.get_collection('mjs_rag_v1')

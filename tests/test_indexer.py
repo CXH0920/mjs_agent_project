@@ -305,6 +305,8 @@ def test_build_index_aborts_when_rmtree_fails(monkeypatch, tmp_path) -> None:
     with pytest.raises(RuntimeError, match="删除失败"):
         indexer.build_index(rebuild=True)
     assert not collection.added  # 中止：未写入任何块
+    # 标记先于删除创建并保留：rmtree 中途失败可能已删掉一部分旧索引
+    assert indexer.index_build_marker.building_since() is not None
 
 
 def test_build_index_proceeds_when_chroma_dir_absent(monkeypatch, tmp_path) -> None:
@@ -351,6 +353,7 @@ def test_build_index_incremental_aborts_without_fingerprint(monkeypatch, tmp_pat
     with pytest.raises(RuntimeError, match="缺少编码器指纹"):
         indexer.build_index(rebuild=False)
     assert not collection.added and not collection.updated  # 中止：零写入
+    assert indexer.index_build_marker.building_since() is None  # 尚未动库：不留假「未完成」
 
 
 def test_build_index_incremental_aborts_on_fingerprint_mismatch(monkeypatch, tmp_path) -> None:
@@ -403,3 +406,27 @@ def test_build_index_fails_when_stored_count_mismatch(monkeypatch, tmp_path) -> 
 
     with pytest.raises(RuntimeError, match="条数不一致"):
         indexer.build_index(rebuild=True)
+    # 标记保留：写入阶段被中断的索引不能被新鲜度判成「最新」
+    assert indexer.index_build_marker.building_since() is not None
+
+
+def test_build_index_holds_marker_while_writing_and_clears_after_check(monkeypatch, tmp_path) -> None:
+    """标记覆盖整个写入阶段；条数核对通过才清除（期间被杀即留下标记）。"""
+    _patch_corpus(monkeypatch, tmp_path)
+    collection = _FakeCollection()
+    seen: list = []
+    real_add = collection.add
+
+    def add_spying(*args, **kwargs):
+        seen.append(indexer.index_build_marker.building_since())
+        real_add(*args, **kwargs)
+
+    collection.add = add_spying
+    _patch_heavy_deps(monkeypatch, _FakeClient(collection))
+    (tmp_path / "chroma").mkdir()  # 旧索引目录存在，走整目录删除分支
+
+    total, _ = indexer.build_index(rebuild=True)
+
+    assert total == 2
+    assert seen and all(seen)  # 写入期间标记在
+    assert indexer.index_build_marker.building_since() is None  # 成功后清除

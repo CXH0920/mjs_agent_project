@@ -1,29 +1,27 @@
 # -*- coding: utf-8 -*-
 """元规则维护·提案工作台页签（propose，第二轮第 15 批审查拆分）。
 
-从 RuleDocPanel 拆出：提案清单/详情/逐条确认收敛到本页签，ProposalDetailDialog
-随迁，ProposalItemConfirmDialog 与变更原文渲染在同包的 proposal_confirm_dialog /
+从 RuleDocPanel 拆出：提案清单与逐条审阅收敛到本页签，审阅窗口
+（ProposalItemConfirmDialog）与证据渲染在同包的 proposal_confirm_dialog /
 proposal_evidence。提案的生成与合入脚本由宿主执行：「分诊并起草」先确认有可用的
 API 档案再发 generate_requested，「合入已确认提案」校验选择并确认后发
-apply_requested(path)；脚本完成由宿主回调本页签刷新。
+apply_requested(path)；脚本完成由宿主回调本页签刷新，结局经 show_result 落成
+页内结果条。
 
 分诊生成的提案按变更粒度展示：顶部汇总条给出「N 条变更：X 条无需动母本，Y 条
-建议处理」，需处理条目排前、无需动母本的沉底且不计入待确认；详情对话框的
+建议处理」，需处理条目排前、无需动母本的沉底且不计入待确认；审阅窗口的
 「变更原文」页签展示该条判定所依据的技能新旧全文。
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QComboBox,
-    QDialog,
-    QFormLayout,
     QFrame,
     QHBoxLayout,
     QHeaderView,
@@ -32,8 +30,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
-    QTabWidget,
-    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -42,10 +38,10 @@ from src.business.rag import rule_doc_triage_service as triage
 from src.config.profiles import has_available_api_profile
 from src.ui.configuration.settings_dialog import SettingsDialog
 from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
-from src.ui.maintenance.rule_doc.proposal_evidence import build_evidence_html
-from src.ui.shared.rich_diff import build_diff_rows, rows_to_html
+from src.ui.maintenance.rule_doc.script_feedback import OPEN_API_CONFIG
+from src.ui.maintenance.script_result_bar import ScriptResultBar
 from src.ui.shared.style import MUTED_TEXT, ROLE_SECONDARY, TONE_INFO, set_ui_role
-from src.ui.shared.widgets import DialogFooter, EmptyState, show_toast
+from src.ui.shared.widgets import EmptyState, show_toast
 
 logger = logging.getLogger(__name__)
 
@@ -66,97 +62,12 @@ def _type_label(item: dict) -> str:
     return rds.PROPOSAL_TYPE_LABELS.get(item.get("type", ""), item.get("type", ""))
 
 
-class ProposalDetailDialog(QDialog):
-    """提案项详情（只读）：变更原文对照 + Git 风格差异对比（复用 rich_diff）+ 文档上下文。"""
-
-    def __init__(self, root: Path, item: dict, parent=None, change: dict | None = None):
-        super().__init__(parent)
-        self._root = root
-        self._item = item
-        self._change = change
-        self.setWindowTitle("提案项详情 %s" % item.get("id", ""))
-        self.setMinimumSize(860, 560)
-        self._setup_ui()
-
-    def _doc_path(self) -> Path:
-        return self._root / "docs" / "元规则整理-完整版.md"
-
-    def _setup_ui(self) -> None:
-        item = self._item
-        layout = QVBoxLayout(self)
-        meta = QLabel("类型：%s · 目标：%s · 状态：%s" % (
-            _type_label(item), item.get("target", "-"),
-            _STATUS_LABELS.get(item.get("status", "pending"), item.get("status", "pending"))))
-        meta.setObjectName("metaText")
-        layout.addWidget(meta)
-        form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
-        form.addRow("来源:", QLabel(item.get("source") or "—"))
-        form.addRow("依据:", QLabel(item.get("basis") or "—"))
-        form.addRow("理由:", QLabel(item.get("rationale") or "—"))
-        layout.addLayout(form)
-
-        self._tabs = QTabWidget()
-        # 变更原文：大模型判定所依据的技能新旧全文（旧版提案没有分诊信息时给出占位说明）
-        self._evidence_browser = QTextBrowser()
-        self._evidence_browser.setHtml(
-            build_evidence_html(self._change) if self._change
-            else "<p>（无变更原文：该提案不是由分诊生成）</p>")
-        self._diff_browser = QTextBrowser()
-        self._diff_browser.setHtml(self._build_diff_html())
-        self._context_browser = QTextBrowser()
-        context = rds.doc_section_context(self._doc_path(), item.get("target", ""))
-        self._context_browser.setPlainText(context or "（未找到目标位置上下文）")
-        self._tabs.addTab(self._evidence_browser, "变更原文")
-        self._tabs.addTab(self._diff_browser, "差异对比")
-        self._tabs.addTab(self._context_browser, "文档上下文")
-        layout.addWidget(self._tabs, 1)
-
-        footer = DialogFooter(accept_text="关闭", cancel_text="", show_cancel=False)
-        footer.accepted.connect(self.accept)
-        layout.addWidget(footer)
-
-    def _build_diff_html(self) -> str:
-        """按类型构造 diff：修订类用文档当前行 vs 建议文本；新增类整行绿增。"""
-        item = self._item
-        ptype = item.get("type", "")
-        if ptype == rds.NONE_TYPE:
-            return "<p>分诊判定：该变更不涉及 T0 语义，无需动母本。</p>"
-        if ptype == rds.FAILED_TYPE:
-            return "<p>该变更未能完成大模型判定：请在「确认」中改判类型，或驳回。</p>"
-        official = (item.get("edited_text") or item.get("suggested_text") or "").strip()
-        target_is_faq = bool(re.match(r"faq_\d+", str(item.get("target", ""))))
-        if ptype == "faq_revise" or (ptype == rds.GUIDE_TYPE and target_is_faq):
-            local = rds.doc_target_line(self._doc_path(), item)
-            if local is None:
-                local = "（未找到目标行：文档可能已变化）"
-            elif ptype == "faq_revise" and local.startswith("|"):
-                # 与脚本实合入共用同一替换规则（#A7）
-                official = rds.build_faq_revise_row(local, official)
-            return rows_to_html(build_diff_rows(local, official))
-        if ptype == rds.GUIDE_TYPE:
-            # 修订指引不自动合入：给出定位说明与建议内容，由人工按修订流程落地
-            return ("<p>需人工修订小节 %s 内的既有条目（不会自动合入）。请对照「文档上下文」定位，"
-                    "建议改为：</p>%s" % (item.get("target", "?"), rows_to_html(
-                        build_diff_rows("（请在文档上下文中找到需修订的原行）", official))))
-        if ptype == "row_revise":
-            local = rds.doc_target_line(self._doc_path(), item)
-            if local is None:
-                local = "（未找到目标行：old_text 不匹配，文档可能已变化）"
-            return rows_to_html(build_diff_rows(local, official))
-        # 新增类（faq_new / term_new / section_new）
-        if ptype == "section_new":
-            hint = "（新增小节，将追加到第 %s 章末尾）" % item.get("target", "?")
-        else:
-            hint = "（新增内容，当前文档无对应行）"
-        return rows_to_html(build_diff_rows(hint, official))
-
-
 class ProposalTab(QWidget):
     """「提案工作台」页签：分诊汇总 + 提案清单 + 逐条确认（B3）。"""
 
     generate_requested = Signal()  # 请求宿主执行 propose_rule_changes.py
     apply_requested = Signal(str)  # 请求宿主执行 apply_rule_proposal.py（提案路径）
+    next_step_requested = Signal(str)  # 结果条「下一步」意图键（见 rule_doc/script_feedback）
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
@@ -164,6 +75,7 @@ class ProposalTab(QWidget):
         self._current_proposal_path = ""
         self._proposal_pending = 0
         self._mergeable = 0  # 当前批次可合入条数（见 _sync_apply_button）
+        self._busy = False  # 有脚本在跑：脚本入口置灰（见 set_busy）
         # 当前展示的条目（已按"需处理在前、无需动母本沉底"排序）与其所属提案全文
         self._items: list[dict] = []
         self._proposal: dict = {}
@@ -181,6 +93,10 @@ class ProposalTab(QWidget):
         card = QFrame()
         card.setObjectName("panelCardSurface")
         layout = QVBoxLayout(card)
+        # 脚本结果条：分诊/合入结束后的一条结论 + 至多一个下一步，保留到下一次操作
+        self._result_bar = ScriptResultBar(self)
+        self._result_bar.action_requested.connect(self._on_result_action)
+        layout.addWidget(self._result_bar)
         top = QHBoxLayout()
         top.addWidget(QLabel("提案工作台"))
         self._combo = QComboBox()
@@ -195,7 +111,7 @@ class ProposalTab(QWidget):
         self._apply_button = QPushButton("合入已确认提案（0）")
         self._apply_button.setEnabled(False)  # 随可合入条数启停，见 _sync_apply_button
         self._apply_button.setToolTip(
-            "只合入状态为「已确认/已修订」且会落到文档的条目；请先在「确认」中通过至少一条草案")
+            "只合入状态为「已确认/已修订」且会落到文档的条目；请先在「审阅」中通过至少一条草案")
         self._apply_button.clicked.connect(self._apply)
         top.addWidget(self._apply_button)
         layout.addLayout(top)
@@ -214,6 +130,7 @@ class ProposalTab(QWidget):
         self._table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self._table.setShowGrid(False)
         self._table.verticalHeader().setVisible(False)
+        self._table.cellDoubleClicked.connect(lambda row, _column: self._open_confirm_dialog(row))
         layout.addWidget(self._table)
         self._empty_label = EmptyState("暂无提案", "可点击「分诊并起草」生成。")
         layout.addWidget(self._empty_label)
@@ -294,20 +211,11 @@ class ProposalTab(QWidget):
                       str(it.get("suggested_text", ""))[:80], status_text)
             for col, v in enumerate(values):
                 self._table.setItem(row, col, _readonly_item(str(v), muted))
-            # 操作列：[查看]（详情 diff）+ [确认]（确认对话框）
-            actions = QWidget()
-            actions_layout = QHBoxLayout(actions)
-            actions_layout.setContentsMargins(0, 0, 0, 0)
-            actions_layout.setSpacing(4)
-            view_button = QPushButton("查看")
-            set_ui_role(view_button, ROLE_SECONDARY)
-            view_button.clicked.connect(lambda _=False, idx=row: self._open_detail_dialog(idx))
-            actions_layout.addWidget(view_button)
-            confirm_button = QPushButton("确认")
-            set_ui_role(confirm_button, ROLE_SECONDARY)
-            confirm_button.clicked.connect(lambda _=False, idx=row: self._open_confirm_dialog(idx))
-            actions_layout.addWidget(confirm_button)
-            self._table.setCellWidget(row, 5, actions)
+            # 操作列：一个「审阅」入口（证据与决定在同一窗口）；双击整行等同
+            review_button = QPushButton("审阅")
+            set_ui_role(review_button, ROLE_SECONDARY)
+            review_button.clicked.connect(lambda _=False, idx=row: self._open_confirm_dialog(idx))
+            self._table.setCellWidget(row, 5, review_button)
             if muted:
                 continue  # 判定记录只供复核，不进入待确认/已确认/已驳回统计
             if status == "pending":
@@ -333,50 +241,90 @@ class ProposalTab(QWidget):
         self._current_proposal_path = ""
         self._sync_apply_button()
 
-    def _sync_apply_button(self) -> None:
+    def show_result(self, result) -> None:
+        """渲染宿主给的结果条四元组（见 script_feedback）；None 隐藏。"""
+        self._result_bar.show_result(result)
+
+    def _on_result_action(self, key: str) -> None:
+        """结果条「下一步」：打开 API 配置本页签就能做（与「分诊并起草」的引导同一入口），其余交宿主。"""
+        if key == OPEN_API_CONFIG:
+            SettingsDialog(parent=self.window()).exec()
+        else:
+            self.next_step_requested.emit(key)
+
+    def set_busy(self, busy: bool, running: str = "") -> None:
+        """宿主有脚本在跑：脚本入口置灰并写明在跑什么（running 为运行中的命令行）。
+
+        按钮启用由页签按提案状态实时重算，外壳强禁会被覆盖——此前表现为
+        「看着能点、点了才弹已有任务运行中」；页签记下忙碌态后重算会尊重它。
+        """
+        self._busy = busy
+        self._generate_button.setEnabled(not busy)
+        self._generate_button.setText(
+            "分诊中…" if "propose_rule_changes" in running else "分诊并起草")
+        self._sync_apply_button("apply_rule_proposal" in running)
+
+    def _sync_apply_button(self, merging: bool = False) -> None:
         """合入按钮随可合入条数启停：没有已确认的可落盘条目时，点下去只会空跑一次脚本。"""
         # 与合入器同口径：status=approved/revised，且不是只审阅、不落文档的类型
         self._mergeable = sum(
             1 for it in self._items
             if it.get("status") in ("approved", "revised") and it.get("type") not in rds.NON_MERGE_TYPES)
-        self._apply_button.setText("合入已确认提案（%d）" % self._mergeable)
-        self._apply_button.setEnabled(self._mergeable > 0)
+        self._apply_button.setText(
+            "合入中…" if merging else "合入已确认提案（%d）" % self._mergeable)
+        self._apply_button.setEnabled(self._mergeable > 0 and not self._busy)
 
     def _item_at(self, row: int) -> dict | None:
         """表格行 → 条目；行号越界返回 None。"""
         return self._items[row] if 0 <= row < len(self._items) else None
 
-    def _open_detail_dialog(self, row: int) -> None:
-        """打开提案项详情（变更原文 + 差异对比 + 文档上下文，只读）。"""
-        item = self._item_at(row)
-        if item is None:
-            return
-        change = next((c for c in self._proposal.get("changes", [])
-                       if c.get("cid") == item.get("change_id")), None)
-        dialog = ProposalDetailDialog(self._root, item, self, change)
-        dialog.exec()
-
     def _open_confirm_dialog(self, row: int) -> None:
-        """B3：打开逐条确认对话框，确认结果写回提案 JSON。"""
+        """打开审阅窗口（左证据右决定），决定写回提案 JSON。
+
+        连续审阅：从本行起，做完一条自动进入其后下一条待处理条目（无需动母本的
+        判定记录不算待办），窗口不关；全部处理完或中途关闭即结束。
+        """
         item = self._item_at(row)
         if item is None or not self._current_proposal_path:
             return
+        changes = {c.get("cid"): c for c in self._proposal.get("changes", [])}
+        queue = [row] + [r for r in range(row + 1, len(self._items))
+                         if self._items[r].get("status", "pending") == "pending"
+                         and self._items[r].get("type") != rds.NONE_TYPE]
+        decided: list[str] = []
+        current = row
+
+        def _decide(status: str, edited_text: str | None, reclassified: tuple | None):
+            """落盘当前条目的决定；返回下一条 (item, change, position)，没有下一条返回 None，
+            写盘失败返回 False（窗口留在当前条目，可重试或关闭）。"""
+            nonlocal current
+            try:
+                rds.update_proposal_item(
+                    self._root, self._current_proposal_path, self._items[current]["id"],
+                    status, edited_text, *(reclassified or (None, None)))
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "保存失败", str(exc))
+                return False
+            decided.append(status)
+            rest = queue[queue.index(current) + 1:]
+            if not rest:
+                return None
+            current = rest[0]
+            return (self._items[current], changes.get(self._items[current].get("change_id")),
+                    (queue.index(current) + 1, len(queue)))
+
         dialog = ProposalItemConfirmDialog(
-            item, self, self._root / "docs" / "元规则整理-完整版.md")
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        status, edited_text = dialog.choice()
-        new_type, new_target = dialog.reclassified() or (None, None)
-        try:
-            rds.update_proposal_item(
-                self._root, self._current_proposal_path, item["id"], status, edited_text,
-                new_type, new_target)
-        except (OSError, ValueError) as exc:
-            QMessageBox.critical(self, "保存失败", str(exc))
-            return
+            item, self, self._root / "docs" / "元规则整理-完整版.md",
+            change=changes.get(item.get("change_id")), on_decide=_decide,
+            position=(1, len(queue)))
+        dialog.exec()
+        if not decided:
+            return  # 未做任何决定（直接关闭）：不刷新、不提示
         self.load_detail()
         self.refresh_proposals()
-        show_toast(self, "已确认：%s" % _STATUS_LABELS.get(status, status))
+        show_toast(self, "已审阅 %d 条：通过 %d · 驳回 %d" % (
+            len(decided), sum(s != "rejected" for s in decided),
+            sum(s == "rejected" for s in decided)))
 
     # ---------------------------------------------------------------
     # 生成 / 合入（脚本由宿主执行）

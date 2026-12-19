@@ -509,6 +509,10 @@ class MainWindow(QMainWindow):
         self._status_chips = StatusChips()
         self._status_chips.emulator_config_requested.connect(self._dialogs.open_emulator_config)
         self._status_chips.poll_resume_requested.connect(self._poll_coordinator.resume_from_idle_pause)
+        # 知识库长任务胶囊：状态经信号回状态栏，点击回维护页（胶囊本体在 status_chips）
+        if hasattr(self, "_rag_maintenance"):
+            self._rag_maintenance.task_state_changed.connect(self._status_chips.set_maintenance_state)
+        self._status_chips.maintenance_clicked.connect(self._goto_rag_maintenance)
         bar.addPermanentWidget(self._status_chips)
         # 数据新鲜度芯片：自足小部件（服务注入订阅刷新），动作经信号回采集入口
         self._freshness_chip = DataFreshnessChip(

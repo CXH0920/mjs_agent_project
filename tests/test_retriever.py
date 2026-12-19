@@ -175,3 +175,17 @@ def test_collection_accepts_matching_fingerprint(monkeypatch, tmp_path):
     assert retriever.collection is coll
     assert retriever.collection is coll
     assert calls == ["mjs_rag_v1"]  # 第二次命中缓存，未重连
+
+
+def test_collection_rejects_unfinished_index(monkeypatch, tmp_path):
+    """写入阶段被中断（构建标记在）：与指纹错配同样拒绝服务，不查条数不可信的库。"""
+    from src.rag import index_build_marker as marker
+
+    _patch_chroma(monkeypatch, tmp_path, metadata={"encoder_fingerprint": "onnx:testfp"})
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:testfp")
+    marker.marker_path().parent.mkdir(parents=True, exist_ok=True)
+    marker.marker_path().write_text("2026-12-19 14:02:00", encoding="utf-8")
+    retriever = Retriever()
+    with pytest.raises(RuntimeError, match="重建未完成") as excinfo:
+        retriever.collection
+    assert "2026-12-19 14:02:00" in str(excinfo.value)

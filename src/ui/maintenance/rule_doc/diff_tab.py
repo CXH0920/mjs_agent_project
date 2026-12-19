@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 from src.business.maintenance.rule_doc_ops_service import save_confirmed_diffs, validate_confirmed_row
 from src.business.rag import rule_doc_service as rds
+from src.ui.maintenance.script_result_bar import ScriptResultBar
 from src.ui.shared.rich_diff import build_diff_rows, rows_to_html
 from src.ui.shared.style import ROLE_SECONDARY, set_ui_role
 from src.ui.shared.widgets import DialogFooter, EmptyState
@@ -125,11 +126,14 @@ class DiffTab(QWidget):
     """「数据段差异」页签：差异预览（勾选 + 确认值）+ 一键应用（B2）。"""
 
     apply_requested = Signal(object)  # 确认清单 Path：请求宿主执行 --apply-json
+    next_step_requested = Signal(str)  # 结果条「下一步」意图键（见 rule_doc/script_feedback）
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
         self._root = root
         self._diffs: list[dict] = []
+        self._busy = False  # 有脚本在跑：「应用」置灰（见 set_busy）
+        self._applying = False  # 在跑的正是应用差异：按钮写「应用中…」
         self._build_ui()
 
     @property
@@ -144,6 +148,10 @@ class DiffTab(QWidget):
         card = QFrame()
         card.setObjectName("panelCardSurface")
         layout = QVBoxLayout(card)
+        # 脚本结果条：应用结束后的一条结论 + 至多一个下一步，保留到下一次操作
+        self._result_bar = ScriptResultBar(self)
+        self._result_bar.action_requested.connect(self.next_step_requested.emit)
+        layout.addWidget(self._result_bar)
         top = QHBoxLayout()
         top.addWidget(QLabel("数据段差异（sync_rule_stats）"))
         top.addStretch(1)
@@ -247,8 +255,23 @@ class DiffTab(QWidget):
             "全自动 %d · 候选 %d · 校验点 %d ｜ 已勾选 %d 项可应用"
             % (counts["full"], counts["candidate"], counts["checkpoint"], checked))
         self._apply_button.setText(
+            "应用中…" if self._applying else
             "应用已确认差异（%d）" % checked if checked else "应用已确认差异")
-        self._apply_button.setEnabled(checked > 0)
+        self._apply_button.setEnabled(checked > 0 and not self._busy)
+
+    def show_result(self, result) -> None:
+        """渲染宿主给的结果条四元组（见 script_feedback）；None 隐藏。"""
+        self._result_bar.show_result(result)
+
+    def set_busy(self, busy: bool, running: str = "") -> None:
+        """宿主有脚本在跑：「应用」置灰并写明在跑什么（启用重算见 _refresh_summary）。
+
+        running 为运行中的命令行：随后的 --json 刷新差异与 --apply-json 是同一脚本，
+        按 --apply-json 区分，刷新期间不显示「应用中…」。
+        """
+        self._busy = busy
+        self._applying = busy and "--apply-json" in running
+        self._refresh_summary()
 
     # ---------------------------------------------------------------
     # 应用差异（B2）

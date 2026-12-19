@@ -11,6 +11,18 @@ import json
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication, QDialog
+from src.ui.maintenance.rule_doc.script_feedback import (
+    APPLY_FAILURE_NOTES,
+    APPLY_JSON_FAILURE_NOTES,
+    APPLY_NOTICE_CODE,
+    APPLY_NOTICE_NOTE,
+    GENERATE_FAILURE_NOTES,
+    GOTO_DIFF,
+    REBUILD_RULE_CORPUS,
+    REFRESH,
+    SYNC_INDEX,
+    VIEW_LOG,
+)
 from src.ui.maintenance.rule_doc_panel import RuleDocPanel
 
 
@@ -80,7 +92,7 @@ def test_to_proposal_updates_combo(tmp_path):
 
 
 def test_sync_sentinel_exit_code(tmp_path):
-    """sync_rule_stats 退出码 1 = 检测到差异（哨兵），不显示执行失败。"""
+    """sync_rule_stats 退出码 1 = 检测到差异（哨兵），不显示执行失败；退出码不面向用户。"""
     _app()
     root = _make_root(tmp_path)
     panel = RuleDocPanel(root)
@@ -89,13 +101,15 @@ def test_sync_sentinel_exit_code(tmp_path):
     panel._on_finished(1, None, lambda: called.append(True),
                        sentinel_codes={1}, sentinel_note="检测到差异，见差异表")
     text = panel._last_output()
-    assert "⚠ 执行完成（退出码 1：检测到差异，见差异表）" in text
-    assert "✘" not in text
+    assert "⚠ 执行完成：检测到差异，见差异表" in text
+    assert "✘" not in text and "退出码" not in text
     assert called == [True]
+    assert panel._last_outcome == "notice"
     # 未声明哨兵时，非零退出码仍按失败显示
     panel._clear_script_output()
     panel._on_finished(1, None, lambda: None)
-    assert "✘ 执行失败（退出码 1）" in panel._last_output()
+    assert "✘ 执行失败" in panel._last_output()
+    assert panel._last_outcome == "failure"
 
 
 def test_initial_status_prompt(tmp_path):
@@ -284,7 +298,7 @@ def test_collect_confirmed_rows_rejects_invalid(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_proposal_table_renders_b3(tmp_path):
-    """B3：6 列表格、状态中文、统计、每行确认按钮。"""
+    """B3：6 列表格、状态中文、统计、每行「审阅」按钮。"""
     _app()
     root = _make_root(tmp_path)
     panel = RuleDocPanel(root)
@@ -294,44 +308,65 @@ def test_proposal_table_renders_b3(tmp_path):
     assert panel._proposal_tab._table.item(0, 4).text() == "已确认"
     assert panel._proposal_tab._table.item(0, 1).text() == "新增FAQ"
     from PySide6.QtWidgets import QPushButton
-    actions = panel._proposal_tab._table.cellWidget(0, 5)
-    assert [b.text() for b in actions.findChildren(QPushButton)] == ["查看", "确认"]
+    review = panel._proposal_tab._table.cellWidget(0, 5)
+    assert isinstance(review, QPushButton) and review.text() == "审阅"
     assert "待确认 0 · 已确认 1 · 已驳回 0" in panel._proposal_tab._summary_label.text()
 
 
-def test_proposal_actions_two_buttons(tmp_path):
-    """提案操作列：查看 + 确认 两个按钮并存。"""
+def test_proposal_actions_single_review_button(tmp_path, monkeypatch):
+    """提案操作列只有「审阅」一个入口（证据与决定同窗，取代「查看」+「确认」两个弹窗）；双击整行等同。"""
     _app()
-    root = _make_root(tmp_path)
-    panel = RuleDocPanel(root)
-    from PySide6.QtWidgets import QPushButton
-    actions = panel._proposal_tab._table.cellWidget(0, 5)
-    buttons = [b.text() for b in actions.findChildren(QPushButton)]
-    assert buttons == ["查看", "确认"]
+    panel = RuleDocPanel(_make_root(tmp_path))
+    opened: list[int] = []
+    monkeypatch.setattr(panel._proposal_tab, "_open_confirm_dialog", opened.append)
+    panel._proposal_tab._table.cellWidget(0, 5).click()
+    panel._proposal_tab._table.cellDoubleClicked.emit(0, 2)
+    assert opened == [0, 0]
 
 
-def test_proposal_detail_dialog_diff(tmp_path):
-    """查看详情：faq_revise 显示 Git 风格 diff（红删 + 绿增）+ 文档上下文。"""
+def test_review_dialog_shows_diff_and_highlighted_context(tmp_path):
+    """审阅窗口左侧证据：faq_revise 显示 Git 风格 diff（红删 + 绿增），文档上下文高亮目标行。"""
     _app()
     root = _make_root(tmp_path)
     # 覆盖文档与提案：faq_revise，31 个技能 → 32 个技能
     doc = root / "docs" / "元规则整理-完整版.md"
     doc.write_text("### 5.2 武将类裁定（15 条）\n"
                    "| # | 裁定 | 来源 |\n|---|---|---|\n"
-                   "| 61 | 限定技=本局限1次，描述以\"限定，\"开头（31个技能） | 数据统计 |\n",
+                   "| 61 | 限定技=本局限1次，描述以\"限定，\"开头（31个技能） | 数据统计 |\n"
+                   "| 62 | 另一条裁定 | 数据统计 |\n",
                    encoding="utf-8")
-    from src.ui.maintenance.rule_doc.proposal_tab import ProposalDetailDialog
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
     item = {"id": "P-01", "type": "faq_revise", "target": "faq_61",
             "suggested_text": "限定技=本局限1次，描述以\"限定，\"开头（32个技能）",
             "source": "公告", "basis": "官方公告", "rationale": "统计修订", "status": "pending"}
-    dialog = ProposalDetailDialog(root, item)
+    dialog = ProposalItemConfirmDialog(item, doc_path=doc)
+
+    assert [dialog._tabs.tabText(i) for i in range(dialog._tabs.count())] == [
+        "变更原文", "差异对比", "文档上下文"]
     diff_text = dialog._diff_browser.toPlainText()
     assert "-" in diff_text and "+" in diff_text  # 红删绿增标记
     assert "31" in diff_text and "32" in diff_text
-    context_text = dialog._context_browser.toPlainText()
-    assert "| 61 |" in context_text
-    assert "### 5.2" in context_text
+    context = dialog._context_browser
+    assert "| 61 |" in context.toPlainText() and "### 5.2" in context.toPlainText()
+    # 只高亮目标行（FAQ 61），不连带相邻行：按文本块的底色逐块核对
+    blocks, block = [], context.document().firstBlock()
+    while block.isValid():
+        blocks.append(block)
+        block = block.next()
+    marked = [b.text() for b in blocks
+              if b.blockFormat().background().color().name().lower() == "#fff3cd"]
+    assert marked == ["| 61 | 限定技=本局限1次，描述以\"限定，\"开头（31个技能） | 数据统计 |"]
+    # 判定理由可能很长：换行显示，不再被单行截断
+    assert dialog._rationale_label.wordWrap() and dialog._rationale_label.text() == "统计修订"
+    assert dialog._meta_label.text() == "类型：修订FAQ · 目标：faq_61"
     dialog.close()
+
+    # 目标是章节时，标题行显示章节号加标题
+    draft = ProposalItemConfirmDialog(
+        {"id": "P-02", "type": "faq_new", "target": "5.2", "suggested_text": "新裁定"}, doc_path=doc)
+    assert "目标：5.2 武将类裁定（15 条）" in draft._meta_label.text()
+    draft.close()
 
 
 def test_diff_table_readonly_columns(tmp_path):
@@ -797,6 +832,21 @@ def test_triage_summary_bar_and_none_sinks_to_bottom(tmp_path):
     assert [it["id"] for it in data["items"]] == ["P-01", "P-02", "P-03"]
 
 
+def test_tab_title_carries_pending_count(tmp_path):
+    """页签角标：有待处理条目时「提案工作台（N）」，处理完恢复「提案工作台」。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    assert panel._tabs.tabText(2) == "提案工作台"  # 旧提案那条已确认，不计
+    path = _triage_proposal(root)
+    panel.refresh()
+    assert panel._tabs.tabText(2) == "提案工作台（2）"
+    from src.business.rag import rule_doc_service as rds
+    rds.update_proposal_item(root, str(path), "P-02", "rejected")
+    panel.refresh()
+    assert panel._tabs.tabText(2) == "提案工作台（1）"
+
+
 def test_legacy_proposal_hides_triage_summary(tmp_path):
     _app()
     root = _make_root(tmp_path)
@@ -839,7 +889,8 @@ def test_generate_without_api_profile_guides_to_settings(tmp_path, monkeypatch):
 
 
 def test_panel_runs_triage_with_llm_and_maps_exit_codes(tmp_path, monkeypatch):
-    """「分诊并起草」不再硬编码 --no-llm；通道不可用(3)与前置校验未过(2)有定制提示。"""
+    """「分诊并起草」不再硬编码 --no-llm；无基线(1)与通道不可用(3)有定制提示；
+    合入的未写入(1) / 前置校验未过(2) / 回滚失败(3)各有定制提示。"""
     from PySide6.QtWidgets import QMessageBox
 
     _app()
@@ -852,9 +903,12 @@ def test_panel_runs_triage_with_llm_and_maps_exit_codes(tmp_path, monkeypatch):
     panel._proposal_tab._generate()
     panel._proposal_tab._apply()
     assert runs[0][0] == ["propose_rule_changes.py"]
-    assert set(runs[0][1]["failure_codes"]) == {3} and "API 配置" in runs[0][1]["failure_codes"][3]
+    assert set(runs[0][1]["failure_codes"]) == {1, 3} and "API 配置" in runs[0][1]["failure_codes"][3]
     assert runs[1][0][:2] == ["apply_rule_proposal.py", "--proposal"]
-    assert set(runs[1][1]["failure_codes"]) == {2} and "数据段差异" in runs[1][1]["failure_codes"][2]
+    assert set(runs[1][1]["failure_codes"]) == {1, 2, 3} and "数据段差异" in runs[1][1]["failure_codes"][2]
+    assert "人工核对" in runs[1][1]["failure_codes"][3]  # 回滚失败：文档停在已合入状态
+    # 「文档已合入但语料重建失败」不是失败：按「完成但需留意」收尾
+    assert runs[1][1]["sentinel_codes"] == {4} and "语料重建失败" in runs[1][1]["sentinel_note"]
 
 
 def _write_proposal(root: Path, proposal_id: str, items: list[dict], *, merged: bool = False) -> None:
@@ -990,17 +1044,15 @@ def test_confirm_none_item_with_reclassification_writes_type_and_target(tmp_path
     tab = panel._proposal_tab
 
     class _StubDialog:
-        def __init__(self, item, parent=None, doc_path=None):
-            self.item = item
+        """审阅窗口替身：替用户做一次「改判为新增 FAQ 并写入裁定」的决定（走连续审阅回调）。"""
+
+        def __init__(self, item, parent=None, doc_path=None, *,
+                     change=None, on_decide=None, position=None):
+            self.item, self.on_decide, self.position = item, on_decide, position
 
         def exec(self):
+            self.on_decide("approved", "人工补写的裁定", ("faq_new", "5.2"))
             return QDialog.DialogCode.Accepted
-
-        def choice(self):
-            return "approved", "人工补写的裁定"
-
-        def reclassified(self):
-            return "faq_new", "5.2"
 
     monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.ProposalItemConfirmDialog", _StubDialog)
     monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast", lambda *a, **k: None)
@@ -1009,6 +1061,121 @@ def test_confirm_none_item_with_reclassification_writes_type_and_target(tmp_path
     assert (item["type"], item["target"], item["status"], item["edited_text"]) == (
         "faq_new", "5.2", "approved", "人工补写的裁定")
     assert tab._table.item(2, 1).text() == "新增FAQ"
+
+
+def test_review_session_queues_following_pending_items(tmp_path, monkeypatch):
+    """连续审阅：从本行起把其后的待处理条目排成队列（无需动母本的判定记录不算待办），
+    每条决定即时落盘，结束后刷新清单并提示审阅了几条。"""
+    _app()
+    root = _make_root(tmp_path)
+    path = _triage_proposal(root)
+    _write_faq_doc(root)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab  # 展示顺序：P-02 修订指引、P-03 新增FAQ、P-01 无需动母本（沉底）
+    sessions: list[list] = []
+
+    class _AutoReview:
+        """自动审阅：第一条通过、其余驳回，记录回调给出的 (条目, 位置)。"""
+
+        def __init__(self, item, parent=None, doc_path=None, *,
+                     change=None, on_decide=None, position=None):
+            visited = [(item["id"], position, change.get("cid") if change else None)]
+            nxt = on_decide("approved", None, None)
+            while nxt:
+                visited.append((nxt[0]["id"], nxt[2], nxt[1].get("cid") if nxt[1] else None))
+                nxt = on_decide("rejected", None, None)
+            sessions.append(visited)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.ProposalItemConfirmDialog", _AutoReview)
+    toasts: list[str] = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda parent, message, tone=None: toasts.append(message))
+
+    tab._open_confirm_dialog(0)  # 从 P-02 起：队列 = P-02、P-03
+
+    assert sessions == [[("P-02", (1, 2), "C-02"), ("P-03", (2, 2), "C-03")]]
+    statuses = {it["id"]: it["status"] for it in json.loads(path.read_text(encoding="utf-8"))["items"]}
+    assert statuses == {"P-01": "pending", "P-02": "approved", "P-03": "rejected"}
+    assert toasts == ["已审阅 2 条：通过 1 · 驳回 1"]
+    assert tab._table.item(0, 4).text() == "已确认"  # 清单已刷新
+    # 修订指引只审阅、不落文档：通过后也不计入可合入条数
+    assert tab._apply_button.text() == "合入已确认提案（0）"
+
+    tab._open_confirm_dialog(2)  # 从沉底的 P-01 起：其后没有待办，队列只有它自己
+
+    assert sessions[1] == [("P-01", (1, 1), "C-01")]
+
+
+def test_review_session_without_decision_leaves_everything_untouched(tmp_path, monkeypatch):
+    """打开审阅窗口后直接关闭：不写盘、不刷新、不弹「已审阅」。"""
+    _app()
+    root = _make_root(tmp_path)
+    path = _triage_proposal(root)
+    panel = RuleDocPanel(root)
+
+    class _Closed:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.ProposalItemConfirmDialog", _Closed)
+    toasts: list[str] = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda parent, message, tone=None: toasts.append(message))
+
+    panel._proposal_tab._open_confirm_dialog(0)
+
+    assert toasts == []
+    assert all(it["status"] == "pending" for it in json.loads(path.read_text(encoding="utf-8"))["items"])
+
+
+def test_review_session_save_failure_stays_on_current_item(tmp_path, monkeypatch):
+    """写盘失败：提示错误、窗口留在当前条目（不跳下一条），其余条目不受影响。"""
+    _app()
+    root = _make_root(tmp_path)
+    path = _triage_proposal(root)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    errors: list[str] = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.critical",
+                        lambda *a, **k: errors.append(a[2]))
+    from src.business.rag import rule_doc_service as rds
+    real_update = rds.update_proposal_item
+    calls = {"n": 0}
+
+    def _flaky(root_, proposal_path, item_id, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("文件被占用")
+        return real_update(root_, proposal_path, item_id, *args, **kwargs)
+
+    monkeypatch.setattr("src.business.rag.rule_doc_service.update_proposal_item", _flaky)
+    outcomes: list = []
+
+    class _Review:
+        def __init__(self, item, parent=None, doc_path=None, *,
+                     change=None, on_decide=None, position=None):
+            self.on_decide = on_decide
+
+        def exec(self):
+            outcomes.append(self.on_decide("approved", None, None))  # 第一次：写盘失败
+            outcomes.append(self.on_decide("approved", None, None))  # 重试成功 → 下一条
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.ProposalItemConfirmDialog", _Review)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast", lambda *a, **k: None)
+
+    tab._open_confirm_dialog(0)
+
+    assert errors == ["文件被占用"]
+    assert outcomes[0] is False and outcomes[1][0]["id"] == "P-03"
+    statuses = {it["id"]: it["status"] for it in json.loads(path.read_text(encoding="utf-8"))["items"]}
+    assert statuses["P-02"] == "approved" and statuses["P-03"] == "pending"
 
 
 def test_confirm_dialog_reclassify_from_none_requires_valid_target(tmp_path, monkeypatch):
@@ -1040,13 +1207,13 @@ def test_confirm_dialog_none_approval_needs_no_text(tmp_path):
     dialog = ProposalItemConfirmDialog({"id": "P-01", "type": "none", "target": "-", "suggested_text": ""})
     dialog._choose("approved")
     assert dialog.choice() == ("approved", None) and dialog.reclassified() is None
-    assert dialog._type_combo is not None
+    assert not dialog._reclassify_box.isHidden()  # 审阅类条目才有改判区
     # 保持「无需动母本」时没有"修改后通过"；改判为草案后恢复，通过按钮文案随之变化
     assert dialog._revise_button.isHidden() and dialog._primary_button.text() == "确认无需变更"
     dialog._type_combo.setCurrentIndex(dialog._type_combo.findData("faq_new"))
     assert not dialog._revise_button.isHidden() and dialog._primary_button.text() == "通过"
     draft = ProposalItemConfirmDialog({"id": "P-02", "type": "faq_new", "target": "5.2", "suggested_text": "x"})
-    assert draft._type_combo is None
+    assert draft._reclassify_box.isHidden() and not draft._revise_button.isHidden()
 
 
 def test_confirm_dialog_term_new_accepts_full_row_with_matching_columns(tmp_path, monkeypatch):
@@ -1087,23 +1254,246 @@ def test_confirm_dialog_failed_item_cannot_be_approved_as_is(tmp_path, monkeypat
     assert dialog.choice() == ("rejected", None)
 
 
-def test_detail_dialog_shows_change_evidence_tab(tmp_path):
-    """详情对话框「变更原文」页签展示该条判定依据的技能新旧全文；旧版提案给出占位说明。"""
+def test_review_dialog_evidence_tab_and_default_page(tmp_path):
+    """审阅窗口「变更原文」页签展示该条判定依据的技能新旧全文；旧版提案给出占位说明。
+
+    默认页签按类型：修订指引导「文档上下文」，其余看「变更原文」；用户手动切过之后下一条沿用。
+    """
     _app()
     root = _make_root(tmp_path)
-    from src.ui.maintenance.rule_doc.proposal_tab import ProposalDetailDialog
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
 
     change = {"cid": "C-02", "kind": "skill_changed", "name": "王戎", "skill": "道旁苦李",
               "summary": "技能:道旁苦李 描述/结算变更", "evidence": _EVIDENCE}
-    dialog = ProposalDetailDialog(root, {"id": "P-02", "type": "revise_manual", "target": "1.3",
-                                         "suggested_text": "建议新文本"}, change=change)
+    dialog = ProposalItemConfirmDialog({"id": "P-02", "type": "revise_manual", "target": "1.3",
+                                        "suggested_text": "建议新文本"},
+                                       doc_path=root / "docs" / "元规则整理-完整版.md", change=change)
     assert dialog._tabs.count() == 3 and dialog._tabs.tabText(0) == "变更原文"
     evidence = dialog._evidence_browser.toPlainText()
     assert "旧描述文本" in evidence and "新描述文本" in evidence and "技能调整" in evidence
     assert "不会自动合入" in dialog._diff_browser.toPlainText()
-    dialog.close()
+    assert dialog._tabs.currentIndex() == 2  # 修订指引：先看落位的文档上下文
 
-    legacy = ProposalDetailDialog(root, {"id": "P-01", "type": "none", "target": "-"})
+    legacy = ProposalItemConfirmDialog({"id": "P-01", "type": "none", "target": "-"})
     assert "不是由分诊生成" in legacy._evidence_browser.toPlainText()
     assert "无需动母本" in legacy._diff_browser.toPlainText()
-    legacy.close()
+    assert legacy._tabs.currentIndex() == 0
+
+    # 用户切到「差异对比」后，下一条（类型不同）不再按类型重选页签
+    dialog._tabs.setCurrentIndex(1)
+    dialog.load_item({"id": "P-03", "type": "faq_new", "target": "5.2", "suggested_text": "新裁定"}, None, (2, 2))
+    assert dialog._tabs.currentIndex() == 1
+    fresh = ProposalItemConfirmDialog({"id": "P-01", "type": "none", "target": "-"})
+    fresh.load_item({"id": "P-02", "type": "revise_manual", "target": "1.3",
+                     "suggested_text": "x"}, None, (2, 2))
+    assert fresh._tabs.currentIndex() == 2  # 没手动切过：仍按类型选
+
+
+def test_review_dialog_continuous_mode_advances_until_done():
+    """连续审阅：每次决定交回调落盘；回调给下一条则原地切换、给 None 则关闭、给 False 则留在当前条目。"""
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    items = [{"id": "P-01", "type": "none", "target": "-", "suggested_text": ""},
+             {"id": "P-02", "type": "none", "target": "-", "suggested_text": ""}]
+    log: list[tuple[str, str]] = []
+
+    def _next(status, edited, reclassified):
+        log.append((dialog.windowTitle(), status))
+        return (items[1], None, (2, 2)) if len(log) == 1 else None
+
+    dialog = ProposalItemConfirmDialog(items[0], on_decide=_next, position=(1, 2))
+    accepted: list[int] = []
+    dialog.accepted.connect(lambda: accepted.append(1))
+    assert dialog._position_label.text() == "第 1 / 2 条"
+    assert dialog._primary_button.text() == "确认无需变更并下一条"
+    assert dialog._reject_button.text() == "驳回并下一条"
+
+    dialog._choose("approved")
+
+    assert dialog.windowTitle() == "审阅提案项 P-02" and accepted == []  # 原地切换，窗口不关
+    assert dialog._position_label.text() == "第 2 / 2 条"
+    assert dialog._primary_button.text() == "确认无需变更"  # 最后一条：不再带「并下一条」
+    assert dialog._reject_button.text() == "驳回"
+    dialog._choose("rejected")
+    assert accepted == [1]
+    assert log == [("审阅提案项 P-01", "approved"), ("审阅提案项 P-02", "rejected")]
+
+    stuck = ProposalItemConfirmDialog(items[0], on_decide=lambda *a: False, position=(1, 2))
+    stuck._choose("approved")
+    assert stuck.windowTitle() == "审阅提案项 P-01" and stuck.result() != QDialog.DialogCode.Accepted
+
+
+def test_review_dialog_ctrl_enter_triggers_primary():
+    """键盘：Ctrl+Enter 触发主按钮（连续审阅时手不离键盘）。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import (
+        ProposalItemConfirmDialog,
+    )
+
+    app = _app()
+    decided: list[str] = []
+    dialog = ProposalItemConfirmDialog(
+        {"id": "P-01", "type": "none", "target": "-", "suggested_text": ""},
+        on_decide=lambda status, *_: decided.append(status))
+    dialog.show()
+    app.setActiveWindow(dialog)
+    QApplication.processEvents()
+
+    QTest.keyClick(dialog, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+
+    assert decided == ["approved"]
+
+
+# ---------------------------------------------------------------------------
+# 结果条与闭环：脚本结局 → 页内结果条 → 下一步（文案映射在 rule_doc/script_feedback）
+# ---------------------------------------------------------------------------
+
+class _IdleRunner:
+    """空闲运行器桩：run 返回已启动但不发 finished（完成由用例直接调 _on_finished）。"""
+
+    def is_running(self) -> bool:
+        return False
+
+    def run(self, python, script, args, working_dir) -> bool:
+        return True
+
+
+def test_generate_failure_shows_result_bar_with_way_out(tmp_path, monkeypatch):
+    """分诊失败在发起处留一条结论与出路；成功不出条（汇总与提示已在页签内）。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    bar = panel._proposal_tab._result_bar
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda *a, **k: None)
+    assert bar.isHidden()
+
+    panel._on_finished(3, None, panel._on_generate_done, failure_codes=GENERATE_FAILURE_NOTES)
+
+    assert not bar.isHidden() and bar.property("tone") == "danger"
+    assert bar.title_label.text() == "分诊未执行：大模型通道不可用"
+    assert "API 配置" in bar._action_button.text()
+    # 「打开 API 配置」是本页签自己的入口，不外发意图
+    opened: list[int] = []
+    host: list[str] = []
+    panel.host_action_requested.connect(host.append)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.SettingsDialog",
+                        lambda parent=None: type("_D", (), {"exec": lambda self: opened.append(1)})())
+    bar._action_button.click()
+    assert opened == [1] and host == []
+
+    panel._on_finished(0, None, panel._on_generate_done)
+    assert bar.isHidden()
+
+
+def test_merge_outcomes_each_get_their_own_result_bar(tmp_path):
+    """合入的每种结局各有结论与下一步；「已合入但语料重建失败」按需留意收尾，不算失败。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    bar = panel._proposal_tab._result_bar
+    host: list[str] = []
+    panel.host_action_requested.connect(host.append)
+
+    panel._emit_output("已合入 1 项：P-01")
+    panel._on_finished(0, None, panel._on_apply_proposal_done)
+    assert (bar.property("tone"), bar.title_label.text()) == ("success", "合入完成")
+    assert "1 项已写入母本" in bar.message_label.text() and bar._action_button.isHidden()
+
+    panel._on_finished(2, None, panel._on_apply_proposal_done, failure_codes=APPLY_FAILURE_NOTES)
+    assert (bar.property("tone"), bar.title_label.text()) == ("danger", "未合入：前置校验未过")
+    assert bar._action_button.text() == "去数据段差异" and not bar._action_button.isHidden()
+    assert panel._last_outcome == "failure"  # 结果条语气与结局词表同口径：没合入就是失败
+
+    panel._on_finished(3, None, panel._on_apply_proposal_done, failure_codes=APPLY_FAILURE_NOTES)
+    assert bar.property("tone") == "danger" and "回滚失败" in bar.title_label.text()
+    assert "人工核对" in bar.message_label.text()
+
+    panel._on_finished(APPLY_NOTICE_CODE, None, panel._on_apply_proposal_done,
+                       sentinel_codes={APPLY_NOTICE_CODE}, sentinel_note=APPLY_NOTICE_NOTE)
+    assert (panel._last_outcome, panel._last_note) == ("notice", APPLY_NOTICE_NOTE)
+    assert "已合入" in bar.title_label.text() and "语料重建失败" in bar.title_label.text()
+    assert bar._action_button.text() == "重建元规则语料"
+    bar._action_button.click()
+    assert host == [REBUILD_RULE_CORPUS]
+    assert "✘" not in panel._last_output().rsplit("\n", 1)[-1]  # 需留意不是失败
+
+
+def test_result_bar_next_steps_route_local_or_host(tmp_path, monkeypatch):
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    host: list[str] = []
+    panel.host_action_requested.connect(host.append)
+    refreshed: list[int] = []
+    monkeypatch.setattr(panel, "refresh_all", lambda: refreshed.append(1))
+
+    panel._diff_tab.next_step_requested.emit(VIEW_LOG)
+    panel._diff_tab.next_step_requested.emit(SYNC_INDEX)
+    panel._diff_tab.next_step_requested.emit(GOTO_DIFF)
+    assert panel._tabs.currentWidget() is panel._diff_tab
+    panel._diff_tab.next_step_requested.emit(REFRESH)
+
+    assert host == [VIEW_LOG, SYNC_INDEX] and refreshed == [1]
+
+
+def test_apply_json_result_bar_offers_corpus_rebuild_then_retry(tmp_path, monkeypatch):
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    # 应用完成会紧接着重跑 --json 刷新差异表：那一跑清空输出缓冲，结果条须先落
+    runs: list[list[str]] = []
+    monkeypatch.setattr(panel, "_run_script", lambda args, cb, **kw: runs.append(args))
+    bar = panel._diff_tab._result_bar
+
+    panel._emit_output("已应用 3 处确认差异（0.1、0.2）")
+    panel._on_finished(0, None, panel._on_apply_json_done)
+
+    assert (bar.title_label.text(), bar._action_button.text()) == ("已更新数据段", "重建元规则语料")
+    assert "3 处已写入母本" in bar.message_label.text()
+    assert runs and runs[0][0] == "sync_rule_stats.py"  # 差异表照常刷新
+
+    panel._on_finished(1, None, panel._on_apply_json_done, failure_codes=APPLY_JSON_FAILURE_NOTES)
+    assert (bar.property("tone"), bar.title_label.text()) == ("danger", "未写入：应用失败")
+    assert bar._action_button.text() == "刷新状态"
+
+
+def test_script_buttons_show_what_is_running(tmp_path, monkeypatch):
+    """脚本在跑时入口置灰并写明在跑什么，取代「看着能点、点了才弹已有任务运行中」。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    monkeypatch.setattr(panel, "_runner", _IdleRunner())
+    tab = panel._proposal_tab
+    assert tab._apply_button.text() == "合入已确认提案（1）" and tab._apply_button.isEnabled()
+
+    panel._generate_proposal()
+    assert tab._generate_button.text() == "分诊中…" and not tab._generate_button.isEnabled()
+    assert not tab._apply_button.isEnabled() and "合入中" not in tab._apply_button.text()
+    panel._on_finished(0, None, panel._on_generate_done)
+    assert tab._generate_button.text() == "分诊并起草" and tab._generate_button.isEnabled()
+    assert tab._apply_button.isEnabled()
+
+    panel._apply_proposal("x.json")
+    assert tab._apply_button.text() == "合入中…" and not tab._apply_button.isEnabled()
+    panel._on_finished(0, None, panel._on_apply_proposal_done)
+    assert tab._apply_button.text() == "合入已确认提案（1）" and tab._apply_button.isEnabled()
+
+    # 宿主的语料构建在跑：两个页签的脚本入口一并置灰，结束后恢复
+    diff_apply = panel._diff_tab._apply_button
+    panel.set_scripts_enabled(False)
+    assert not tab._generate_button.isEnabled() and not tab._apply_button.isEnabled()
+    assert not diff_apply.isEnabled()
+    panel.set_scripts_enabled(True)
+    assert tab._generate_button.isEnabled() and tab._apply_button.isEnabled()
+
+
+def test_tab_busy_survives_enable_recalculation(tmp_path):
+    """页签自己记忙碌态：勾选/确认触发的启用重算不会把按钮重新点亮。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    tab = panel._diff_tab
+    tab.apply_diff_result()  # 空表
+    tab.set_busy(True, "sync_rule_stats.py --apply-json x.json")
+    tab._refresh_summary()
+    assert not tab._apply_button.isEnabled()
+    assert tab._apply_button.text() == "应用中…"
+    tab.set_busy(False)
+    assert tab._apply_button.text() == "应用已确认差异"
