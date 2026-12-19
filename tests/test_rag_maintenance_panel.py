@@ -261,7 +261,7 @@ def test_jump_to_stale_kinds_pass_matching_review_level(tmp_path: Path, monkeypa
 
 
 def test_open_refinement_passes_stale_hits_of_last_audit(tmp_path: Path, monkeypatch) -> None:
-    """弹窗的复核清单取最近一次审计的三类时效命中（与待办条同源），打开时不重算；其他条目的 target 不混入。"""
+    """精化页的复核清单取最近一次审计的三类时效命中（与待办条目同源），进入时不重算；其他条目的 target 不混入。"""
     _app()
     panel = _panel(_make_root(tmp_path))
     skill_hit = {"level": "skill", "block_id": "hero_1_skill_观星"}
@@ -274,24 +274,13 @@ def test_open_refinement_passes_stale_hits_of_last_audit(tmp_path: Path, monkeyp
         AuditIssue(kind="card_curated_stale", message="x", target=[card_hit]),
         AuditIssue(kind="unclassified_hero", message="x", target_tab="武将分类维护", target=["乐广"]),
     ]
-    captured: dict = {}
-
-    class _FakeDialog:
-        def __init__(self, corpus_dir, parent=None, *, review_hits=None, review_focus=""):
-            captured["hits"] = review_hits
-            captured["focus"] = review_focus
-
-        def resize(self, *_args) -> None:
-            pass
-
-        def exec(self) -> int:
-            return 0
-
-    monkeypatch.setattr(rag_panel, "IndexRefinementDialog", _FakeDialog)
+    captured: list[tuple] = []
+    monkeypatch.setattr(panel._workbench, "open_refinement",
+                        lambda hits, review_focus="": captured.append((hits, review_focus)))
 
     panel._open_refinement("hero")
 
-    assert captured == {"hits": [skill_hit, hero_hit, card_hit], "focus": "hero"}
+    assert captured == [([skill_hit, hero_hit, card_hit], "hero")]
     panel.close()
 
 
@@ -839,76 +828,37 @@ def test_index_meta_opens_viewer(tmp_path: Path, monkeypatch) -> None:
     panel.close()
 
 
-def _fake_validity(monkeypatch, *, outdated: bool = False) -> list[dict]:
-    """拦截语料有效性判定页：记录 (root, 初始语料类型)，exec 不真正模态。"""
-    opened: list[dict] = []
-
-    class _FakeDialog:
-        def __init__(self, root, parent=None, *, kind="guide"):
-            self.index_outdated = outdated
-            opened.append({"root": root, "kind": kind})
-
-        def resize(self, *_args) -> None:
-            pass
-
-        def exec(self) -> int:
-            return 0
-
-    monkeypatch.setattr(rag_panel, "CorpusValidityDialog", _FakeDialog)
+def _record_validity(panel: RagMaintenancePanel, monkeypatch) -> list[str]:
+    """拦截进入语料有效性判定：记录入口给出的语料类型（承载本身见 test_maintenance_workbench_host）。"""
+    opened: list[str] = []
+    monkeypatch.setattr(panel._workbench, "open_validity", lambda kind: opened.append(kind))
     return opened
 
 
-def test_validity_corpus_rows_open_validity_dialog(tmp_path: Path, monkeypatch) -> None:
-    """左栏「武将攻略」「组合语料」改开判定页（入口只决定初始语料类型），不再弹只读查看器。"""
+def test_validity_corpus_rows_enter_validity_workbench(tmp_path: Path, monkeypatch) -> None:
+    """左栏「武将攻略」「组合语料」进判定页内工作区（入口只决定语料类型），不再弹只读查看器。"""
     _app()
     root = _make_root(tmp_path)
     panel = _panel(root)
     viewers = _capture_viewer(monkeypatch)
-    opened = _fake_validity(monkeypatch)
+    opened = _record_validity(panel, monkeypatch)
     panel._show_corpus_meta("武将攻略")
     panel._show_corpus_meta("组合语料")
-    assert opened == [{"root": root, "kind": "guide"}, {"root": root, "kind": "combo"}]
+    assert opened == ["guide", "combo"]
     assert viewers == []  # 其余只读语料仍走查看器（见 test_corpus_meta_opens_content_viewer）
     panel.close()
 
 
-def test_validity_issue_jumps_to_dialog_with_matching_kind(tmp_path: Path, monkeypatch) -> None:
-    """待办条两类待判定条目「去判定」：按条目语料类型打开判定页。"""
+def test_validity_issue_jumps_to_workbench_with_matching_kind(tmp_path: Path, monkeypatch) -> None:
+    """待办条两类待判定条目「去判定」：按条目语料类型进入判定页。"""
     _app()
     panel = _panel(_make_root(tmp_path))
-    opened = _fake_validity(monkeypatch)
+    opened = _record_validity(panel, monkeypatch)
     for kind, tab in (("guide", "武将攻略"), ("combo", "组合语料")):
         issue = AuditIssue(kind=f"{kind}_validity_pending", message="x", target_tab=tab)
         assert issue_button_text(issue) == "去判定"
         panel._jump_to_issue(issue)
-    assert [item["kind"] for item in opened] == ["guide", "combo"]
-    panel.close()
-
-
-def test_open_validity_prompts_index_rebuild_only_when_outdated(tmp_path: Path, monkeypatch) -> None:
-    """只有判定改变了注入状态才询问重建向量索引：选是走现有重建流程，选否/无变化只刷新。"""
-    _app()
-    panel = _panel(_make_root(tmp_path))
-    rebuilt: list[int] = []
-    refreshed: list[int] = []
-    monkeypatch.setattr(panel, "_run_index", lambda: rebuilt.append(1))
-    monkeypatch.setattr(panel, "refresh", lambda: refreshed.append(1))
-    asked: list[str] = []
-    answers = iter([QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No])
-    monkeypatch.setattr(
-        QMessageBox, "question",
-        lambda _p, _t, text, *_a, **_k: asked.append(text) or next(answers))
-
-    _fake_validity(monkeypatch, outdated=True)
-    panel._open_validity("guide")
-    assert rebuilt == [1] and refreshed == []  # 选是：重建结束后由 _on_finished 统一刷新
-    panel._open_validity("guide")
-    assert rebuilt == [1] and refreshed == [1]  # 选否：只刷新，左栏「向量索引」仍显示待同步
-    assert len(asked) == 2 and "重建向量索引" in asked[0]
-
-    _fake_validity(monkeypatch, outdated=False)
-    panel._open_validity("guide")
-    assert len(asked) == 2 and refreshed == [1, 1]  # 无注入状态变化：不询问
+    assert opened == ["guide", "combo"]
     panel.close()
 
 
@@ -1241,7 +1191,7 @@ def test_nav_index_row_offers_rebuild_when_unbuilt_or_unfinished(tmp_path: Path)
 
 
 # ---------------------------------------------------------------
-# 结果条与闭环：页面级「立即同步」、元规则下一步、精化后的索引询问
+# 结果条与闭环：页面级「立即同步」、元规则下一步、页内工作区写盘后的同步入口
 # ---------------------------------------------------------------
 
 def _stale_corpus(root: Path) -> None:
@@ -1407,39 +1357,115 @@ def test_rule_doc_next_steps_reach_maintenance_capabilities(tmp_path: Path, monk
     panel.close()
 
 
-def test_open_refinement_asks_index_rebuild_only_when_corpus_written(tmp_path: Path, monkeypatch) -> None:
-    """精化窗口关闭：本次有写盘才询问重建向量索引（精化字段进向量文本）；没写不问。"""
+def test_workbench_write_leaves_sync_entry_instead_of_asking(tmp_path: Path, monkeypatch) -> None:
+    """页内工作区写盘后不再弹询问：向量索引落后时留一条结果条「立即同步」（走现有重建流程）；
+    没改变注入状态的判定 / 外部改动只刷新状态，结果条回到不带起因的常态。"""
     _app()
     root = _make_root(tmp_path)
     panel = _panel(root)
-    rebuilt: list[int] = []
-    monkeypatch.setattr(panel, "_run_index", lambda: rebuilt.append(1))
-    monkeypatch.setattr(panel, "refresh", lambda: None)
-    asked: list[str] = []
-    monkeypatch.setattr(
-        QMessageBox, "question",
-        lambda _p, _t, text, *_a, **_k: asked.append(text) or QMessageBox.StandardButton.Yes)
-    state = {"write": False}
+    ran: list[str] = []
+    monkeypatch.setattr(panel, "_run_index", lambda: ran.append("index"))
+    bar = panel._result_bar
+    panel._on_corpus_changed("有效性判定")  # 索引最新：无需同步
+    assert bar.isHidden()
 
-    class _FakeRefinement:
-        def __init__(self, *args, **kwargs) -> None:
-            pass
+    _stale_corpus(root)  # 语料新于索引 → 索引待同步
+    panel._on_corpus_changed("索引精化")
+    assert not bar.isHidden() and bar.title_label.text() == "向量索引待同步"
+    assert bar.message_label.text() == "本次索引精化写入了语料；同步前向量检索仍是旧内容。"
+    assert bar._action_button.text() == "立即同步"
+    bar._action_button.click()
+    assert ran == ["index"]
 
-        def resize(self, *_args) -> None:
-            pass
-
-        def exec(self) -> int:
-            if state["write"]:
-                _utime(root / "data" / "rag_corpus" / "卡牌RAG语料.json", time.time() + 5)
-            return 0
-
-    monkeypatch.setattr(rag_panel, "IndexRefinementDialog", _FakeRefinement)
-
-    panel._open_refinement()
-    assert asked == [] and rebuilt == []
-
-    state["write"] = True
-    panel._open_refinement()
-    assert len(asked) == 1 and "精化写入了语料" in asked[0] and rebuilt == [1]
+    panel._on_corpus_changed("")
+    assert bar.message_label.text() == "同步前向量检索仍是旧内容。"
     panel.close()
+
+
+def test_workbench_corpus_watch_reaches_result_bar(tmp_path: Path) -> None:
+    """精化页写盘由语料目录监听报告给面板（不再靠关闭弹窗比对修改时间）：
+    索引落后就出「立即同步」，全程无询问（conftest 拦真实模态，弹了即报错）。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = _panel(root)
+    bar = panel._result_bar
+    panel._workbench.open_refinement([])
+    _stale_corpus(root)
+    panel._workbench._report_corpus_change()  # 去抖到点（监听本身见 test_maintenance_workbench_host）
+    assert not bar.isHidden() and "本次索引精化写入了语料" in bar.message_label.text()
+    panel._workbench.invalidate()
+    panel.close()
+
+
+def test_workbench_button_follows_host_state(tmp_path: Path, monkeypatch) -> None:
+    """操作栏「放大工作区 / 还原工作区」：仅页内工作区显示时出现，文案随放大状态，点击交给承载者。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    button = panel._zoom_button
+    assert button.isHidden() and button.text() == "放大工作区"
+    states = iter([("索引精化", False), ("索引精化", True), ("", False)])
+    monkeypatch.setattr(panel._workbench, "state", lambda: next(states))
+    panel._sync_workbench_button()
+    assert not button.isHidden() and button.text() == "放大工作区"
+    panel._sync_workbench_button()
+    assert not button.isHidden() and button.text() == "还原工作区"
+    panel._sync_workbench_button()
+    assert button.isHidden()
+    toggles: list[int] = []
+    monkeypatch.setattr(panel._workbench, "toggle_zoom", lambda: toggles.append(1))
+    button.click()
+    assert toggles == [1]
+    panel.close()
+
+
+def test_rebuild_task_blocked_while_refinement_has_unsaved_work(tmp_path: Path, monkeypatch) -> None:
+    """精化页有未保存修改 / 建议进行中时拦下重建任务并说明原因：任务不启动、页面不进忙状态。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    monkeypatch.setattr(panel._workbench, "task_block_reason",
+                        lambda: "索引精化页有未保存的修改，请先保存或放弃，再执行重建任务。")
+    infos: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, title, text, *_a: infos.append((title, text)))
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, _text: states.append(state))
+
+    panel._run(["--force"])
+
+    assert infos == [("请先处理索引精化页", "索引精化页有未保存的修改，请先保存或放弃，再执行重建任务。")]
+    assert runner.run_calls == [] and states == []
+    assert panel._index_button.isEnabled()
+    panel.close()
+
+
+def test_corpus_task_disables_then_invalidates_workbench(tmp_path: Path, monkeypatch) -> None:
+    """任务期间页内工作区随页面一起禁用；语料重建结束后作废其快照（下次进入重读语料）。
+    只重建向量索引不改语料、任务没启动起来，都不作废。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    _no_toasts(panel, monkeypatch)
+    enabled: list[bool] = []
+    invalidated: list[int] = []
+    monkeypatch.setattr(panel._workbench, "set_enabled", enabled.append)
+    monkeypatch.setattr(panel._workbench, "invalidate", lambda: invalidated.append(1))
+
+    panel._run(["--force"])
+    assert enabled == [False]
+    runner.running = False  # 桩不发 finished：收尾后手动视为进程已退出
+    panel._on_finished(0)
+    assert enabled == [False, True] and invalidated == [1]
+
+    panel._run_index()
+    runner.running = False
+    panel._on_finished(0)
+    assert invalidated == [1]  # 索引重建不写语料
+
+    monkeypatch.setattr(runner, "run", lambda *_args: False)  # 启动失败：进程未起，语料没动
+    panel._run(["--force"])
+    assert invalidated == [1] and enabled[-1]  # 不作废快照，页面恢复可用
+    panel.close()
+
 

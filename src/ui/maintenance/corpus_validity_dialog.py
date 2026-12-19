@@ -64,7 +64,8 @@ class CorpusValidityDialog(QDialog):
         self._units: list[ValidityUnit] = []  # 当前语料类型的条目（待判定在前）
         self._current: ValidityUnit | None = None
         # 本次会话有判定改变了检索版本戳（失效排除 / 翻案恢复）：向量索引需重建后
-        # 才对向量检索生效，宿主据它在关闭时询问是否重建（RagMaintenancePanel._open_validity）
+        # 才对向量检索生效。宿主监听语料目录变化后刷新并在索引落后时留「立即同步」
+        # （MaintenanceWorkbenchHost），本标志保留给调用方自行判断
         self.index_outdated = False
         self.setWindowTitle("语料有效性判定")
         # 样式钩子复用索引精化对话框的 indexRefine*（同款外观，零新增 QSS）
@@ -86,7 +87,8 @@ class CorpusValidityDialog(QDialog):
         ))
         layout.addWidget(self._build_overview_bar())
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # 页内工作区由宿主经 _splitter 定清单/详情区的默认比例（MaintenanceWorkbenchHost）
+        self._splitter = splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         self._list_pane = ValidityListPane()
         splitter.addWidget(self._list_pane)
@@ -172,6 +174,17 @@ class CorpusValidityDialog(QDialog):
         """筛选变化：按筛选重建清单并尽量保持当前条目选中。"""
         self._render(self._current.label if self._current else None)
         self._update_overview()
+
+    def show_kind(self, kind: str) -> None:
+        """宿主入口（页内工作区每次进入）：切到指定语料类型并重读快照——语料与时间轴
+        可能在别处被改过。类型不变时保持当前选中与输入到一半的备注；切换类型则从新清单首行开始。"""
+        same = kind == self._kind
+        label = self._current.label if same and self._current else None
+        note = self._detail_pane.note_edit.text()
+        self._set_kind(kind)
+        self._reload(label)
+        if same and self._current is not None and self._current.label == label:
+            self._detail_pane.note_edit.setText(note)
 
     def _render(self, selected_label: str | None) -> None:
         self._list_pane.render(

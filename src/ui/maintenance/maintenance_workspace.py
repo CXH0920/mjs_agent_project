@@ -5,7 +5,8 @@
 - MaintenanceSourceNav：左栏 11 项（上组 5 个可编辑维护对象 + 下组 5 个只读语料
   与 1 个向量索引），每项状态点对齐其语料任务状态，「待重建/待同步」时显示
   单项重建按钮，有待办时名称旁显示数量角标；
-- MaintenanceWorkspace：左栏 + QStackedWidget（现有 5 个面板实例复用切换）+
+- MaintenanceWorkspace：左栏 + QStackedWidget（现有 5 个面板实例复用切换；另可挂
+  不占左栏项的页内工作区页，见 show_page / hide_page）+
   底部日志（默认折叠 32px，构建时自动展开 180px，折叠态显示未读输出条数；
   头部历史下拉可回看最近执行，数据与弹窗由宿主提供；可取消的长任务运行时
   头部出现「取消」，终止动作由宿主执行）。
@@ -234,6 +235,7 @@ class MaintenanceWorkspace(QWidget):
         super().__init__(parent)
         self.setObjectName("maintenanceWorkspace")
         self._widgets: dict[str, QWidget] = {}
+        self._page_return_key = ""  # 进入页内工作区前选中的左栏项（离开时回去）
 
         self.nav = MaintenanceSourceNav(self)
         self.nav.source_selected.connect(self._on_source_selected)
@@ -336,6 +338,26 @@ class MaintenanceWorkspace(QWidget):
             return
         self.stack.setCurrentWidget(widget)
         self.nav.set_selected(key)
+
+    def show_page(self, widget: QWidget) -> None:
+        """在右侧显示一个不属于左栏任何项的页（页内工作区）：入栈、置顶并清空左栏选中。
+
+        从一个维护对象进入时记下它，离开工作区回到这一项；从一个页内工作区切到
+        另一个时保留最早的那一项。
+        """
+        if self.stack.indexOf(widget) < 0:
+            self.stack.addWidget(widget)
+        if self.nav.current_key():
+            self._page_return_key = self.nav.current_key()
+        self.stack.setCurrentWidget(widget)
+        self.nav.set_selected("")
+
+    def hide_page(self, widget: QWidget, *, drop: bool = False) -> None:
+        """页内工作区离开：右侧回到进入前选中的左栏项；drop=True（工作区作废）同时移出栈。"""
+        if self.stack.currentWidget() is widget:
+            self.select_source(self._page_return_key)
+        if drop:
+            self.stack.removeWidget(widget)
 
     def _on_source_selected(self, key: str) -> None:
         self.select_source(key)

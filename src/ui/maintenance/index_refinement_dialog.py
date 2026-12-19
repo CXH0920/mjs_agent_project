@@ -184,8 +184,9 @@ class IndexRefinementDialog(QDialog):
         layout.addWidget(self._build_overview_bar())
 
         # 清单/编辑两个 pane 只做构建与纯渲染（审计 G4 切片 4.3a/4.3b）；
-        # 编排信号由对话框接回自身，保持既有交互链不变
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # 编排信号由对话框接回自身，保持既有交互链不变。页内工作区由宿主经
+        # _splitter 定清单/编辑区的默认比例（MaintenanceWorkbenchHost）
+        self._splitter = splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)
         self._list_pane = RefinementListPane()
         splitter.addWidget(self._list_pane)
@@ -961,6 +962,18 @@ class IndexRefinementDialog(QDialog):
         self._current = None
         self._refresh_table()
         show_toast(self, f"已取消精化「{block.label}」")
+
+    def task_block_reason(self) -> str:
+        """宿主启动语料/索引重建任务前的拦截原因；空串表示不拦。
+
+        页内工作区常驻后精化页可能与重建任务并存：未保存的人工修改会被重建覆盖，
+        批量建议的结果也会落到已被重建改写的块上。
+        """
+        if self._dirty:
+            return "索引精化页有未保存的修改，请先保存或放弃，再执行重建任务。"
+        if self._controller.is_running:
+            return "索引精化页的 LLM 建议仍在进行，请等它结束或取消，再执行重建任务。"
+        return ""
 
     def reject(self) -> None:
         # 建议进行中（单块或批量）：中止 worker 并释放 generator 后关闭（#22）；

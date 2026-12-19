@@ -4,11 +4,11 @@
 布局重排后由 MaintenanceWorkspace 承载结构：左栏 11 项（5 个可编辑维护对象 +
 5 个只读语料 + 1 个向量索引，状态点对齐语料任务/索引状态）+ 右侧数据源工作区
 （复用现有 5 个面板）+ 底部折叠执行日志。本面板只保留业务逻辑：语料与索引
-状态计算、本周待办条（六个工作台的待办按处理次序串成一条）、索引精化与本地一键执行 scripts/maintain_rag.py /
-src.rag.indexer（ScriptRunner，实时输出日志；面板只显示当前执行，历史留
-内存快照经下拉弹窗回看）、长任务的进度/取消/结局反馈（进行中状态在
-maintenance_task_state）、只读语料元信息查看（corpus_meta_viewer）、攻略/配队
-语料的有效性判定页入口（corpus_validity_dialog）。
+状态计算、本周待办条（六个工作台的待办按处理次序串成一条）、本地一键执行
+scripts/maintain_rag.py / src.rag.indexer（ScriptRunner，实时输出日志；面板只显示
+当前执行，历史留内存快照经下拉弹窗回看）、长任务的进度/取消/结局反馈（进行中状态在
+maintenance_task_state）、只读语料元信息查看（corpus_meta_viewer）、索引精化与
+有效性判定两个页内工作区的入口（承载在 maintenance_workbench_host）。
 """
 
 from __future__ import annotations
@@ -44,10 +44,8 @@ from src.ui.maintenance.corpus_meta_viewer import (
     show_index_meta,
     show_timeline_help,
 )
-from src.ui.maintenance.corpus_validity_dialog import CorpusValidityDialog
 from src.ui.maintenance.equip_attrs_panel import EquipAttrsPanel
 from src.ui.maintenance.hero_classification_panel import HeroClassificationPanel
-from src.ui.maintenance.index_refinement_dialog import IndexRefinementDialog
 from src.ui.maintenance.maintenance_task_state import (
     OUTCOME_MARKS,
     OUTCOME_WORDS,
@@ -68,6 +66,7 @@ from src.ui.maintenance.maintenance_todo_badges import (
     unassigned_issues,
     weekly_steps,
 )
+from src.ui.maintenance.maintenance_workbench_host import MaintenanceWorkbenchHost
 from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
 from src.ui.maintenance.readonly_viewer_dialog import ReadonlyViewerDialog
 from src.ui.maintenance.rule_doc.script_feedback import (
@@ -121,14 +120,6 @@ PYTHON = sys.executable
 # 执行历史内存快照上限（条数丢最旧 / 单次正文字符截断防长会话膨胀）
 _MAX_LOG_RUNS = 10
 _MAX_RUN_TEXT_CHARS = 100_000
-
-# 可做索引精化的两份语料：精化窗口关闭前后比对修改时间，判断本次是否有写盘
-REFINED_CORPUS_FILES = ("武将RAG语料.json", "卡牌RAG语料.json")
-
-
-def _corpus_stamp(corpus_dir: Path) -> tuple[float, ...]:
-    return tuple(path.stat().st_mtime if (path := corpus_dir / name).exists() else 0.0
-                 for name in REFINED_CORPUS_FILES)
 
 
 class RagMaintenancePanel(QWidget):
@@ -189,6 +180,10 @@ class RagMaintenancePanel(QWidget):
         self._diagnose_button = QPushButton("检索诊断")
         self._diagnose_button.clicked.connect(self._open_diagnostic)
         self._action_bar.add_action(self._diagnose_button, ROLE_SECONDARY)
+        # 放大 / 还原页内工作区（索引精化、有效性判定）：仅工作区显示时出现（见 _sync_workbench_button）
+        self._zoom_button = QPushButton("放大工作区")
+        self._action_bar.add_action(self._zoom_button, ROLE_SECONDARY)
+        self._zoom_button.hide()
         # 分隔线：查看类 | 执行类
         _divider = QFrame()
         _divider.setObjectName("actionBarDivider")
@@ -211,7 +206,7 @@ class RagMaintenancePanel(QWidget):
 
         # 本周待办条：六个工作台的待办按处理次序串成一条，有未完成步骤才出现
         # （默认收成「下一步」一行，可展开逐步明细；展开态留在控件内，刷新不折叠）
-        self._audit_issues: list[AuditIssue] = []  # 最近一次清单（切换按钮重渲染用）
+        self._audit_issues: list[AuditIssue] = []  # 最近一次清单（精化页复核命中取此处）
         self._weekly_banner = WeeklyTodoBanner(self)
         self._weekly_banner.step_requested.connect(self._on_todo_step)
         self._weekly_banner.issue_requested.connect(self._jump_to_issue)
@@ -226,6 +221,11 @@ class RagMaintenancePanel(QWidget):
         self._workspace.history_selected.connect(self._show_log_run)
         self._workspace.cancel_requested.connect(self._cancel_run)
         layout.addWidget(self._workspace, 1)
+        # 页内工作区：索引精化 / 有效性判定承载在右侧工作区（放不下时以独立窗口打开）
+        self._workbench = MaintenanceWorkbenchHost(self._root, self._workspace, self)
+        self._workbench.corpus_changed.connect(self._on_corpus_changed)
+        self._workbench.page_changed.connect(self._sync_workbench_button)
+        self._zoom_button.clicked.connect(self._workbench.toggle_zoom)
 
     def _setup_sources(self) -> None:
         """创建 5 个现有面板实例并装配左栏两组导航项。"""
@@ -392,7 +392,7 @@ class RagMaintenancePanel(QWidget):
             return
         validity_kind = VALIDITY_KIND_BY_KEY.get(issue.target_tab)
         if validity_kind and issue.kind == f"{validity_kind}_validity_pending":
-            self._open_validity(validity_kind)  # 待办条「去判定」：按条目语料类型打开判定页
+            self._open_validity(validity_kind)  # 待办条「去判定」：按条目语料类型进入判定工作区
             return
         # 以下三类没有落点页签，动作即处置
         if issue.kind == "hero_corpus_stale":
@@ -432,57 +432,32 @@ class RagMaintenancePanel(QWidget):
             show_corpus_meta(self._root, row, key, self)
 
     def _open_refinement(self, review_level: str = "") -> None:
-        """打开索引精化弹窗；review_level（skill/hero/card）非空时进「待复核」范围并定位该类首条。
+        """进入索引精化（页内工作区）；review_level（skill/hero/card）非空时进「待复核」范围并定位到该类首条。
 
         复核清单取最近一次审计的三类时效命中（与待办条目同源：条目的 target 即命中本身），
-        不在打开时重算。
+        不在打开时重算；承载、实例复用与快照过期重建见 MaintenanceWorkbenchHost。
         """
         hits = [hit for issue in self._audit_issues if issue.kind in self._STALE_REVIEW_LEVELS
                 for hit in (issue.target or [])]
-        dialog = IndexRefinementDialog(
-            self._root / "data" / "rag_corpus", self,
-            review_hits=hits, review_focus=review_level)
-        # 工作台内容的最小尺寸接近整屏，固定 1160x720 会在显示后被最小尺寸约束
-        # 撑大（感知为"小窗一闪再变大"）；按主窗口大小预置尺寸，一次到位不跳变
-        corpus_dir = self._root / "data" / "rag_corpus"
-        before = _corpus_stamp(corpus_dir)
-        dialog.resize(self.window().size())
-        dialog.exec()
-        self.refresh()
-        if _corpus_stamp(corpus_dir) != before:
-            # 精化字段会进向量文本：不重建索引，向量检索仍是旧内容
-            self._ask_rebuild_index(
-                "本次精化写入了语料，需重建向量索引后才对向量检索生效（分钟级）。现在重建？")
-
-    def _ask_rebuild_index(self, message: str) -> bool:
-        """精化 / 判定写盘后的闭环询问；返回是否已启动重建。
-
-        选否则不重建，左栏「向量索引」仍显示待同步，由调用方照常刷新。
-        """
-        answer = QMessageBox.question(
-            self, "重建向量索引", message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No)
-        if answer != QMessageBox.StandardButton.Yes:
-            return False
-        self._run_index()  # 结束后由 _finish_task 统一 refresh
-        return True
+        self._workbench.open_refinement(hits, review_level)
 
     def _open_validity(self, kind: str) -> None:
-        """打开语料有效性判定页（左栏「武将攻略」「组合语料」与本周待办条「去判定」共用入口）。
+        """进入语料有效性判定（页内工作区）：左栏「武将攻略」「组合语料」与待办条「去判定」共用入口。"""
+        self._workbench.open_validity(kind)
 
-        判定写的是语料里的版本戳：按武将召回与关键词兜底路径已随写盘作废缓存；向量
-        检索读的是索引内存储的版本戳，需重建向量索引才生效——关闭时若本次有判定
-        改变了检索版本戳，询问一次是否现在重建（选否则左栏「向量索引」仍显示待同步）。
-        """
-        dialog = CorpusValidityDialog(self._root, self, kind=kind)
-        # 与索引精化同款：按主窗口大小预置尺寸，否则工作台最小尺寸会把小窗撑到整屏
-        dialog.resize(self.window().size())
-        dialog.exec()
-        if dialog.index_outdated and self._ask_rebuild_index(
-                "本次判定改变了语料的注入状态，需重建向量索引后才对向量检索生效（分钟级）。现在重建？"):
-            return
+    def _on_corpus_changed(self, source: str) -> None:
+        """页内工作区写盘后（MaintenanceWorkbenchHost 监听语料目录）：刷新状态；向量索引落后就
+        留一条「立即同步」，取代原来关闭弹窗时的一次性询问。source 为空串表示外部改动，只刷新。"""
         self.refresh()
+        leads = {"索引精化": "本次索引精化写入了语料", "有效性判定": "本次有效性判定改变了语料的注入状态"}
+        if source and (result := self._sync_result(leads[source])):
+            self._result_bar.show_result(result)
+
+    def _sync_workbench_button(self) -> None:
+        """「放大工作区 / 还原工作区」：仅页内工作区显示时出现。"""
+        shown, zoomed = self._workbench.state()
+        self._zoom_button.setVisible(bool(shown))
+        self._zoom_button.setText("还原工作区" if zoomed else "放大工作区")
 
     def _open_diagnostic(self) -> None:
         from src.ui.maintenance.retrieval_diagnostic_dialog import (
@@ -505,6 +480,10 @@ class RagMaintenancePanel(QWidget):
     def _run_module(self, module: str, extra_args: list[str]) -> None:
         if self._runner.is_running() or self._rule_doc.is_script_running():
             QMessageBox.information(self, "正在执行", "已有维护任务运行中，请等待完成。")
+            return
+        # 重建会改写精化页读着的语料：有未保存修改 / 建议进行中时先拦下，由用户回页内处理
+        if reason := self._workbench.task_block_reason():
+            QMessageBox.information(self, "请先处理索引精化页", reason)
             return
         # 子进程加 -u：脚本阶段行是普通 print，走管道时按块缓冲，进度会成批迟到
         kind = "index" if module.endswith("indexer") else "corpus"
@@ -545,17 +524,21 @@ class RagMaintenancePanel(QWidget):
         elapsed = task.elapsed()
         task.finish(outcome)
         self._finish_log_run(code, elapsed, outcome)
+        # 语料重建改写了页内工作区读着的语料：作废其快照，下次进入重建
+        if task.module.endswith("maintain_rag") and code != FAILED_TO_START_EXIT_CODE:
+            self._workbench.invalidate()
         self.refresh()
         # 语料有变更的收尾（含索引没建成的提醒）都看一眼向量索引，落后就留同步入口
         if outcome in ("success", "notice") and corpus_changed:
-            self._result_bar.show_result(self._sync_result(task.label))
+            self._result_bar.show_result(self._sync_result(f"{task.label}完成"))
 
-    def _sync_result(self, done: str = "") -> tuple | None:
-        """向量索引落后或未完成时的页面级结果条；索引最新返回 None（结果条随之隐藏）。"""
+    def _sync_result(self, lead: str = "") -> tuple | None:
+        """向量索引落后或未完成时的页面级结果条；索引最新返回 None（结果条随之隐藏）。
+        lead 为结论前的起因（「重建全部语料完成」「本次索引精化写入了语料」）。"""
         status = self._task_rows[INDEX_TASK_NAME]["status"]
         if status not in ("待同步", "未构建", "未完成"):
             return None
-        lead = f"{done}完成；" if done else ""
+        lead = f"{lead}；" if lead else ""
         tail = ("重建完成前向量检索不可用。" if status == "未完成"
                 else "同步前向量检索仍是旧内容。")
         return (TONE_WARNING, f"向量索引{status}", lead + tail, ("立即同步", SYNC_INDEX))
@@ -659,9 +642,10 @@ class RagMaintenancePanel(QWidget):
         # 执行期间一并禁用「索引精化」「检索诊断」入口、左栏切换/单项重建、
         # 面板内「重建语料」与元规则脚本入口；可取消的长任务运行时露出「取消」
         for button in (self._refresh_button, self._corpus_button, self._index_button,
-                       self._refine_button, self._diagnose_button,
+                       self._refine_button, self._diagnose_button, self._zoom_button,
                        *self._rebuild_buttons.values()):
             button.setEnabled(not busy)
         self._workspace.set_interactive(not busy)
+        self._workbench.set_enabled(not busy)
         self._workspace.set_cancel_visible(busy and self._task.cancellable)
         self._rule_doc.set_scripts_enabled(not busy)
