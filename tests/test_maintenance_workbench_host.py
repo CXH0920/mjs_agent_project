@@ -13,6 +13,7 @@ from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
+from src.config.atomic_write import atomic_write_text
 from src.ui.maintenance import maintenance_workbench_host as host_module
 from src.ui.maintenance.maintenance_workbench_host import LIST_WIDTH_CAP, MaintenanceWorkbenchHost
 from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
@@ -265,7 +266,10 @@ def test_watched_corpus_write_reports_after_debounce(tmp_path: Path, monkeypatch
     reported: list[str] = []
     host.corpus_changed.connect(reported.append)
     path = _corpus(host, CARD_FILE)
-    path.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    # 按产品的写法落盘（同目录临时文件 + 原子替换，与 atomic_write_json 同骨架）：Linux 的
+    # inotify 对目录监听只报增删改名，不报既有文件的原地改写——原地 write_text 在 CI（Ubuntu）
+    # 上不会触发 directoryChanged；Windows 后端两种写法都上报，本机发现不了
+    atomic_write_text(path, path.read_text(encoding="utf-8"))
 
     QTest.qWait(900)
 
