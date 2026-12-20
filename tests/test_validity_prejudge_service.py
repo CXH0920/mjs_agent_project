@@ -116,6 +116,26 @@ def test_prejudged_groups_attaches_fresh_prejudgments(tmp_path):
     assert judged_riji.prejudge is None  # 不认识的结论词按没有预判处理，不当成「不影响」
 
 
+def test_truncated_long_blocks_are_flagged_and_kept_out_of_batch(tmp_path):
+    """单块正文超过上限、预判只看了开头：结论带上截断的块数（界面据此提示），
+    这名武将不因「不影响」进「全部判有效」。"""
+    root = _root(tmp_path)
+    path = root / "data" / "rag_corpus" / "组合RAG语料.json"
+    blocks = json.loads(path.read_text(encoding="utf-8"))
+    next(block for block in blocks if block["block_id"] == "combo_苏武_韩信")["highlight"] = "长" * svc.MAX_BLOCK_CHARS
+    path.write_text(json.dumps(blocks, ensure_ascii=False), encoding="utf-8")
+    units = [unit for unit in load_validity(root) if unit.kind == KIND_COMBO]
+    hanxin = next(group for group in svc.group_units_by_hero(units) if group.hero == "韩信")
+    assert svc.truncated_blocks(hanxin) == 1 and "…（截断）" in svc.corpus_text(hanxin)
+    svc.save_cache(root, {svc.entry_key(hanxin): svc.entry_of(
+        hanxin, Prejudgment(PREJUDGE_NO_IMPACT, (), "只是措辞"))})
+
+    judged = next(group for group in svc.prejudged_groups(root, units) if group.hero == "韩信")
+
+    assert (judged.prejudge.verdict, judged.prejudge.truncated) == (PREJUDGE_NO_IMPACT, 1)
+    assert not judged.clean  # 预判没看全正文：不进批量
+
+
 def test_evidence_text_covers_before_after_and_note_only_changes(tmp_path):
     """调整证据的纯文本：修改前后全文；A 类快照只有文字说明时出说明行。"""
     hanxin, _ = _combo_groups(tmp_path)

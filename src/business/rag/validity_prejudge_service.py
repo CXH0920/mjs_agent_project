@@ -44,7 +44,8 @@ logger = logging.getLogger(__name__)
 CACHE_FILE = "validity_prejudge_cache.json"
 # 供应商按分钟配额限流（HTTP 429）：生成器重试耗尽后先冷却再由本模块重试一次
 RATE_LIMIT_COOLDOWN_SECONDS = 60.0
-# 单块正文进提示词的上限：整将攻略可能上万字，超出部分不进预判依据
+# 单块正文进提示词的上限：超长只取开头，结论随之带截断块数（truncated_blocks）——
+# 没看全正文的预判在判定页提示「长文只看了开头」，也不进「全部判有效」
 MAX_BLOCK_CHARS = 1200
 
 SYSTEM_PROMPT = (
@@ -143,6 +144,11 @@ def needs_prejudgment(cache: dict, group: HeroGroup) -> bool:
     return entry is None or entry.get("verdict") == PREJUDGE_FAILED
 
 
+def truncated_blocks(group: HeroGroup) -> int:
+    """预判时只取了开头的语料块数（单块正文超过 MAX_BLOCK_CHARS）：结论没有看全正文。"""
+    return sum(1 for unit in group.units for block in unit.blocks if len(block.text) > MAX_BLOCK_CHARS)
+
+
 def prejudged_groups(root: Path, units: Iterable[ValidityUnit]) -> list[HeroGroup]:
     """按武将归并待判定单元，并把仍有效的预判挂到各武将行（判定页清单的数据来源）。"""
     cache = load_cache(root)
@@ -155,7 +161,7 @@ def prejudged_groups(root: Path, units: Iterable[ValidityUnit]) -> list[HeroGrou
                 verdict=entry["verdict"],
                 affected=tuple(str(name) for name in entry.get("affected") or ()),
                 reason=str(entry.get("reason") or ""), model=str(entry.get("model") or ""),
-                judged_at=str(entry.get("judged_at") or ""))
+                judged_at=str(entry.get("judged_at") or ""), truncated=truncated_blocks(group))
         groups.append(replace(group, prejudge=result))
     return groups
 

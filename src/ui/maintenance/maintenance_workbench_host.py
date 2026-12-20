@@ -215,6 +215,12 @@ class MaintenanceWorkbenchHost(QObject):
             self._drop(page)
         self._watch()  # 语料目录可能此刻才建出来
 
+    def shutdown(self) -> None:
+        """主窗口关闭：中止精化页在途的 LLM 建议（线程不能随窗口销毁），未保存的修改随之丢弃。"""
+        page = self._pages.get("refinement")
+        if page:
+            page.widget.release_suggestions()
+
     # ---------------------------------------------------------------
     # 承载：进入 / 离开 / 放大
     # ---------------------------------------------------------------

@@ -89,6 +89,21 @@ def test_embeds_in_workspace_when_it_fits(tmp_path: Path) -> None:
     _close(host, workspace)
 
 
+def test_shutdown_releases_running_suggestions(tmp_path: Path, monkeypatch) -> None:
+    """主窗口关闭：精化页在途的 LLM 建议被中止并释放生成器——线程不能随窗口销毁；
+    没建过精化页时是空操作。"""
+    host, workspace = _host(tmp_path)
+    host.shutdown()
+    host.open_refinement([])
+    released: list[int] = []
+    monkeypatch.setattr(host._pages["refinement"].widget, "release_suggestions", lambda: released.append(1))
+
+    host.shutdown()
+
+    assert released == [1]
+    _close(host, workspace)
+
+
 def test_embedded_workbench_stays_at_page_origin(tmp_path: Path) -> None:
     """页内工作台钉在页容器原点：嵌入的 QDialog 每次显示都会把自己居中摆放，页容器没有布局，
     不钉就被挪走——右下被裁掉而滚动区又报无可滚动（判定页的「关闭」、精化页底部操作行看不到）。

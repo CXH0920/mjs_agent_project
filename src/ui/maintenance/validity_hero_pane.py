@@ -77,7 +77,8 @@ class ValidityHeroPane(QFrame):
         set_ui_role(self.judge_all_button, ROLE_SECONDARY)
         self.judge_all_button.setToolTip(
             "把清单里 AI 预判「不影响」且没有点名条目的武将，各自可整将判定的条目一次判有效。\n"
-            "只看当前清单（筛选后的范围）；被判的武将逐名列在确认框里。")
+            "只看当前清单（筛选后的范围）；被判的武将逐名列在确认框里。\n"
+            "长文只看了开头的武将不在其中：预判没有看全正文，是否整将判定由你看过证据后决定。")
         self.judge_all_button.clicked.connect(self.judge_all_requested)
         batch.addWidget(self.judge_all_button)
         batch.addStretch(1)

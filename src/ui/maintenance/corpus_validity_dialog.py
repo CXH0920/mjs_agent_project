@@ -364,7 +364,7 @@ class CorpusValidityDialog(QDialog):
         show_toast(self, toast)
 
     def _on_judge_all(self) -> None:
-        """「全部判有效」：当前清单里 AI 预判不影响且没有点名条目的武将，各自可整将的条目一次判有效。"""
+        """「全部判有效」：当前清单里 AI 预判不影响、没有点名条目、正文也都看全的武将，各自可整将的条目一次判有效。"""
         heroes = [row for row in self._list_pane.visible_rows
                   if isinstance(row, HeroGroup) and row.clean and row.whole]
         if not heroes or not self._confirm_judge_all(heroes):
@@ -386,7 +386,7 @@ class CorpusValidityDialog(QDialog):
             f"{sum(len(group.whole) for group in heroes)} 条语料全部标记为有效？\n"
             f"{'、'.join(group.hero for group in heroes)}\n"
             "依据是 AI 预判「不影响」且没有点名条目——预判只是建议，请确认已看过证据。\n"
-            "需逐条确认的条目与被点名的条目不在其中；语料正文原地保留，可随时在「按条目」里翻案。",
+            "需逐条确认的条目、被点名的条目与长文只看了开头的武将不在其中；语料正文原地保留，可随时在「按条目」里翻案。",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         return answer == QMessageBox.StandardButton.Yes

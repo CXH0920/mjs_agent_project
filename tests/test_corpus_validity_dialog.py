@@ -24,6 +24,7 @@ from src.business.rag.corpus_validity_service import (
 from src.ui.maintenance import corpus_validity_dialog as dialog_module
 from src.ui.maintenance.corpus_validity_dialog import CorpusValidityDialog
 from src.ui.maintenance.validity_hero_pane import NAMED_TOOLTIP
+from src.ui.maintenance.validity_vocab import truncated_note
 from src.ui.shared.style import TONE_NEUTRAL, TONE_PROPERTY, TONE_WARNING, WARNING
 
 BASE = "2026-08-28"
@@ -725,6 +726,32 @@ def test_hero_pane_shows_ai_badge_and_marks_named_units(tmp_path: Path) -> None:
     dialog.close()
 
 
+def test_truncated_prejudgment_is_flagged_and_kept_out_of_batch(tmp_path: Path) -> None:
+    """预判只看了开头的长文：清单「说明」列与武将详情徽标都写明「长文只看了开头」（悬停给出块数与
+    上限），徽标用提醒色；这样的武将不进「全部判有效」，人工整将判定照旧可用。"""
+    _app()
+    root = _root(tmp_path)
+    path = root / "data" / "rag_corpus" / GUIDE_FILE
+    blocks = json.loads(path.read_text(encoding="utf-8"))
+    blocks[0]["text"] = "长" * (svc.MAX_BLOCK_CHARS + 1)  # guide_如姬_1：名下两块里只有它超长
+    path.write_text(json.dumps(blocks, ensure_ascii=False), encoding="utf-8")
+    _prejudge(root, {"如姬": NO_IMPACT})
+    dialog = _shown(CorpusValidityDialog(root))
+    _select(dialog, "如姬")
+    table, pane = dialog._table, dialog._hero_pane
+    row = next(index for index in range(table.rowCount()) if table.item(index, 0).text() == "如姬")
+    note = truncated_note(1)
+
+    assert (table.item(row, 1).text(), table.item(row, 1).toolTip()) == ("1 条 · 长文只看了开头", note)
+    assert note.startswith(f"有 1 块语料超过 {svc.MAX_BLOCK_CHARS} 字")
+    assert (pane.ai_badge.text(), pane.ai_badge.property(TONE_PROPERTY)) == (
+        "AI 预判不影响 · 长文只看了开头", TONE_WARNING)
+    assert pane.ai_badge.toolTip() == f"只是数值调整　{note}"
+    assert (pane.judge_all_button.text(), pane.judge_all_button.isEnabled()) == ("全部判有效", False)
+    assert pane.judge_button.text() == "整将全部判定有效（1）" and pane.judge_button.isEnabled()
+    dialog.close()
+
+
 def test_judge_all_writes_clean_heroes_after_confirmation(tmp_path: Path, monkeypatch) -> None:
     """「全部判有效」：确认框逐名列出武将、写明依据只是 AI 预判；取消不写盘，确认后只写这些武将
     可整将的条目（备注看得出是批量判的），可能影响 / 没预判的原样留着。"""
@@ -744,7 +771,8 @@ def test_judge_all_writes_clean_heroes_after_confirmation(tmp_path: Path, monkey
 
     assert len(asked) == 1 and asked[0][0] == "全部判有效"
     assert ("把以下 1 名武将名下可整将判定的 1 条语料全部标记为有效？\n如姬\n" in asked[0][1]
-            and "依据是 AI 预判「不影响」" in asked[0][1])
+            and "依据是 AI 预判「不影响」" in asked[0][1]
+            and "长文只看了开头的武将不在其中" in asked[0][1])
     assert path.read_text(encoding="utf-8") == before
 
     dialog._hero_pane.judge_all_button.click()  # 确认：写盘

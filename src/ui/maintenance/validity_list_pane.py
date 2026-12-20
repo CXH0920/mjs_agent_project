@@ -37,6 +37,7 @@ from src.ui.maintenance.validity_vocab import (
     STATUS_FILTERS,
     STATUS_TEXT,
     detail_text,
+    detail_tooltip,
 )
 from src.ui.shared.style import ROLE_GHOST, set_ui_role
 from src.ui.shared.widgets import EmptyState
@@ -225,6 +226,7 @@ class ValidityListPane(QFrame):
             name_item = QTableWidgetItem(row.label)
             name_item.setToolTip("\n".join(block.block_id for block in row.blocks))
             detail_item = QTableWidgetItem(detail_text(row))
+            detail_item.setToolTip(detail_tooltip(row))
             state_item = QTableWidgetItem(STATUS_TEXT[row.status])
             state_item.setForeground(QColor(STATUS_COLOR[row.status]))
             self.table.setItem(index, 0, name_item)

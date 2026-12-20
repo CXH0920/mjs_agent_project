@@ -901,6 +901,7 @@ def update_recommendations(self, data: list[dict]) -> None:
 - **公告检查忙碌/冷却提示**（0fff5e2 配套）：`AnnouncementUpdateCoordinator.check_announcements()` 新增 `is_busy` 拦截（"公告检查正在进行中"）与 `cooldown_remaining` 拦截（"检查过于频繁，请 N 秒后再试"）；`AnnouncementDialog.check_requested` 由直连 `service.check_now()` 改经 `check_announcements()`——直连会在冷却期静默无反馈
 - **公告更新作废阶段令牌修复**（0fff5e2 配套）：`_abort_pending_phases()` 中 `_phase_gate.release()` 改 `reset()`——作废的是在途阶段的占用、非持有者释放
 - **抓取子进程退出保护**（VUL-B2-002）：`AppServices` 新增 `shutdown_fetch_services(timeout_ms=2000)`——`cancel()` 三个抓取服务后，经 `QCoreApplication.instance().processEvents()` 事件循环泵最多等待 `timeout_ms` 让进程树真正退出（QProcess 随父对象析构不杀子进程树：browser 模式下 Playwright 的 Edge/node 会孤儿化并锁住 `data/edge_profile`，下次浏览器模式启动报 locked）；`MainWindow.closeEvent` 调用
+- **知识库维护的关闭前确认**（2026-12-20）：`MainWindow.closeEvent` 开头先问 `_rag_maintenance.confirm_close()`（精简版没有这一页，静略）——维护任务进行中或精化页有未保存的修改时弹「知识库维护尚未完成」，用户选否则 `event.ignore()` 留在窗口、退出收尾都不做；选是则由面板中止任务，并像抓取服务一样用事件循环泵等进程树退出（至多 3 秒）再放行。确认文案与善后都在面板，主窗口只多一次询问
 - **数据加载失败标记外移**（配套首启向导）：`DialogCoordinator` 新增 `_data_error` 属性 + `note_load_failed()` / `clear_data_error()`；`MainWindow._load_data()` 失败时经 `note_load_failed()` 写入标记并弹告警（弹窗与标记同源）；首启向导段 1 读该标记作数据行"加载失败"态（详见 3.15 节）
 - **武将编辑/删除忙碌守卫补全**（配套）：`HeroDetailPanel._on_info_edit()` / `_on_info_delete()` 新增 `_notify_generation_busy()` 前置调用——与攻略/相性编辑一致，生成中禁止编辑避免数据覆盖（原仅攻略/相性四个入口有守卫）
 - **相性忙碌态扩展**：`MainWindow` 构造 `HeroBrowser` 时 `busy_check` 回调新增 `synergy_service.reloading` 分支——相性数据重载期间同样拦截编辑，文案"相性数据重载"

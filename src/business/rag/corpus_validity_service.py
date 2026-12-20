@@ -119,6 +119,7 @@ class Prejudgment:
     reason: str = ""
     model: str = ""
     judged_at: str = ""
+    truncated: int = 0  # 预判时超长只取了开头的语料块数：结论没有看全正文，不进批量
 
 
 @dataclass(frozen=True)
@@ -165,9 +166,9 @@ class HeroGroup:
 
     @property
     def clean(self) -> bool:
-        """AI 预判不影响且没有点名条目：这名武将可进跨武将的「全部判有效」。"""
+        """AI 预判不影响、没有点名条目、正文也都看全了：这名武将可进跨武将的「全部判有效」。"""
         return (self.prejudge is not None and self.prejudge.verdict == PREJUDGE_NO_IMPACT
-                and not self.prejudge.affected)
+                and not self.prejudge.affected and not self.prejudge.truncated)
 
 
 # ---------------------------------------------------------------

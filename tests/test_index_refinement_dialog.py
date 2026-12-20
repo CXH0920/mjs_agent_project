@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QTextDocument
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 from src.business.rag import refinement_session as session_module
 from src.business.rag import suggest_controller as sc_module
 from src.business.rag.refinement_service import RefinementUpdate
@@ -625,6 +625,35 @@ def test_reject_cancels_running_suggest_and_releases_generator(tmp_path: Path) -
     assert worker in sc_module.LIVE_WORKERS
     worker.finished.emit()
     assert worker not in sc_module.LIVE_WORKERS
+
+
+def test_release_suggestions_aborts_running_suggest_without_asking(tmp_path: Path, monkeypatch) -> None:
+    """宿主窗口关闭：中止在途建议并释放生成器，不做未保存确认（关闭前宿主已确认过）。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+
+    class _FakeGenerator:
+        cancelled = False
+        closed = False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def close(self) -> None:
+            self.closed = True
+
+    generator = _FakeGenerator()
+    worker = sc_module.SuggestWorker(dialog._pending, generator)
+    controller = dialog._controller
+    controller._worker, controller._generator, controller._running = worker, generator, True
+    asked: list[int] = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: asked.append(1))
+
+    dialog.release_suggestions()
+
+    assert worker._cancelled is True and generator.cancelled and generator.closed
+    assert controller.is_running is False and asked == []
+    worker.finished.emit()
 
 
 def test_zombie_finish_does_not_clobber_new_round(tmp_path: Path) -> None:

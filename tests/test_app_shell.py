@@ -78,6 +78,25 @@ def test_close_cancels_fetch_services(qapp, monkeypatch) -> None:
     window.deleteLater()
 
 
+def test_close_waits_while_maintenance_page_objects(qapp, monkeypatch) -> None:
+    """知识库维护页不同意关闭（任务进行中 / 未保存的精化修改，用户选择留在窗口）时窗口不关、
+    退出收尾不做；同意后照常关闭。自建独立窗口（理由同上一条用例）。"""
+    window = MainWindow(_hero_manager(), SynergyManager(), GuideManager())
+    window.show()
+    qapp.processEvents()
+    allowed = [False, True]
+    monkeypatch.setattr(window._rag_maintenance, "confirm_close", lambda: allowed.pop(0))
+    shutdowns: list[int] = []
+    monkeypatch.setattr(window._poll_coordinator, "shutdown", lambda: shutdowns.append(1))
+
+    assert window.close() is False
+
+    assert window.isVisible() and shutdowns == []
+    assert window.close() is True
+    assert not window.isVisible() and shutdowns == [1]
+    window.deleteLater()
+
+
 def test_shutdown_fetch_services_waits_then_gives_up(qapp) -> None:
     """退出等待：进程一直不结束时必须按超时返回，不得阻塞退出。
 

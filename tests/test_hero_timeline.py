@@ -301,6 +301,31 @@ def test_is_wording_only_only_when_punctuation_or_space_differ():
     assert not is_wording_only({"date": "2026-09-20", "hero": "如姬", "skills": ["汉使北牧"]})
 
 
+def test_is_wording_only_needs_every_skill_to_show_its_change():
+    """有一名技能看不出改了什么（只有文字说明 / 缺修改后文本 / 只有技能名），就不知道这次
+    调整是不是只动了措辞：整次调整不算措辞级。各技能都有前后文本、且只差标点才算。"""
+    def mixed(*others) -> dict:
+        return _adjust_event({"skill": "甲", "before": "x，y。", "after": "x y"}, *others)
+
+    assert not is_wording_only(mixed({"skill": "乙", "change": "改为出牌阶段限一次"}))
+    assert not is_wording_only(mixed({"skill": "乙", "before": "旧文本"}))
+    assert not is_wording_only(mixed("丙"))
+    assert is_wording_only(mixed({"skill": "乙", "before": "摸1张。", "after": "摸 1张"}))
+
+
+def test_is_wording_only_keeps_numeric_symbols_next_to_digits():
+    """数字旁的 - . / % 是数值的一部分，改了就不算措辞级；远离数字时才是标点。"""
+    def wording(before: str, after: str) -> bool:
+        return is_wording_only(_adjust_event({"skill": "A", "before": before, "after": after}))
+
+    for before, after in (("造成1.5倍伤害", "造成15倍伤害"), ("上限-1", "上限1"), ("上限 - 1", "上限1"),
+                          ("概率1/2", "概率12"), ("伤害的50%", "伤害的50"), ("范围3-4", "范围34")):
+        assert not wording(before, after), (before, after)
+    for before, after in (("共计2.", "共计2"), ("北京-上海", "北京、上海"),
+                          ("判定/移动牌", "判定、移动牌"), ("概率 50 %", "概率50%")):
+        assert wording(before, after), (before, after)
+
+
 def test_adjustments_after_skips_wording_only_unless_kept():
     """措辞级调整默认不作过时 / 待判定依据；keep_wording_only 取回来供判定页留痕。"""
     timeline = {"events": [*FIXTURE_TIMELINE["events"], WORDING_ONLY_EVENT]}

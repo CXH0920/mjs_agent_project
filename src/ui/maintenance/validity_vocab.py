@@ -24,6 +24,7 @@ from src.business.rag.corpus_validity_service import (
     ValidityUnit,
     pending_counts,
 )
+from src.business.rag.validity_prejudge_service import MAX_BLOCK_CHARS
 from src.ui.shared.rich_diff import build_diff_rows, rows_to_html
 from src.ui.shared.style import (
     DANGER,
@@ -64,15 +65,29 @@ PREJUDGE_TONE = {PREJUDGE_NO_IMPACT: TONE_SUCCESS, PREJUDGE_IMPACT: TONE_WARNING
                  PREJUDGE_FAILED: TONE_NEUTRAL}
 PREJUDGE_SHORT = {PREJUDGE_NO_IMPACT: "AI 预判不影响", PREJUDGE_IMPACT: "AI 预判有影响",
                   PREJUDGE_FAILED: "AI 预判失败"}
+# 预判只看了部分正文（有语料块超长、只取了开头）：说明列的短句、徽标的后缀与悬停说明
+TRUNCATED_TEXT = "长文只看了开头"
+
+
+def truncated_note(count: int) -> str:
+    """悬停说明：截断了几块、上限多少、为什么不进批量。"""
+    return (f"有 {count} 块语料超过 {MAX_BLOCK_CHARS} 字，AI 预判只依据每块开头的 {MAX_BLOCK_CHARS} 字，"
+            "结论仅供参考；不进「全部判有效」，请看完证据再决定是否整将判定。")
 
 
 def ai_badge(prejudgment: Prejudgment) -> tuple[str, str, str]:
-    """武将详情的 AI 预判徽标：(文案, 色调, 悬停说明)。"""
+    """武将详情的 AI 预判徽标：(文案, 色调, 悬停说明)。只看了开头的长文用提醒色并写明。"""
     text = PREJUDGE_TEXT[prejudgment.verdict]
     if prejudgment.affected:
         text += f" · 点名 {len(prejudgment.affected)} 条"
+    tone = PREJUDGE_TONE[prejudgment.verdict]
+    notes = [prejudgment.reason]
+    if prejudgment.truncated:
+        text += f" · {TRUNCATED_TEXT}"
+        tone = TONE_WARNING
+        notes.append(truncated_note(prejudgment.truncated))
     meta = " · ".join(part for part in (prejudgment.model, prejudgment.judged_at) if part)
-    return text, PREJUDGE_TONE[prejudgment.verdict], "　".join(part for part in (prejudgment.reason, meta) if part)
+    return text, tone, "　".join(part for part in (*notes, meta) if part)
 
 
 def short_date(date: str) -> str:
@@ -91,6 +106,8 @@ def detail_text(row: ValidityUnit | HeroGroup) -> str:
         if row.prejudge.affected:
             # 说明列只有 170px：点名了几条比「可能影响」四个字更有用
             return f"{count} · AI 点名 {len(row.prejudge.affected)} 条"
+        if row.prejudge.verdict == PREJUDGE_NO_IMPACT and row.prejudge.truncated:
+            return f"{count} · {TRUNCATED_TEXT}"  # 同理：「不影响」没看全正文，不如直说
         return f"{count} · {PREJUDGE_SHORT[row.prejudge.verdict]}"
     if row.status == STATUS_PENDING:
         return f"基线 {short_date(row.baseline)} · 调整 {short_date(row.last_change)}"
@@ -98,6 +115,13 @@ def detail_text(row: ValidityUnit | HeroGroup) -> str:
         label = "确认" if row.status == STATUS_VALID else "失效"
         return f"{label} {short_date(row.reviewed_at)}"
     return "基线内无调整" if row.status == STATUS_VALID else "—"
+
+
+def detail_tooltip(row: ValidityUnit | HeroGroup) -> str:
+    """清单「说明」列的悬停说明：目前只有「长文只看了开头」需要在短句之外讲清楚。"""
+    if isinstance(row, HeroGroup) and row.prejudge is not None and row.prejudge.truncated:
+        return truncated_note(row.prejudge.truncated)
+    return ""
 
 
 def overview_text(units: Iterable[ValidityUnit]) -> str:

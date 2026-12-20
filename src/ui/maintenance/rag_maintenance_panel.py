@@ -19,6 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QMessageBox,
     QPushButton,
@@ -125,6 +126,9 @@ PYTHON = sys.executable
 # 执行历史内存快照上限（条数丢最旧 / 单次正文字符截断防长会话膨胀）
 _MAX_LOG_RUNS = 10
 _MAX_RUN_TEXT_CHARS = 100_000
+# 主窗口关闭、确认中止任务后等进程树退出的上限（与抓取服务的退出等待同一口径）：不等的话
+# QProcess 随窗口析构时才被杀——只杀主进程不杀孙进程，退出处还报「仍在运行」；等太久又关不掉
+_CLOSE_WAIT_SECONDS = 3.0
 
 
 class RagMaintenancePanel(QWidget):
@@ -604,18 +608,58 @@ class RagMaintenancePanel(QWidget):
 
     def _cancel_run(self) -> None:
         """日志头部「取消」：确认后终止进程树，收尾按「已取消」记（结局不看退出码）。"""
-        task = self._task
         answer = QMessageBox.question(
-            self, "取消任务", task.cancel_warning(),
+            self, "取消任务", self._task.cancel_warning(),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        task.request_cancel()
+        self._abort_run()
+
+    def _abort_run(self) -> None:
+        """终止运行中的任务（进程树）；收尾按「已取消」记。"""
+        self._task.request_cancel()
         if self._rule_doc.is_script_running():
             self._rule_doc.cancel_script()
         else:
             self._runner.cancel()
+
+    def confirm_close(self) -> bool:
+        """主窗口关闭前的确认；用户留在窗口返回 False，同意关闭则把在途的事收掉。
+
+        不问就关，子进程会在退出时被直接杀掉、没有善后：可取消的任务说明后果，确认后
+        与「取消」走同一条终止路径；不可取消的（写母本的合入 / 应用差异）中途终止会留下
+        半写入状态，只能等它结束。精化页有未保存的修改或在途的 LLM 建议时同样先问。
+        """
+        running = self._runner.is_running() or self._rule_doc.is_script_running()
+        if running and not self._task.cancellable:
+            QMessageBox.information(
+                self.window(), "任务不能中断",
+                f"「{self._task.label}」正在执行且不能中断，请等它结束后再关闭窗口。")
+            return False
+        block_reason = self._workbench.task_block_reason()
+        notes = []
+        if running:
+            notes.append(f"「{self._task.label}」仍在进行，关闭窗口会中止它。\n\n{self._task.cancel_warning()}")
+        if block_reason:
+            notes.append("索引精化页有未保存的修改或进行中的 LLM 建议，关闭后将丢失。")
+        if notes:
+            answer = QMessageBox.question(
+                self.window(), "知识库维护尚未完成", "\n\n".join(notes) + "\n\n确定要关闭窗口吗？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        if running:
+            self._abort_run()
+            deadline = time.monotonic() + _CLOSE_WAIT_SECONDS
+            while ((self._runner.is_running() or self._rule_doc.is_script_running())
+                   and time.monotonic() < deadline):
+                QApplication.processEvents()  # 进程退出的 finished 经事件循环送达，收尾照常
+                time.sleep(0.02)
+        if block_reason:
+            self._workbench.shutdown()  # 在途的建议线程不能随窗口销毁
+        return True
 
     # ---------------------------------------------------------------
     # 执行历史快照（会话内）：面板只显示当前执行，历史经下拉弹窗回看

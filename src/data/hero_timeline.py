@@ -164,15 +164,20 @@ def adjustments_after(hero: str, since: str, timeline: dict | None = None,
 
 
 def is_wording_only(event: dict) -> bool:
-    """这次调整是否只动了措辞：各技能的修改前后文本去掉标点与空白后完全相同才算。
+    """这次调整是否只动了措辞：每个技能都带修改前后文本，且各自去掉标点与空白后完全相同才算。
 
-    没有任何技能带修改前后文本（A 类快照只有文字说明）一律不算——看不出改了
-    什么就不能放行。符号（+ − × → 等）不当标点，数值与方向的变化照常算调整。
+    有技能看不出改了什么（A 类快照只有文字说明、缺修改前或后文本、只有技能名）的一律
+    不算——放行一次看不见的改动，代价高于多判一次。符号（+ − × → 等）与数字旁的
+    数值符号不当标点，数值与方向的变化照常算调整。
     """
-    pairs = [(str(entry.get("before") or ""), str(entry.get("after") or ""))
-             for entry in event.get("skills") or []
-             if isinstance(entry, dict) and entry.get("before") and entry.get("after")]
-    return bool(pairs) and all(_strip_wording(before) == _strip_wording(after)
+
+    def texts(entry) -> tuple[str, str]:
+        if not isinstance(entry, dict):
+            return "", ""  # 纯技能名条目：看不出改了什么
+        return str(entry.get("before") or ""), str(entry.get("after") or "")
+
+    pairs = [texts(entry) for entry in event.get("skills") or []]
+    return bool(pairs) and all(before and after and _strip_wording(before) == _strip_wording(after)
                                for before, after in pairs)
 
 
@@ -184,9 +189,28 @@ def split_wording_only(events: Iterable[dict]) -> tuple[list[dict], list[dict]]:
     return substantive, wording_only
 
 
+# 数字旁的这些符号是数值的一部分（负号 / 范围 / 分数 / 百分比），不当标点去掉；
+# 远离数字时才是标点（「北京-上海」的连接号、「判定/移动」的分隔号）
+_NUMERIC_MARKS = frozenset("-−－/／%％")
+# 小数点 / 千分位 / 比号：夹在两个数字之间才是数值，句末的点照常去掉
+_NUMERIC_GLUE = frozenset(".,:")
+
+
 def _strip_wording(text: str) -> str:
-    return "".join(char for char in text
-                   if not char.isspace() and not unicodedata.category(char).startswith("P"))
+    """去掉空白与标点后的文本；紧贴数字的数值符号保留（「上限-1」不等于「上限1」）。"""
+    compact = "".join(char for char in text if not char.isspace())
+    return "".join(char for index, char in enumerate(compact) if not _dropped(compact, index))
+
+
+def _dropped(compact: str, index: int) -> bool:
+    char = compact[index]
+    digit_before = index > 0 and compact[index - 1].isdigit()
+    digit_after = index + 1 < len(compact) and compact[index + 1].isdigit()
+    if char in _NUMERIC_MARKS:
+        return not (digit_before or digit_after)
+    if char in _NUMERIC_GLUE:
+        return not (digit_before and digit_after)
+    return unicodedata.category(char).startswith("P")
 
 
 def _events(timeline: dict | None) -> list[dict]:

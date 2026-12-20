@@ -987,3 +987,9 @@ class IndexRefinementDialog(QDialog):
             if not self._confirm_discard():
                 return
         super().reject()
+
+    def release_suggestions(self) -> None:
+        """宿主窗口关闭：中止在途建议并释放生成器，不做未保存确认——关不关已由宿主问过。"""
+        self._close_suggest_progress()
+        if self._controller.is_running:
+            self._controller.cancel_and_shutdown()

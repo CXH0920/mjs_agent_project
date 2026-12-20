@@ -229,7 +229,12 @@ class MainWindow(QMainWindow):
 
         QProcess 随父对象析构不杀子进程树：browser 模式会孤儿化 Edge/node
         并锁住 data/edge_profile，下次启动报 locked（VUL-B2-002）。
+        知识库维护有任务进行中或未保存的精化修改时先确认，用户留在窗口则不关。
         """
+        maintenance = getattr(self, "_rag_maintenance", None)
+        if maintenance is not None and not maintenance.confirm_close():
+            event.ignore()
+            return
         self._poll_coordinator.shutdown()
         self._peak_select.shutdown()
         self._capture_service.shutdown()

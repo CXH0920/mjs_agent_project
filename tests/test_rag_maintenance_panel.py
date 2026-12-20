@@ -1185,6 +1185,108 @@ def test_cancel_routes_to_rule_doc_runner(tmp_path: Path, monkeypatch) -> None:
     panel.close()
 
 
+def test_close_asks_before_aborting_running_task(tmp_path: Path, monkeypatch) -> None:
+    """主窗口关闭：可取消的任务进行中先说明后果（与「取消」同一份文案）——选否留在窗口、进程不动；
+    选是才中止任务。没有任务、没有未保存内容时不弹框。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    _no_toasts(panel, monkeypatch)
+    asked: list[str] = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(
+        "src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+        lambda parent, title, text, *args, **kwargs: (asked.append(text), next(answers))[1])
+    assert panel.confirm_close() and asked == []  # 空闲：直接关
+
+    panel._run_index()
+
+    assert not panel.confirm_close()
+    assert runner.cancelled == 0 and not panel._task.cancel_requested
+    assert "「重建向量索引」仍在进行，关闭窗口会中止它" in asked[0] and "保持原样" in asked[0]
+    assert panel.confirm_close()
+    assert runner.cancelled == 1 and panel._task.cancel_requested
+    panel.close()
+
+
+def test_close_waits_for_aborted_task_to_end(tmp_path: Path, monkeypatch) -> None:
+    """确认关闭并中止任务后，等进程真的退出再放行；进程迟迟不退出时到时限也放行，不让窗口关不掉。"""
+    class _SlowRunner(_StubRunner):
+        def __init__(self) -> None:
+            super().__init__()
+            self.checks = 0
+
+        def cancel(self) -> None:
+            self.cancelled += 1  # 进程树被杀后要过一会儿才退出
+
+        def is_running(self) -> bool:
+            self.checks += 1
+            if self.cancelled and self.checks > 4:
+                self.running = False
+            return self.running
+
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _SlowRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    _no_toasts(panel, monkeypatch)
+    monkeypatch.setattr("src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+                        lambda *_a, **_k: QMessageBox.StandardButton.Yes)
+    panel._run_index()
+
+    assert panel.confirm_close() and runner.running is False  # 问过几次之后进程才退出
+
+    monkeypatch.setattr(rag_panel, "_CLOSE_WAIT_SECONDS", 0.05)
+    runner.cancelled = 0
+    runner.running = True
+    monkeypatch.setattr(runner, "is_running", lambda: True)  # 杀不掉：到时限也得放行
+    started = time.monotonic()
+    assert panel.confirm_close() and time.monotonic() - started >= 0.05
+    panel.close()
+
+
+def test_close_refused_while_uncancellable_task_runs(tmp_path: Path, monkeypatch) -> None:
+    """写母本的合入中途终止会留下半写入状态：任务不能中断时关闭被拒绝并说明原因，不问「是否继续」。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    monkeypatch.setattr(panel._rule_doc, "is_script_running", lambda: True)
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(QMessageBox, "information",
+                        lambda _p, title, text, *_a: shown.append((title, text)))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_a, **_k: shown.append(("question", "")))
+    panel._rule_doc._last_command = "apply_rule_proposal.py"
+    panel._on_rule_doc_script_started()
+
+    assert not panel.confirm_close()
+
+    assert shown == [("任务不能中断", "「合入元规则提案」正在执行且不能中断，请等它结束后再关闭窗口。")]
+    panel.close()
+
+
+def test_close_asks_before_discarding_unsaved_refinement_work(tmp_path: Path, monkeypatch) -> None:
+    """索引精化页有未保存的修改 / 进行中的 LLM 建议：关闭前先问；选否不动它，选是随窗口丢弃并中止建议。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    monkeypatch.setattr(panel._workbench, "task_block_reason",
+                        lambda: "索引精化页有未保存的修改，请先保存或放弃，再执行重建任务。")
+    released: list[int] = []
+    monkeypatch.setattr(panel._workbench, "shutdown", lambda: released.append(1))
+    asked: list[str] = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(
+        "src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+        lambda parent, title, text, *args, **kwargs: (asked.append(text), next(answers))[1])
+
+    assert not panel.confirm_close() and released == []
+
+    assert panel.confirm_close() and released == [1]
+    assert "索引精化页有未保存的修改或进行中的 LLM 建议，关闭后将丢失" in asked[0]
+    panel.close()
+
+
 def test_index_meta_notes_unfinished_rebuild(tmp_path: Path, monkeypatch) -> None:
     """上次重建未完成：索引元信息置顶说明索引不可用，需重新重建。"""
     _app()
