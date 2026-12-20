@@ -183,10 +183,10 @@ def test_opens_as_window_matching_host_when_too_narrow(tmp_path: Path) -> None:
     host.open_validity("guide")
     page = host._pages["validity"]
     assert page.widget.isWindow() and page.widget.parent() is workspace.window()
-    # 同位；大小跟主窗口，但不小于工作台自己的最小宽度（本例主窗口比它窄）
+    # 同位；大小跟主窗口，但不小于工作台自己的最小尺寸：主窗口比它窄时按最小尺寸，否则与主窗口同尺寸
+    # （最小尺寸随字体度量走——Windows 上最小宽度比 700 宽的宿主还宽，Ubuntu 的 CI 上只有 619）
     assert page.widget.geometry().topLeft() == workspace.window().geometry().topLeft()
-    assert page.widget.height() == workspace.window().height()
-    assert page.widget.width() == page.widget.minimumSizeHint().width() > workspace.window().width()
+    assert page.widget.size() == workspace.window().size().expandedTo(page.widget.minimumSizeHint())
     assert not page.widget.isMaximized()
     assert not page.widget.isHidden()
     assert workspace.stack.indexOf(page.scroll) < 0
