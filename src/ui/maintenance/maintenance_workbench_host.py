@@ -6,8 +6,9 @@
 工作台改成懒加载单例，承载为右侧工作区里的页内工作区：
 
 - 放得下就进右侧工作区（QScrollArea 页容器：高度不够出纵向滚动、宽度不够出横向
-  滚动，都不撑大主窗口）；主窗口比工作台最小宽度还窄时放不下，直接以独立窗口最大化
-  打开。两种形态是同一个实例，「放大 / 还原」只是换地方显示，筛选与选中不丢；
+  滚动，都不撑大主窗口）；主窗口比工作台最小宽度还窄时放不下，以独立窗口打开——位置与
+  大小跟主窗口一致（主窗口最大化时它同样最大化）。两种形态是同一个实例，「放大 / 还原」
+  只是换地方显示，筛选与选中不丢；
 - 离开沿用工作台自己的「关闭」→ reject()（精化页带未保存确认），finished 即离开页内；
   页内形态下吞掉 Esc，免得在搜索框里误按一下就离开页面；
 - 语料目录监听（QFileSystemWatcher + 去抖 + 修改时间快照）：工作台写盘后通知宿主
@@ -54,7 +55,8 @@ class _WorkbenchPage(QWidget):
 
     故意不用布局：工作台的布局含按宽度折行的控件，滚动区会据其 heightForWidth 把高度
     顶到内容偏好（上千像素），最大化窗口里也出纵向滚动条。手工定尺寸后滚动区只认最小
-    尺寸——视口够大就铺满，不够才出滚动条。
+    尺寸——视口够大就铺满，不够才出滚动条。位置也在这里定：嵌入的 QDialog 每次显示都会
+    把自己居中摆放，没有布局把它摆回来，每次铺开都钉回左上角。
     """
 
     def __init__(self, widget: QWidget, parent=None) -> None:
@@ -82,6 +84,12 @@ class _WorkbenchPage(QWidget):
         super().resizeEvent(event)
         self._fit()
 
+    def showEvent(self, event) -> None:
+        # 工作区在页隐藏期间进入时，工作台的显示事件推迟到本页显示时才发（子控件先于本页），
+        # 它借那一刻把自己居中：这里再铺一次，钉回原点
+        super().showEvent(event)
+        self._fit()
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if event.type() == QEvent.Type.LayoutRequest:
             self._fit()  # 工作台的最小尺寸变了：重新铺开并告知滚动区
@@ -92,6 +100,7 @@ class _WorkbenchPage(QWidget):
         if self.widget is None:
             return
         hint = self.widget.minimumSizeHint()
+        self.widget.move(0, 0)
         self.widget.resize(max(self.width(), hint.width()), max(self.height(), hint.height()))
 
 
@@ -243,13 +252,23 @@ class MaintenanceWorkbenchHost(QObject):
             QTimer.singleShot(0, lambda: self._apply_ratio(page))
 
     def _zoom(self, page: _Page) -> None:
-        """放大：工作台离开页容器，以主窗口为父成为独立窗口并最大化；右侧回到进入前的对象面板。"""
+        """放大：工作台离开页容器，以主窗口为父成为独立窗口；右侧回到进入前的对象面板。
+
+        位置与大小跟主窗口走：主窗口最大化时它同样最大化，否则与主窗口同位同大小——
+        铺满全屏会盖住别的窗口，也比用户习惯的主窗口大一圈。几何在 show() 之后设：
+        QDialog 显示时会把自己摆到父窗口居中的位置。
+        """
         page.zoomed = True
         self._workspace.hide_page(page.scroll)
         page.host.detach(page.widget)
-        page.widget.setParent(self._workspace.window(), Qt.WindowType.Window)
-        page.widget.setWindowState(Qt.WindowState.WindowMaximized)
+        window = self._workspace.window()
+        page.widget.setParent(window, Qt.WindowType.Window)
+        maximized = window.isMaximized() or window.isFullScreen()
+        page.widget.setWindowState(
+            Qt.WindowState.WindowMaximized if maximized else Qt.WindowState.WindowNoState)
         page.widget.show()
+        if not maximized:
+            page.widget.setGeometry(window.geometry())
 
     def _embed(self, page: _Page) -> None:
         """收回页容器（setParent 清掉窗口标志，重新成为子控件）。"""

@@ -9,7 +9,6 @@ from __future__ import annotations
 from src.business.rag.audit_service import AuditIssue
 from src.ui.maintenance.maintenance_todo_badges import (
     banner_order,
-    blocked_by,
     nav_badges,
     refine_button_text,
     refinement_counts,
@@ -140,23 +139,21 @@ def test_weekly_steps_blank_when_done_and_fallbacks() -> None:
     ]
 
 
-def test_blocked_by_unassigned_and_headline() -> None:
-    """前序未完成时给出应先完成的步骤号；不属于任何步骤的条目单列；收起时的一行只说下一步，
-    并带其余待处理步数与步骤外提示数，全部完成时另起一句。"""
+def test_unassigned_and_headline() -> None:
+    """不属于任何步骤的条目单列；收起时的一行只说下一步，并带其余待处理步数与步骤外提示数，
+    全部完成时另起一句。"""
     issues = [
         AuditIssue(kind="combo_validity_pending", message="配队待判定", count=2),
         AuditIssue(kind="audit_self_failed", message="审计自身失败", severity="error"),
     ]
     steps = weekly_steps(issues, [_row("甲", "待重建")])
-    assert blocked_by(steps, 3) == 2
-    assert blocked_by(steps, 2) is None
     assert [issue.kind for issue in unassigned_issues(issues)] == ["audit_self_failed"]
     assert todo_headline(steps, unassigned_issues(issues)) == (
-        "下一步「2 重建语料」：1 项待重建；另有 1 步待处理；1 条提示需留意")
+        "下一步「② 重建语料」：1 项待重建；另有 1 步待处理；1 条提示需留意")
     index_only = weekly_steps([], [], index_row={"name": "向量索引", "status": "未构建"})
-    assert todo_headline(index_only, []) == "下一步「6 同步向量索引」：向量索引未构建"
+    assert todo_headline(index_only, []) == "下一步「⑥ 同步向量索引」：向量索引未构建"
     only_rebuild = steps[:2] + weekly_steps([], [_row("甲")])[2:]  # 只有第 2 步未完成
-    assert todo_headline(only_rebuild, []) == "下一步「2 重建语料」：1 项待重建"
+    assert todo_headline(only_rebuild, []) == "下一步「② 重建语料」：1 项待重建"
     done = weekly_steps([], [_row("甲")])
     assert todo_headline(done, []) == "本周待办已全部完成"
     assert todo_headline(done, issues[1:]) == "本周待办已全部完成；另有 1 条提示需留意"

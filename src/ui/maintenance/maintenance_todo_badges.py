@@ -29,12 +29,19 @@ _REVIEW_KINDS = frozenset({"curated_stale", "curated_stale_possible", "card_cura
 # 索引同步收尾——向量检索要等判定与精化落定后重建才反映得出来
 STEP_SOURCES, STEP_REBUILD, STEP_VALIDITY, STEP_REFINE, STEP_RULE_DOC, STEP_INDEX = range(1, 7)
 _STEP_TITLES = ("数据源维护", "重建语料", "有效性判定", "索引精化", "元规则母本", "同步向量索引")
+# 步骤序号的界面写法：圈码，和摘要里的数量（「114 对」「2 步」）区分得开
+_STEP_MARKS = "①②③④⑤⑥"
 # 归「数据源维护」一步的落点页签，以及处置是更新武将数据 / 补齐时间轴的两类同步风险条目
 _SOURCE_TABS = frozenset({"武将分类维护", "专属牌维护", "卡牌点数维护", "装备属性维护"})
 _SYNC_RISK_KINDS = frozenset({"heroes_unsynced", "timeline_missing"})
 _VALIDITY_KINDS = frozenset({"guide_validity_pending", "combo_validity_pending"})
 # 向量索引落后于语料 / 尚未建成 / 上次重建中断：与页面级结果条留「立即同步」的口径一致
 _INDEX_STALE = ("待同步", "未构建", "未完成")
+
+
+def step_mark(order: int) -> str:
+    """步骤序号的界面写法（①–⑥）：收起态导语与展开态步骤行共用。"""
+    return _STEP_MARKS[order - STEP_SOURCES]
 
 
 def issue_count(issue: AuditIssue) -> int:
@@ -202,11 +209,6 @@ def weekly_steps(issues: list[AuditIssue], rows: list[dict], proposal_pending: i
     ]
 
 
-def blocked_by(steps: list[TodoStep], order: int) -> int | None:
-    """该步之前还有未完成的步骤时，返回其中最早的一步（即当前的「下一步」）；没有则 None。"""
-    return next((step.order for step in steps if step.order < order and step.count), None)
-
-
 def unassigned_issues(issues: list[AuditIssue]) -> list[AuditIssue]:
     """不属于任何待办步骤的条目（如审计自身失败）：在待办条里单列，不并入步骤。"""
     return [issue for issue in issues if issue_step(issue) is None]
@@ -217,7 +219,7 @@ def todo_headline(steps: list[TodoStep], others: list[AuditIssue]) -> str:
     todo = [step for step in steps if step.count]
     if not todo:
         return "本周待办已全部完成" + (f"；另有 {len(others)} 条提示需留意" if others else "")
-    text = f"下一步「{todo[0].order} {todo[0].title}」：{todo[0].summary}"
+    text = f"下一步「{step_mark(todo[0].order)} {todo[0].title}」：{todo[0].summary}"
     if len(todo) > 1:
         text += f"；另有 {len(todo) - 1} 步待处理"
     if others:

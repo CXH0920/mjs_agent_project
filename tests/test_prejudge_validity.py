@@ -11,7 +11,9 @@ from src.business.rag.corpus_validity_service import (
     PREJUDGE_FAILED,
     PREJUDGE_IMPACT,
     PREJUDGE_NO_IMPACT,
+    group_units_by_hero,
     load_validity,
+    sort_units,
 )
 from src.scripts import prejudge_validity as prj
 from src.ui.maintenance.maintenance_task_state import TaskProgress
@@ -24,9 +26,9 @@ from tests.test_validity_prejudge_service import IMPACT, NO_IMPACT, _response
 MALFORMED = {"verdict": "none"}  # 没有 affects：结构不合法
 
 
-def _setup(tmp_path, monkeypatch, generator):
+def _setup(tmp_path, monkeypatch, generator, extra_events=()):
     """组合语料有两名待判定武将（韩信在前、如姬在后）；冷却与放慢的等待都不真等，只记账。"""
-    root = _service_root(tmp_path, [HANXIN_CHANGE_EVENT])
+    root = _service_root(tmp_path, [HANXIN_CHANGE_EVENT, *extra_events])
     monkeypatch.setattr(prj, "ROOT", root)
     monkeypatch.setattr(prj, "setup_stdout", lambda: None)
     monkeypatch.setattr(prj, "install_crash_logger", lambda _name: None)
@@ -37,7 +39,29 @@ def _setup(tmp_path, monkeypatch, generator):
 
 
 def _combo_groups(root):
-    return svc.prejudged_groups(root, [unit for unit in load_validity(root) if unit.kind == KIND_COMBO])
+    # 按判定页的读法读（CorpusValidityDialog._rows）：先 sort_units 再归并，与脚本的文件序不同
+    return svc.prejudged_groups(root, sort_units(unit for unit in load_validity(root) if unit.kind == KIND_COMBO))
+
+
+def test_page_reads_what_the_script_wrote_in_other_order(tmp_path, monkeypatch):
+    """脚本按语料文件序归并、判定页按最近调整倒序归并：韩信名下两对的最近调整日期不同，两侧
+    条目次序相反。预判落盘后判定页的读法也要挂得上——否则脚本报「全部武将已有预判」，
+    页面上却没有这名武将的结论，重跑也补不回来。"""
+    suwu_later = {"date": "2026-11-20", "hero": "苏武", "change_type": "削弱",
+                  "skills": [{"skill": "汉使北牧", "before": "摸两张牌", "after": "摸一张牌"}],
+                  "source": "announcement", "ref": "https://x/229", "announcement_title": "平衡性调整"}
+    generator = FakeGenerator([_response(NO_IMPACT)] * 3)  # 韩信 / 苏武 / 如姬
+    root, _ = _setup(tmp_path, monkeypatch, generator, extra_events=[suwu_later])
+    prj.main(["--kind", "combo"])
+    units = [unit for unit in load_validity(root) if unit.kind == KIND_COMBO]
+
+    def labels(groups):
+        return [[unit.label for unit in group.units] for group in groups]
+
+    page_groups = _combo_groups(root)
+    assert labels(page_groups) != labels(group_units_by_hero(units))  # 夹具确实让两侧次序不同
+    hanxin = next(group for group in page_groups if group.hero == "韩信")
+    assert hanxin.prejudge is not None and hanxin.prejudge.verdict == PREJUDGE_NO_IMPACT and hanxin.clean
 
 
 def test_main_nothing_pending_exits_2_without_touching_llm(tmp_path, monkeypatch):

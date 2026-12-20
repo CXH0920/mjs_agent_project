@@ -54,6 +54,17 @@ def test_fingerprint_follows_evidence_and_corpus_text(tmp_path):
     assert svc.entry_key(hanxin) == "combo/韩信"
 
 
+def test_fingerprint_ignores_order_of_units_and_changes(tmp_path):
+    """指纹只认内容、不认排列：脚本按语料文件序归并，判定页按最近调整倒序归并（sort_units），
+    名下各条的最近调整日期不同时两侧次序就不同——指纹随次序变的话，预判写进了缓存在页面上却读不到。"""
+    hanxin, riji = _combo_groups(tmp_path)
+    assert len(hanxin.units) == 2
+    reordered = replace(hanxin, units=hanxin.units[::-1])  # 名下条目换个次序
+    assert svc.fingerprint(reordered) == svc.fingerprint(hanxin)
+    two_changes = replace(hanxin, changes=(*hanxin.changes, *riji.changes))
+    assert svc.fingerprint(replace(two_changes, changes=two_changes.changes[::-1])) == svc.fingerprint(two_changes)
+
+
 def test_cache_round_trip_and_stale_entries_drop(tmp_path, monkeypatch):
     """写进去读得出来；语料变了旧条目作废；缺失 / 损坏按空处理（判定页每次重读快照都会读）。"""
     root = _root(tmp_path)

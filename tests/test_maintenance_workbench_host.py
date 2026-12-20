@@ -9,7 +9,7 @@ import shutil
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
@@ -89,15 +89,50 @@ def test_embeds_in_workspace_when_it_fits(tmp_path: Path) -> None:
     _close(host, workspace)
 
 
-def test_opens_as_maximized_window_when_too_narrow(tmp_path: Path) -> None:
-    """工作区太窄放不下：不入页内、不撑宽工作区，以工作区所在窗口为父的独立窗口最大化打开；
-    此时点「还原」因仍放不下而收起窗口，回到进入前的对象面板。"""
+def test_embedded_workbench_stays_at_page_origin(tmp_path: Path) -> None:
+    """页内工作台钉在页容器原点：嵌入的 QDialog 每次显示都会把自己居中摆放，页容器没有布局，
+    不钉就被挪走——右下被裁掉而滚动区又报无可滚动（判定页的「关闭」、精化页底部操作行看不到）。
+    首次进入、关闭再进、放大后还原、进入时工作区还没显示（显示事件推迟到父级显示时）都在原点。"""
+    host, workspace = _host(tmp_path)
+    host.open_validity("combo")
+    page = host._pages["validity"]
+    assert page.widget.pos() == QPoint(0, 0) and page.widget.size() == page.host.size()
+
+    page.widget.reject()
+    host.open_validity("combo")
+    assert page.widget.pos() == QPoint(0, 0)
+
+    host.toggle_zoom()
+    host.toggle_zoom()
+    assert page.widget.pos() == QPoint(0, 0)
+
+    host.open_refinement([])
+    assert host._pages["refinement"].widget.pos() == QPoint(0, 0)
+
+    host.invalidate()
+    workspace.hide()
+    host.open_validity("combo")
+    widget = host._pages["validity"].widget
+    assert not widget.isVisible()  # 父级未显示：工作台的显示事件还没到，到了也不能被挪走
+    workspace.show()
+    QApplication.processEvents()
+    assert widget.isVisible() and widget.pos() == QPoint(0, 0)
+    _close(host, workspace)
+
+
+def test_opens_as_window_matching_host_when_too_narrow(tmp_path: Path) -> None:
+    """工作区太窄放不下：不入页内、不撑宽工作区，以工作区所在窗口为父的独立窗口打开——位置与
+    大小跟该窗口一致（不铺满全屏）；此时点「还原」因仍放不下而收起窗口，回到进入前的对象面板。"""
     host, workspace = _host(tmp_path, width=700)
     width = workspace.width()
     host.open_validity("guide")
     page = host._pages["validity"]
     assert page.widget.isWindow() and page.widget.parent() is workspace.window()
-    assert page.widget.windowState() & Qt.WindowState.WindowMaximized
+    # 同位；大小跟主窗口，但不小于工作台自己的最小宽度（本例主窗口比它窄）
+    assert page.widget.geometry().topLeft() == workspace.window().geometry().topLeft()
+    assert page.widget.height() == workspace.window().height()
+    assert page.widget.width() == page.widget.minimumSizeHint().width() > workspace.window().width()
+    assert not page.widget.isMaximized()
     assert not page.widget.isHidden()
     assert workspace.stack.indexOf(page.scroll) < 0
     assert workspace.width() == width
@@ -107,6 +142,24 @@ def test_opens_as_maximized_window_when_too_narrow(tmp_path: Path) -> None:
     host.toggle_zoom()
     assert not page.zoomed and not page.widget.isVisible()
     assert host.state() == ("", False)
+    _close(host, workspace)
+
+
+def test_zoomed_workbench_is_maximized_only_when_host_is(tmp_path: Path) -> None:
+    """主窗口最大化时，独立窗口跟着最大化；主窗口恢复普通大小后再放大，就与主窗口同位同大小。"""
+    host, workspace = _host(tmp_path, width=700)
+    workspace.showMaximized()
+    QApplication.processEvents()
+    host.open_validity("guide")
+    page = host._pages["validity"]
+    assert page.widget.isWindow() and page.widget.isMaximized()
+
+    workspace.showNormal()
+    QApplication.processEvents()
+    host.toggle_zoom()  # 还原：仍放不下，停在对象面板
+    host.open_validity("guide")  # 再次进入：不再最大化，与主窗口同位
+    assert page.widget.isWindow() and not page.widget.isMaximized()
+    assert page.widget.geometry().topLeft() == workspace.window().geometry().topLeft()
     _close(host, workspace)
 
 

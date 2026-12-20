@@ -803,6 +803,14 @@ QFrame#noticeBanner[tone="warning"] {{ background-color: {WARNING_SOFT}; border-
 QFrame#noticeBanner[tone="danger"] {{ background-color: {DANGER_SOFT}; border-left-color: {DANGER}; }}
 QLabel#noticeBannerTitle {{ font-weight: bold; }}
 QLabel#noticeBannerMessage {{ color: {MUTED_TEXT}; font-size: {FONT_SIZE_SM}px; }}
+/* 本周待办条的动作按钮：一步一行的清单里要紧凑、等宽（右侧对齐成列）。尺寸由本规则定，
+   配色仍走 uiRole——下一步那一行带边框，其余是无边框的文字按钮 */
+QPushButton#weeklyTodoAction {{
+    min-height: 22px;
+    min-width: 84px;
+    padding: 0 8px;
+    font-size: {FONT_SIZE_SM}px;
+}}
 
 QFrame#recommendationCard {{
     background-color: {SURFACE};

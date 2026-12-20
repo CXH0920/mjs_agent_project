@@ -98,13 +98,24 @@ def save_cache(root: Path, cache: dict) -> None:
     atomic_write_json(path, {"version": 1, "heroes": cache}, indent=1)
 
 
+def _row_key(row: list) -> str:
+    """指纹里各行的排序键：行内嵌着列表（技能明细、块正文），统一按序列化后的文本排。"""
+    return json.dumps(row, ensure_ascii=False)
+
+
 def fingerprint(group: HeroGroup) -> str:
-    """预判依据的指纹：该武将的调整证据 + 名下待判定条目的正文。"""
+    """预判依据的指纹：该武将的调整证据 + 名下待判定条目的正文。
+
+    只认内容、不认排列：条目与调整各自排序后再算——脚本按语料文件序归并，判定页按最近
+    调整倒序归并（sort_units），名下各条的最近调整日期不同时两侧次序就不同。
+    """
     payload = {
-        "changes": [[change.hero, change.date, change.change_type, change.title, change.ref, change.note,
-                     [[skill["skill"], skill["before"], skill["after"], skill["note"]] for skill in change.skills]]
-                    for change in group.changes],
-        "units": [[unit.kind, unit.label, [block.text for block in unit.blocks]] for unit in group.units],
+        "changes": sorted(
+            ([change.hero, change.date, change.change_type, change.title, change.ref, change.note,
+              [[skill["skill"], skill["before"], skill["after"], skill["note"]] for skill in change.skills]]
+             for change in group.changes), key=_row_key),
+        "units": sorted(([unit.kind, unit.label, [block.text for block in unit.blocks]]
+                         for unit in group.units), key=_row_key),
     }
     return hashlib.md5(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
