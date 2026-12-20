@@ -38,6 +38,7 @@ from src.business.rag.corpus_validity_service import KIND_COMBO, KIND_GUIDE
 from src.business.rag.hero_brief import load_hero_briefs
 from src.business.rag.refinement_service import list_pending
 from src.config.env import PROJECT_ROOT
+from src.config.profiles import has_available_api_profile
 from src.ui.maintenance.card_points_panel import CardPointsPanel
 from src.ui.maintenance.corpus_meta_viewer import (
     show_corpus_meta,
@@ -70,6 +71,7 @@ from src.ui.maintenance.maintenance_workbench_host import MaintenanceWorkbenchHo
 from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
 from src.ui.maintenance.readonly_viewer_dialog import ReadonlyViewerDialog
 from src.ui.maintenance.rule_doc.script_feedback import (
+    OPEN_API_CONFIG,
     REBUILD_RULE_CORPUS,
     SYNC_INDEX,
     VIEW_LOG,
@@ -92,6 +94,9 @@ from src.ui.shared.widgets import PageActionBar, show_toast
 # 语料任务/索引新鲜度判定（TASK_DEFS、task_states、INDEX_*、index_state、块数缓存）
 # 已下沉 src/business/rag/corpus_freshness.py（P0-2：采集完成提醒/芯片菜单/生成
 # 预检多方共用的单一事实源），顶部 import 兼容 re-export 保持模块级名字不变。
+
+# AI 预判没跑成（没有可用的大模型档案，或通道不可用）时的页面级结果条：不启动 / 不重试，给出配置入口
+_PREJUDGE_BLOCKED = (TONE_WARNING, "预判未执行", "没有可用的大模型 API 档案，或通道不可用。", ("打开 API 配置", OPEN_API_CONFIG))
 
 # 左栏上组「维护对象」：(key/显示名, 语料任务名)；key 与 AuditIssue.target_tab
 # 去掉「维护」后缀同名（如「武将分类维护」→「武将分类」），audit_service 无需改动
@@ -201,7 +206,7 @@ class RagMaintenancePanel(QWidget):
 
         # 页面级结果条（操作栏下方、本周待办条上方）：语料重建 / 合入成功后若向量索引落后，留一条「立即同步」
         self._result_bar = ScriptResultBar(self)
-        self._result_bar.action_requested.connect(lambda _key: self._run_index())
+        self._result_bar.action_requested.connect(self._on_result_action)
         layout.addWidget(self._result_bar)
 
         # 本周待办条：六个工作台的待办按处理次序串成一条，有未完成步骤才出现
@@ -225,6 +230,7 @@ class RagMaintenancePanel(QWidget):
         self._workbench = MaintenanceWorkbenchHost(self._root, self._workspace, self)
         self._workbench.corpus_changed.connect(self._on_corpus_changed)
         self._workbench.page_changed.connect(self._sync_workbench_button)
+        self._workbench.prejudge_requested.connect(self._run_prejudge)
         self._zoom_button.clicked.connect(self._workbench.toggle_zoom)
 
     def _setup_sources(self) -> None:
@@ -482,11 +488,13 @@ class RagMaintenancePanel(QWidget):
             QMessageBox.information(self, "正在执行", "已有维护任务运行中，请等待完成。")
             return
         # 重建会改写精化页读着的语料：有未保存修改 / 建议进行中时先拦下，由用户回页内处理
-        if reason := self._workbench.task_block_reason():
+        # （AI 预判只写本地缓存、不动语料，不在此列）
+        prejudging = module.endswith("prejudge_validity")
+        if not prejudging and (reason := self._workbench.task_block_reason()):
             QMessageBox.information(self, "请先处理索引精化页", reason)
             return
         # 子进程加 -u：脚本阶段行是普通 print，走管道时按块缓冲，进度会成批迟到
-        kind = "index" if module.endswith("indexer") else "corpus"
+        kind = "index" if module.endswith("indexer") else "prejudge" if prejudging else "corpus"
         self._task.begin(friendly_label(module, extra_args), module, extra_args,
                          kind=kind, cancellable=True)
         self._set_busy(True)
@@ -510,7 +518,9 @@ class RagMaintenancePanel(QWidget):
         self._append_log_run_text(text)
 
     def _on_finished(self, code: int) -> None:
-        self._finish_task(code, *self._task.outcome_for(code))
+        # AI 预判只写本地缓存、不动语料：收尾不必再看向量索引是否落后
+        outcome, note = self._task.outcome_for(code)
+        self._finish_task(code, outcome, note, corpus_changed=self._task.kind != "prejudge")
 
     def _finish_task(self, code: int, outcome: str, note: str = "",
                      corpus_changed: bool = True) -> None:
@@ -528,9 +538,31 @@ class RagMaintenancePanel(QWidget):
         if task.module.endswith("maintain_rag") and code != FAILED_TO_START_EXIT_CODE:
             self._workbench.invalidate()
         self.refresh()
+        if task.kind == "prejudge":
+            # 判定页重读快照即带上预判结论；没跑成（通道不可用）时留一条打开 API 配置的入口
+            self._workbench.refresh_validity()
+            if outcome == "notice":
+                self._result_bar.show_result(_PREJUDGE_BLOCKED)
+            return
         # 语料有变更的收尾（含索引没建成的提醒）都看一眼向量索引，落后就留同步入口
         if outcome in ("success", "notice") and corpus_changed:
             self._result_bar.show_result(self._sync_result(f"{task.label}完成"))
+
+    def _run_prejudge(self, kind: str) -> None:
+        """判定页「AI 预判」：脚本走任务通道（进度、取消、执行历史）；没有可用的大模型档案时不启动。"""
+        if not has_available_api_profile():
+            self._result_bar.show_result(_PREJUDGE_BLOCKED)
+            return
+        self._run_module("src.scripts.prejudge_validity", ["--kind", kind])
+
+    def _on_result_action(self, key: str) -> None:
+        """页面级结果条的「下一步」：同步向量索引，或打开 API 配置（AI 预判没跑成时）。"""
+        if key == OPEN_API_CONFIG:
+            from src.ui.configuration.settings_dialog import SettingsDialog
+
+            SettingsDialog(parent=self.window()).exec()
+        else:
+            self._run_index()
 
     def _sync_result(self, lead: str = "") -> tuple | None:
         """向量索引落后或未完成时的页面级结果条；索引最新返回 None（结果条随之隐藏）。

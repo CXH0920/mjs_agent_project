@@ -116,6 +116,7 @@ class MaintenanceWorkbenchHost(QObject):
 
     corpus_changed = Signal(str)  # 语料目录有写盘：写盘的工作台名；外部改动为空串
     page_changed = Signal()       # 显示中的工作台或其放大状态变了
+    prejudge_requested = Signal(str)  # 判定页请求 AI 预判（语料类型），脚本由面板执行
 
     def __init__(self, root: Path, workspace: MaintenanceWorkspace, parent=None) -> None:
         super().__init__(parent)
@@ -157,10 +158,18 @@ class MaintenanceWorkbenchHost(QObject):
     def open_validity(self, kind: str) -> None:
         """进入语料有效性判定（语料类型由入口决定）；每次进入重读快照。"""
         self._collect_zoom()
-        page = self._pages.get("validity") or self._create(
-            "validity", _WRITTEN_BY[1], lambda: CorpusValidityDialog(self._root, kind=kind))
+        page = self._pages.get("validity")
+        if page is None:
+            page = self._create("validity", _WRITTEN_BY[1], lambda: CorpusValidityDialog(self._root, kind=kind))
+            page.widget.prejudge_requested.connect(self.prejudge_requested)
         page.widget.show_kind(kind)
         self._enter(page)
+
+    def refresh_validity(self) -> None:
+        """AI 预判结束：判定页重读快照（预判结论挂在武将行上），保持当前选中。"""
+        page = self._pages.get("validity")
+        if page:
+            page.widget.reload()
 
     def toggle_zoom(self) -> None:
         """「放大工作区 / 还原工作区」。"""

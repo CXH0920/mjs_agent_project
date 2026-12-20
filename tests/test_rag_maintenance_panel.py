@@ -1469,3 +1469,107 @@ def test_corpus_task_disables_then_invalidates_workbench(tmp_path: Path, monkeyp
     panel.close()
 
 
+def test_prejudge_without_api_profile_is_not_started(tmp_path: Path, monkeypatch) -> None:
+    """没有可用的大模型档案：「AI 预判」不启动任务、页面不进忙状态，结果条说明原因并留「打开 API 配置」。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    monkeypatch.setattr(rag_panel, "has_available_api_profile", lambda: False)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, _text: states.append(state))
+
+    panel._run_prejudge("combo")
+
+    bar = panel._result_bar
+    assert runner.run_calls == [] and states == [] and panel._index_button.isEnabled()
+    assert (bar.title_label.text(), bar._action_button.text()) == ("预判未执行", "打开 API 配置")
+    assert "没有可用的大模型 API 档案" in bar.message_label.text()
+    panel.close()
+
+
+def test_prejudge_runs_script_through_task_channel_without_corpus_guards(
+        tmp_path: Path, monkeypatch) -> None:
+    """有可用档案：预判脚本走任务通道（进度、可取消、执行历史）。它只写本地缓存、不动语料——
+    不受精化页未保存的拦截，收尾不查向量索引、不作废工作台，只让判定页重读预判结论。"""
+    _app()
+    root = _make_root(tmp_path)
+    _stale_corpus(root)  # 索引本就落后：与预判无关，不该把「待同步」算到它头上
+    panel = _panel(root)
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    monkeypatch.setattr(rag_panel, "has_available_api_profile", lambda: True)
+    monkeypatch.setattr(panel._workbench, "task_block_reason",
+                        lambda: "索引精化页有未保存的修改，请先保存或放弃，再执行重建任务。")
+    blocked: list[str] = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _p, _t, text, *_a: blocked.append(text))
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, _text: states.append(state))
+    refreshed: list[int] = []
+    monkeypatch.setattr(panel._workbench, "refresh_validity", lambda: refreshed.append(1))
+    invalidated: list[int] = []
+    monkeypatch.setattr(panel._workbench, "invalidate", lambda: invalidated.append(1))
+
+    panel._run_prejudge("guide")
+
+    assert runner.run_calls == [["-u", "-m", "src.scripts.prejudge_validity", "--kind", "guide"]]
+    assert panel._workspace.log_meta_label.text() == "AI 预判有效性 · 已用 0 秒"
+    assert states == ["running"] and panel._workspace.cancel_button.isVisibleTo(panel)
+    panel._append_log("[12/35] 项羽 → 不影响（3.2s）\n".encode("utf-8"))
+    assert panel._workspace.log_meta_label.text() == "AI 预判有效性 · 12/35 项羽 · 已用 0 秒"
+    runner.running = False  # 桩不发 finished：收尾后手动视为进程已退出
+    panel._on_finished(0)
+
+    assert blocked == [] and invalidated == [] and refreshed == [1]
+    assert states[-1] == "idle" and panel._result_bar.isHidden()
+    assert toasts[-1] == "AI 预判有效性 · 成功 · 0 秒"
+    assert panel._workspace.log_meta_label.text() == "AI 预判有效性 · 成功 · 0 秒"
+    assert "✔ 执行完成" in panel._workspace.log.toPlainText()
+    assert panel._log_runs[-1]["label"] == "AI 预判有效性 ✔ 0.0s"
+    panel.close()
+
+
+def test_prejudge_channel_unavailable_is_notice_with_config_entry(tmp_path: Path, monkeypatch) -> None:
+    """脚本以退出码 3 结束（大模型通道不可用）：按提醒收尾——不记失败、不留红胶囊，结果条留
+    「打开 API 配置」并打开设置对话框；没有待判定（退出码 2）是成功，结论行写原因。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    monkeypatch.setattr(rag_panel, "has_available_api_profile", lambda: True)
+    monkeypatch.setattr(panel._workbench, "refresh_validity", lambda: None)
+    toasts = _no_toasts(panel, monkeypatch)
+    states: list[str] = []
+    panel.task_state_changed.connect(lambda state, _text: states.append(state))
+    opened: list = []
+
+    class _SettingsDialog:
+        def __init__(self, parent) -> None:
+            opened.append(parent)
+
+        def exec(self) -> int:
+            return 0
+
+    monkeypatch.setattr("src.ui.configuration.settings_dialog.SettingsDialog", _SettingsDialog)
+    panel._run_prejudge("combo")
+    runner.running = False
+    panel._on_finished(3)
+
+    assert toasts[-1] == "AI 预判有效性：大模型通道不可用，预判未执行"
+    assert panel._workspace.log_meta_label.text() == "AI 预判有效性 · 完成，需留意 · 0 秒"
+    assert "⚠ 大模型通道不可用，预判未执行" in panel._workspace.log.toPlainText()
+    assert states[-1] == "idle" and panel._log_runs[-1]["outcome"] == "notice"
+    bar = panel._result_bar
+    assert (bar.title_label.text(), bar._action_button.text()) == ("预判未执行", "打开 API 配置")
+    bar._action_button.click()
+    assert opened == [panel.window()]
+
+    panel._run_prejudge("combo")  # 判定刚做完、没有待判定的武将
+    runner.running = False
+    panel._on_finished(2)
+    assert states[-1] == "idle" and panel._log_runs[-1]["label"] == "AI 预判有效性 ✔ 0.0s"
+    assert "✔ 没有待判定的武将，无需预判" in panel._workspace.log.toPlainText()
+    panel.close()
+
+

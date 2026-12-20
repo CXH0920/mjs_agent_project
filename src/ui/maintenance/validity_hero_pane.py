@@ -3,8 +3,9 @@
 
 按武将判定时的详情区：一名被调整武将的调整证据只展示一次，名下待判定条目逐条
 列出，「整将全部判定有效」一次写回只由该武将的调整触发的条目。点某一条进现有
-条目详情逐条判定（失效只能在那里判），可返回本页。确认弹窗与写盘留在
-CorpusValidityDialog（judge_requested / unit_requested 只上报意图）。objectName
+条目详情逐条判定（失效只能在那里判），可返回本页。AI 预判的结论以徽标显示，被
+点名的条目标色；顶部一行的「AI 预判」「全部判有效」面向整份清单。确认弹窗、脚本
+执行与写盘留在 CorpusValidityDialog 与宿主（各信号只上报意图）。objectName
 复用 indexRefine* 样式钩子（同款外观，零新增 QSS）。
 """
 
@@ -30,19 +31,25 @@ from src.ui.maintenance.validity_vocab import (
     STATUS_TEXT,
     STATUS_TONE,
     WHOLE_TEXT,
+    ai_badge,
     detail_text,
     evidence_html,
     hero_banner,
 )
-from src.ui.shared.style import MUTED_TEXT, ROLE_PRIMARY, TONE_NEUTRAL, WARNING, set_ui_role
+from src.ui.shared.style import MUTED_TEXT, ROLE_PRIMARY, ROLE_SECONDARY, TONE_NEUTRAL, WARNING, set_ui_role
 from src.ui.shared.widgets import NoticeBanner, StatusBadge
+
+# 被大模型点名的条目：悬停说明（不进批量，也不进整将判定）
+NAMED_TOOLTIP = "AI 预判点名：可能受这次调整影响，请逐条确认"
 
 
 class ValidityHeroPane(QFrame):
-    """武将详情区 pane：武将头 → 说明横幅 → 调整证据（只展示一次）→ 名下条目 → 整将判定操作行。"""
+    """武将详情区 pane：AI 预判与批量操作行 → 武将头 → 说明横幅 → 调整证据（只展示一次）→ 名下条目 → 整将判定操作行。"""
 
     unit_requested = Signal(object)  # 点了名下某一条（ValidityUnit）：进条目详情逐条判定
     judge_requested = Signal(object)  # 整将全部判定有效（带上正在展示的 HeroGroup）
+    prejudge_requested = Signal()  # 「AI 预判」：对当前语料的待判定武将跑预判脚本（宿主执行）
+    judge_all_requested = Signal()  # 「全部判有效」：预判不影响且没有点名条目的武将一次判有效
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -56,6 +63,26 @@ class ValidityHeroPane(QFrame):
         pane_layout.setContentsMargins(12, 12, 12, 12)
         pane_layout.setSpacing(8)
 
+        # 面向整份清单的两个操作（下面各行都是针对当前武将的）：预判只是建议，判不判仍由人点
+        batch = QHBoxLayout()
+        batch.setSpacing(8)
+        self.prejudge_button = QPushButton("AI 预判")
+        set_ui_role(self.prejudge_button, ROLE_SECONDARY)
+        self.prejudge_button.setToolTip(
+            "调用大模型，按被调整武将预判官方调整是否影响名下待判定语料。\n"
+            "预判只是建议：不改判定，失效仍需逐条人工确认。")
+        self.prejudge_button.clicked.connect(self.prejudge_requested)
+        batch.addWidget(self.prejudge_button)
+        self.judge_all_button = QPushButton("全部判有效")
+        set_ui_role(self.judge_all_button, ROLE_SECONDARY)
+        self.judge_all_button.setToolTip(
+            "把清单里 AI 预判「不影响」且没有点名条目的武将，各自可整将判定的条目一次判有效。\n"
+            "只看当前清单（筛选后的范围）；被判的武将逐名列在确认框里。")
+        self.judge_all_button.clicked.connect(self.judge_all_requested)
+        batch.addWidget(self.judge_all_button)
+        batch.addStretch(1)
+        pane_layout.addLayout(batch)
+
         head = QHBoxLayout()
         head.setSpacing(8)
         self.title_label = QLabel("未选择武将")
@@ -67,6 +94,9 @@ class ValidityHeroPane(QFrame):
         self.count_badge = StatusBadge("", TONE_NEUTRAL)
         self.count_badge.setVisible(False)
         head.addWidget(self.count_badge)
+        self.ai_badge = StatusBadge("", TONE_NEUTRAL)
+        self.ai_badge.setVisible(False)
+        head.addWidget(self.ai_badge)
         head.addStretch(1)
         pane_layout.addLayout(head)
 
@@ -134,6 +164,7 @@ class ValidityHeroPane(QFrame):
     def show_group(self, group: HeroGroup | None) -> None:
         """渲染当前武将；group 为 None 时回到未选择态。"""
         self._group = group
+        self.ai_badge.hide()
         if group is None:
             self.title_label.setText("未选择武将")
             self.status_badge.hide()
@@ -151,6 +182,12 @@ class ValidityHeroPane(QFrame):
         self.status_badge.show()
         self.count_badge.setText(f"{len(self._units)} 条")
         self.count_badge.show()
+        if group.prejudge is not None:
+            text, tone, tip = ai_badge(group.prejudge)
+            self.ai_badge.setText(text)
+            self.ai_badge.set_tone(tone)
+            self.ai_badge.setToolTip(tip)
+            self.ai_badge.show()
         title, message, tone = hero_banner(group)
         self.banner.title_label.setText(title)
         self.banner.set_message(message)
@@ -160,10 +197,14 @@ class ValidityHeroPane(QFrame):
         self.evidence_scroll.setVisible(bool(group.changes))
         self.unit_table.setRowCount(len(self._units))
         whole = group.whole
+        named = set(group.prejudge.affected) if group.prejudge else set()
         for row, unit in enumerate(self._units):
             in_whole = unit in whole
             name_item = QTableWidgetItem(unit.label)
-            name_item.setToolTip("\n".join(block.block_id for block in unit.blocks))
+            name_item.setToolTip(NAMED_TOOLTIP if unit.label in named
+                                 else "\n".join(block.block_id for block in unit.blocks))
+            if unit.label in named:
+                name_item.setForeground(QColor(WARNING))
             scope_item = QTableWidgetItem(WHOLE_TEXT if in_whole else MIXED_TEXT)
             scope_item.setForeground(QColor(MUTED_TEXT if in_whole else WARNING))
             self.unit_table.setItem(row, 0, name_item)
@@ -173,6 +214,11 @@ class ValidityHeroPane(QFrame):
         self.judge_button.setEnabled(bool(whole))
         self.judge_button.setToolTip(
             "" if whole else "名下条目都同时被其他武将的调整触发，整将判定不覆盖，请点条目逐条确认")
+
+    def set_batch_scope(self, heroes: int, units: int) -> None:
+        """「全部判有效」按钮随清单里可批量的武将数启停（0 时禁用）。"""
+        self.judge_all_button.setText(f"全部判有效（{heroes} 名武将 · {units} 条）" if heroes else "全部判有效")
+        self.judge_all_button.setEnabled(heroes > 0)
 
     def note(self) -> str:
         return self.note_edit.text().strip()

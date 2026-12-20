@@ -19,7 +19,7 @@ from src.business.execution.script_runner import FAILED_TO_START_EXIT_CODE
 TICK_MS = 1000
 CHIP_REFRESH_TICKS = 15  # 状态栏胶囊的计时每 15 秒刷新；日志头部逐秒
 # 占用主窗口状态栏胶囊的长任务（数十秒以上）；秒级的检查/同步/合入只在本页显示进行中
-CHIP_KINDS = frozenset({"corpus", "index", "triage"})
+CHIP_KINDS = frozenset({"corpus", "index", "triage", "prejudge"})
 
 # 元规则脚本名 → 友好名（执行历史、日志头部、状态栏胶囊共用）
 RULE_DOC_SCRIPT_LABELS = {
@@ -35,12 +35,17 @@ CANCELLABLE_SCRIPTS = frozenset({"propose_rule_changes"})
 OUTCOME_MARKS = {"success": " ✔", "notice": " ⚠", "failure": " ✘", "cancelled": " ⊘"}
 OUTCOME_WORDS = {"success": "成功", "notice": "完成，需留意", "failure": "失败",
                  "cancelled": "已取消"}
+# AI 预判脚本的退出码：「无待判定」不用 1——那是脚本崩溃的默认退出码
+PREJUDGE_EXIT_NOTHING_PENDING = 2
+PREJUDGE_EXIT_LLM_UNAVAILABLE = 3
 
 
 def friendly_label(module: str, args: list[str]) -> str:
     """路①命令 → 友好名（与操作栏/左栏 ↻ 的动作名对齐）。"""
     if module.endswith("indexer"):
         return "重建向量索引"
+    if module.endswith("prejudge_validity"):
+        return "AI 预判有效性"
     if "--build-index" in args:
         return "重建语料+索引"
     if "--only" in args:
@@ -209,6 +214,11 @@ class MaintenanceTaskState(QObject):
     def request_cancel(self) -> None:
         self.cancel_requested = True
 
+    @property
+    def kind(self) -> str:
+        """本次任务的通道类型（corpus / index / triage / rule_doc / prejudge）。"""
+        return self._kind
+
     def elapsed(self) -> float:
         return time.monotonic() - self._started if self._started else 0.0
 
@@ -229,6 +239,8 @@ class MaintenanceTaskState(QObject):
         if self._progress.writing_index:
             return "索引不完整，需要重新重建向量索引"
         count = self._progress.count_text()
+        if self._kind == "prejudge":
+            return "已完成武将的预判结果已保留，下次只补未判的"
         if self._kind == "index" or "--build-index" in self._args:
             # 取消时索引尚未改写（或根本没轮到）：旧索引原样可用
             return f"{count}；向量索引未改动" if count else "向量索引未改动"
@@ -242,6 +254,9 @@ class MaintenanceTaskState(QObject):
 
     def cancel_warning(self) -> str:
         """取消确认文案：按任务与所处阶段说明后果。"""
+        if self._kind == "prejudge":
+            return ("将停止 AI 预判。已完成武将的预判结果会保留，下次只补未判的；"
+                    "已产生的大模型调用费用无法收回。")
         if self._kind == "triage":
             return ("将停止分诊。已完成的判定不会保留，也不会生成提案，下次分诊从头开始；"
                     "已产生的大模型调用费用无法收回。")
@@ -264,6 +279,11 @@ class MaintenanceTaskState(QObject):
             return "cancelled", ""
         if self.module.endswith("maintain_rag") and code == 2:
             return "notice", "语料已更新，但向量索引重建失败，可在左栏「向量索引」单独重建"
+        if self._kind == "prejudge" and code == PREJUDGE_EXIT_LLM_UNAVAILABLE:
+            # 通道不可用按提醒不按失败：什么都没改，配好 API 再跑一次就行
+            return "notice", "大模型通道不可用，预判未执行"
+        if self._kind == "prejudge" and code == PREJUDGE_EXIT_NOTHING_PENDING:
+            return "success", "没有待判定的武将，无需预判"
         return "failure", ""
 
     def conclusion_text(self, code: int, outcome: str, note: str = "") -> str:
@@ -279,7 +299,8 @@ class MaintenanceTaskState(QObject):
             return "✔ 索引重建完成" if code == 0 else "✘ 索引重建失败，详见上方输出"
         if self.module.endswith("maintain_rag") and code:
             return "✘ 有语料任务失败：" + (self._progress.failure_text() or "详见上方输出")
-        return "✔ 执行完成" if code == 0 else "✘ 执行失败，详见上方输出"
+        # 按结局而不按退出码：「无待判定」的预判以退出码 2 收尾，结局仍是成功
+        return ("✔ " + (note or "执行完成")) if outcome == "success" else "✘ 执行失败，详见上方输出"
 
     def result_text(self, outcome: str) -> str:
         """日志头部与主窗口提示共用的收尾文案：任务名 · 结局 · 完成情况 · 耗时。"""

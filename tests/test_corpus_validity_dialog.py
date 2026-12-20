@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """语料有效性判定对话框测试：类型切换、按武将 / 按条目分组、筛选、详情渲染、
-整将与单条判定写回、措辞级豁免说明与待判定导航。"""
+整将与单条判定写回、措辞级豁免说明与待判定导航、AI 预判展示与全部判有效。"""
 
 from __future__ import annotations
 
@@ -11,8 +11,20 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
+from src.business.rag import validity_prejudge_service as svc
+from src.business.rag.corpus_validity_service import (
+    PREJUDGE_FAILED,
+    PREJUDGE_IMPACT,
+    PREJUDGE_NO_IMPACT,
+    STATUS_PENDING,
+    Prejudgment,
+    group_units_by_hero,
+    load_validity,
+)
 from src.ui.maintenance import corpus_validity_dialog as dialog_module
 from src.ui.maintenance.corpus_validity_dialog import CorpusValidityDialog
+from src.ui.maintenance.validity_hero_pane import NAMED_TOOLTIP
+from src.ui.shared.style import TONE_NEUTRAL, TONE_PROPERTY, TONE_WARNING, WARNING
 
 BASE = "2026-08-28"
 GUIDE_FILE = "武将攻略RAG语料.json"
@@ -135,6 +147,23 @@ def _blocks(root: Path, file_name: str = GUIDE_FILE) -> dict[str, dict]:
 
 def _row_texts(table, row: int) -> list[str]:
     return [table.item(row, column).text() for column in range(table.columnCount())]
+
+
+# AI 预判结论（攻略的条目名是武将名，配队是配对名；model / judged_at 留空，徽标说明只拼非空项）
+NO_IMPACT = Prejudgment(PREJUDGE_NO_IMPACT, reason="只是数值调整")
+IMPACT_GUIDE = Prejudgment(PREJUDGE_IMPACT, ("韩信",), "背水一战摸牌数变了")
+IMPACT_COMBO = Prejudgment(PREJUDGE_IMPACT, ("苏武 + 韩信",), "背水一战摸牌数变了")
+
+
+def _prejudge(root: Path, results: dict[str, Prejudgment]) -> None:
+    """把各武将的 AI 预判写进本地缓存（条目经服务按当前依据生成：指纹对得上，判定页读得到）。"""
+    units = [unit for unit in load_validity(root) if unit.status == STATUS_PENDING]
+    cache = {}
+    for kind in dict.fromkeys(unit.kind for unit in units):  # 与脚本一致：按语料类型各自归并
+        for group in group_units_by_hero(unit for unit in units if unit.kind == kind):
+            if group.hero in results:
+                cache[svc.entry_key(group)] = svc.entry_of(group, results[group.hero])
+    svc.save_cache(root, cache)
 
 
 # ---------------------------------------------------------------
@@ -648,4 +677,167 @@ def test_single_valid_judge_from_hero_stays_while_items_left(tmp_path: Path) -> 
     assert (hero.count_badge.text(), hero.judge_button.text()) == ("1 条", "整将全部判定有效（1）")
     assert hero.unit_table.rowCount() == 1 and hero.unit_table.item(0, 0).text() == "苏武 + 韩信"
     assert "validity" not in _blocks(root, COMBO_FILE)["combo_苏武_韩信"]
+    dialog.close()
+
+
+# ---------------------------------------------------------------
+# AI 预判：展示、上报、全部判有效
+# ---------------------------------------------------------------
+
+def test_prejudged_rows_show_ai_conclusion_and_batch_scope(tmp_path: Path) -> None:
+    """清单带上 AI 预判：「说明」列报预判结论（点名了几条优先），没有预判的武将行照旧；
+    「全部判有效」只数预判不影响、没有点名且名下有可整将条目的武将（如姬名下 1 条、2 块）。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    _prejudge(root, {"韩信": IMPACT_GUIDE, "法正": Prejudgment(PREJUDGE_FAILED), "如姬": NO_IMPACT})
+    dialog = _shown(CorpusValidityDialog(root))
+    assert _labels(dialog) == ["韩信", "法正", "如姬"]
+    assert [dialog._table.item(row, 1).text() for row in range(3)] == [
+        "1 条 · AI 点名 1 条", "1 条 · AI 预判失败", "1 条 · AI 预判不影响"]
+    button = dialog._hero_pane.judge_all_button
+    assert (button.text(), button.isEnabled()) == ("全部判有效（1 名武将 · 1 条）", True)
+    assert [dialog._table.item(row, 2).text() for row in range(3)] == ["⚠ 待判定"] * 3  # 预判不改判定
+    dialog.close()
+
+
+def test_hero_pane_shows_ai_badge_and_marks_named_units(tmp_path: Path) -> None:
+    """武将详情：AI 预判徽标带结论与点名条数（悬停看理由、模型、日期）；被点名的条目标色并提示
+    逐条确认。预判失败用中性色（只说明这次没判出来）；没有预判的武将不出徽标。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    _prejudge(root, {"韩信": Prejudgment(PREJUDGE_IMPACT, IMPACT_COMBO.affected, "背水一战摸牌数变了",
+                                         "glm-x", "2026-12-20"),
+                     "如姬": Prejudgment(PREJUDGE_FAILED, reason="预判失败：输出不是合法 JSON")})
+    dialog = _shown(CorpusValidityDialog(root, kind="combo"))
+    _select(dialog, "韩信")
+    pane, badge = dialog._hero_pane, dialog._hero_pane.ai_badge
+    assert (badge.text(), badge.property(TONE_PROPERTY)) == ("AI 预判可能影响 · 点名 1 条", TONE_WARNING)
+    assert badge.toolTip() == "背水一战摸牌数变了　glm-x · 2026-12-20"
+    named = pane.unit_table.item(1, 0)  # 名下第二行「苏武 + 韩信」被点名
+    assert named.toolTip() == NAMED_TOOLTIP and named.foreground().color().name() == WARNING
+    assert pane.unit_table.item(0, 0).toolTip() == "combo_如姬_韩信"  # 没被点名的仍提示块 id
+    assert pane.judge_button.text() == "整将全部判定有效（1）" and pane.judge_button.isEnabled()  # 人工仍可整将判
+
+    _select(dialog, "如姬")
+    assert (badge.text(), badge.property(TONE_PROPERTY)) == ("AI 预判失败", TONE_NEUTRAL)
+    assert badge.toolTip() == "预判失败：输出不是合法 JSON"
+    assert pane.unit_table.item(0, 0).toolTip() == "combo_如姬_韩信"
+    dialog.close()
+
+
+def test_judge_all_writes_clean_heroes_after_confirmation(tmp_path: Path, monkeypatch) -> None:
+    """「全部判有效」：确认框逐名列出武将、写明依据只是 AI 预判；取消不写盘，确认后只写这些武将
+    可整将的条目（备注看得出是批量判的），可能影响 / 没预判的原样留着。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    _prejudge(root, {"韩信": IMPACT_GUIDE, "如姬": NO_IMPACT})  # 法正没有预判
+    dialog = _shown(CorpusValidityDialog(root))
+    path = root / "data" / "rag_corpus" / GUIDE_FILE
+    before = path.read_text(encoding="utf-8")
+    asked: list[tuple[str, str]] = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda _p, title, text, *_a, **_k: asked.append((title, text)) or next(answers))
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda _w, text: toasts.append(text))
+    dialog._hero_pane.judge_all_button.click()
+
+    assert len(asked) == 1 and asked[0][0] == "全部判有效"
+    assert ("把以下 1 名武将名下可整将判定的 1 条语料全部标记为有效？\n如姬\n" in asked[0][1]
+            and "依据是 AI 预判「不影响」" in asked[0][1])
+    assert path.read_text(encoding="utf-8") == before
+
+    dialog._hero_pane.judge_all_button.click()  # 确认：写盘
+    assert dialog.index_outdated is False  # 判有效只记判定：注入状态没变，不需重建向量索引
+    blocks = _blocks(root)
+    for block_id in ("guide_如姬_1", "guide_如姬_2"):
+        assert blocks[block_id]["validity"] == {
+            "verdict": "valid", "reviewed_at": dialog_module.date.today().isoformat(),
+            "note": "AI 预判不影响，批量判定有效", "content_md5": blocks[block_id]["content_md5"]}
+    assert "validity" not in blocks["guide_韩信_1"]  # 可能影响且被点名：留给人工逐条
+    assert blocks["guide_法正_2"]["validity"]["reviewed_at"] == "2026-09-01"  # 没有预判：不在批量里
+    assert _labels(dialog) == ["韩信", "法正"] and dialog._current.label == "法正"  # 落到下一名待判定
+    button = dialog._hero_pane.judge_all_button
+    assert (button.text(), button.isEnabled()) == ("全部判有效", False)
+    assert toasts == ["已批量判定有效：1 名武将、1 条"]
+    dialog.close()
+
+
+def test_judge_all_skips_items_needing_item_level_confirmation(tmp_path: Path, monkeypatch) -> None:
+    """需逐条确认的条目不进批量：预判不影响且没有点名的韩信名下，「苏武 + 韩信」判有效，
+    同时被如姬的调整触发的「如姬 + 韩信」留给逐条判定，两名武将都还在清单里。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    _prejudge(root, {"韩信": NO_IMPACT})
+    dialog = _shown(CorpusValidityDialog(root, kind="combo"))
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *_a, **_k: QMessageBox.StandardButton.Yes)
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda _w, text: toasts.append(text))
+    assert dialog._hero_pane.judge_all_button.text() == "全部判有效（1 名武将 · 1 条）"
+    dialog._hero_pane.judge_all_button.click()
+
+    blocks = _blocks(root, COMBO_FILE)
+    assert blocks["combo_苏武_韩信"]["validity"]["note"] == "AI 预判不影响，批量判定有效"
+    assert "validity" not in blocks["combo_如姬_韩信"]
+    assert _labels(dialog) == ["韩信", "如姬"]
+    assert toasts == ["已批量判定有效：1 名武将、1 条"]
+    dialog.close()
+
+
+def test_batch_scope_follows_visible_rows_and_mode(tmp_path: Path) -> None:
+    """「全部判有效」只看当前清单：筛选 / 搜索把可批量的武将筛掉后按钮禁用，筛回来数字随之变化；
+    切到按条目后禁用；预判不影响但名下全是需逐条条目的武将不算数（不出「0 条」的可点按钮）。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    _prejudge(root, {"如姬": NO_IMPACT})
+    dialog = _shown(CorpusValidityDialog(root))
+    button = dialog._hero_pane.judge_all_button
+    assert (button.text(), button.isEnabled()) == ("全部判有效（1 名武将 · 1 条）", True)
+    dialog._list_pane.hero_combo.setCurrentText("法正")
+    assert _labels(dialog) == ["法正"] and (button.text(), button.isEnabled()) == ("全部判有效", False)
+    dialog._list_pane.hero_combo.setCurrentText("全部武将")
+    dialog._list_pane.search_edit.setText("背水一战")
+    dialog._list_pane.apply_filter()  # 搜索连同名下条目的正文：只剩韩信
+    assert _labels(dialog) == ["韩信"] and not button.isEnabled()
+    dialog._list_pane.search_edit.clear()
+    dialog._list_pane.apply_filter()
+    _unit_mode(dialog)
+    assert (button.text(), button.isEnabled()) == ("全部判有效", False)
+    dialog._list_pane.mode_buttons["hero"].click()
+    assert (button.text(), button.isEnabled()) == ("全部判有效（1 名武将 · 1 条）", True)
+    dialog.close()
+
+    combo_root = _root(tmp_path / "combo", [HANXIN_CHANGE_EVENT])
+    _prejudge(combo_root, {"如姬": NO_IMPACT})  # 如姬名下唯一一条「如姬 + 韩信」需逐条：进不了批量
+    dialog = _shown(CorpusValidityDialog(combo_root, kind="combo"))
+    assert (dialog._hero_pane.judge_all_button.text(),
+            dialog._hero_pane.judge_all_button.isEnabled()) == ("全部判有效", False)
+    dialog.close()
+
+
+def test_prejudge_button_reports_kind_and_reload_shows_results(tmp_path: Path) -> None:
+    """「AI 预判」只上报当前语料类型（脚本由宿主执行）；预判结束后宿主调 reload()：保持选中的武将，
+    预判结论挂到清单与详情上，待判定一行不少——预判只是建议，不写任何判定。"""
+    _app()
+    root = _root(tmp_path, [HANXIN_CHANGE_EVENT])
+    dialog = _shown(CorpusValidityDialog(root))
+    requested: list[str] = []
+    dialog.prejudge_requested.connect(requested.append)
+    _select(dialog, "法正")
+    dialog._hero_pane.prejudge_button.click()
+    assert requested == ["guide"]
+
+    _prejudge(root, {"如姬": NO_IMPACT, "韩信": IMPACT_GUIDE})
+    dialog.reload()
+    assert _labels(dialog) == ["韩信", "法正", "如姬"] and dialog._current.label == "法正"
+    assert dialog._detail_stack.currentWidget() is dialog._hero_pane
+    assert dialog._hero_pane.ai_badge.isHidden()  # 法正没有预判：不出徽标
+    assert dialog._table.item(2, 1).text() == "1 条 · AI 预判不影响"
+    assert dialog._hero_pane.judge_all_button.text() == "全部判有效（1 名武将 · 1 条）"
+    assert "validity" not in _blocks(root)["guide_如姬_1"]
+
+    dialog._kind_buttons["combo"].click()
+    dialog._hero_pane.prejudge_button.click()
+    assert requested == ["guide", "combo"]
     dialog.close()

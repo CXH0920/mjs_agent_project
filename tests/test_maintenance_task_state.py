@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from src.ui.maintenance.maintenance_task_state import (
+    CHIP_KINDS,
     CHIP_REFRESH_TICKS,
     MaintenanceTaskState,
     TaskProgress,
@@ -36,6 +37,7 @@ def test_friendly_label_matches_entry_names() -> None:
     assert friendly_label("src.scripts.maintain_rag", ["--force", "--only", "武将语料"]) == "重建武将语料"
     assert friendly_label("src.scripts.maintain_rag", ["--force"]) == "重建全部语料"
     assert friendly_label("src.scripts.maintain_rag", []) == "语料维护"
+    assert friendly_label("src.scripts.prejudge_validity", ["--kind", "combo"]) == "AI 预判有效性"
 
 
 def test_rule_doc_script_label_parses_first_line() -> None:
@@ -82,6 +84,12 @@ class TestTaskProgress:
         assert progress.feed("[8/23] 司马懿·忍 → 无需动母本（12.3s）\n") == "8/23 司马懿·忍"
         # 分诊只认自己的进度行（结尾带耗时）：同为 [n/4] 形态的索引阶段行不算
         assert progress.feed("[4/4] 写入向量库 → x\n") is None
+
+    def test_prejudge_step_line(self) -> None:
+        progress = TaskProgress("prejudge")
+        assert progress.feed("预判范围：组合语料；待判定武将 35 名，其中需要预判 35 名（其余已有预判）\n") is None
+        assert progress.feed("[3/35] 项羽 → 可能影响，点名 2 条（4.5s）\n") == "3/35 项羽"
+        assert progress.feed("[4/35] 韩信 → 不影响（6.0s）\n") == "4/35 韩信"
 
     def test_noise_is_ignored(self) -> None:
         progress = TaskProgress("corpus")
@@ -222,6 +230,37 @@ class TestMaintenanceTaskState:
         task.finish("failure")
         assert states[-1] == ("failed", "知识库：合入元规则提案失败")
         assert task.elapsed() == 0.0  # 收尾后停表
+
+    def test_prejudge_task_chip_cancel_and_outcomes(self) -> None:
+        """AI 预判走同一通道：几十名武将各一次调用，占状态栏胶囊；取消说明已完成的预判保留、
+        费用收不回。结局按退出码分派：通道不可用（3）是提醒，「无待判定」（2）是成功——
+        结论行跟着结局走，不能因为退出码非 0 写成「执行失败」。"""
+        task = MaintenanceTaskState()
+        states = self._record(task)
+        headers: list[str] = []
+        task.tick.connect(headers.append)
+        task.begin("AI 预判有效性", "src.scripts.prejudge_validity", ["--kind", "combo"], kind="prejudge")
+        assert "prejudge" in CHIP_KINDS
+        assert states == [("running", "知识库：AI 预判有效性 · 0:00")]
+        assert "预判结果会保留" in task.cancel_warning() and "费用无法收回" in task.cancel_warning()
+        task.note_output("[12/35] 项羽 → 不影响（3.2s）\n")
+        assert headers == ["AI 预判有效性 · 12/35 项羽 · 已用 0 秒"]
+
+        task.request_cancel()
+        assert task.outcome_for(1) == ("cancelled", "")
+        assert task.conclusion_text(1, "cancelled") == "⊘ 已取消：已完成武将的预判结果已保留，下次只补未判的"
+        assert task.result_text("cancelled") == (
+            "AI 预判有效性 · 已取消 · 已完成武将的预判结果已保留，下次只补未判的 · 0 秒")
+        task.cancel_requested = False
+
+        assert task.outcome_for(3) == ("notice", "大模型通道不可用，预判未执行")
+        assert task.conclusion_text(3, "notice", "大模型通道不可用，预判未执行") == "⚠ 大模型通道不可用，预判未执行"
+        assert task.outcome_for(2) == ("success", "没有待判定的武将，无需预判")
+        assert task.conclusion_text(2, "success", "没有待判定的武将，无需预判") == "✔ 没有待判定的武将，无需预判"
+        assert task.outcome_for(0) == ("success", "")
+        assert task.conclusion_text(0, "success") == "✔ 执行完成"
+        assert task.outcome_for(1) == ("failure", "")
+        assert task.conclusion_text(1, "failure") == "✘ 执行失败，详见上方输出"
 
 
 def test_conclusion_for_start_failure_does_not_show_exit_code() -> None:

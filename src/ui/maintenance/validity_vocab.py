@@ -12,10 +12,14 @@ from html import escape
 from src.business.rag.corpus_validity_service import (
     KIND_COMBO,
     KIND_GUIDE,
+    PREJUDGE_FAILED,
+    PREJUDGE_IMPACT,
+    PREJUDGE_NO_IMPACT,
     STATUS_INVALID,
     STATUS_PENDING,
     STATUS_VALID,
     HeroGroup,
+    Prejudgment,
     ValidityChange,
     ValidityUnit,
     pending_counts,
@@ -52,6 +56,24 @@ STATUS_TONE = {STATUS_PENDING: TONE_WARNING, STATUS_VALID: TONE_SUCCESS, STATUS_
 # 武将详情「名下条目」的整将判定范围：只由该武将的调整触发 → 可整将；另有其他武将 → 需逐条
 WHOLE_TEXT, MIXED_TEXT = "可整将判定", "需逐条确认"
 
+# AI 预判：武将详情徽标（全文）与清单「说明」列（压进固定列宽的短句）；预判失败用中性色，
+# 它只说明这次没判出来，不代表语料有问题
+PREJUDGE_TEXT = {PREJUDGE_NO_IMPACT: "AI 预判不影响", PREJUDGE_IMPACT: "AI 预判可能影响",
+                 PREJUDGE_FAILED: "AI 预判失败"}
+PREJUDGE_TONE = {PREJUDGE_NO_IMPACT: TONE_SUCCESS, PREJUDGE_IMPACT: TONE_WARNING,
+                 PREJUDGE_FAILED: TONE_NEUTRAL}
+PREJUDGE_SHORT = {PREJUDGE_NO_IMPACT: "AI 预判不影响", PREJUDGE_IMPACT: "AI 预判有影响",
+                  PREJUDGE_FAILED: "AI 预判失败"}
+
+
+def ai_badge(prejudgment: Prejudgment) -> tuple[str, str, str]:
+    """武将详情的 AI 预判徽标：(文案, 色调, 悬停说明)。"""
+    text = PREJUDGE_TEXT[prejudgment.verdict]
+    if prejudgment.affected:
+        text += f" · 点名 {len(prejudgment.affected)} 条"
+    meta = " · ".join(part for part in (prejudgment.model, prejudgment.judged_at) if part)
+    return text, PREJUDGE_TONE[prejudgment.verdict], "　".join(part for part in (prejudgment.reason, meta) if part)
+
 
 def short_date(date: str) -> str:
     """YYYY-MM-DD → MM-DD（省略年份，压进固定列宽）；其他长度原样返回。"""
@@ -60,10 +82,16 @@ def short_date(date: str) -> str:
 
 def detail_text(row: ValidityUnit | HeroGroup) -> str:
     """清单「说明」列：待判定条目显示基线与最近调整，已判定显示判定日期；
-    武将行显示名下待判定条数与其中可整将判定的条数。"""
+    武将行显示名下待判定条数与其中可整将判定的条数，有 AI 预判时改报预判结论。"""
     if isinstance(row, HeroGroup):
-        whole = len(row.whole)
-        return f"{len(row.units)} 条" if whole == len(row.units) else f"{len(row.units)} 条 · 可整将 {whole}"
+        count = f"{len(row.units)} 条"
+        if row.prejudge is None:
+            whole = len(row.whole)
+            return count if whole == len(row.units) else f"{count} · 可整将 {whole}"
+        if row.prejudge.affected:
+            # 说明列只有 170px：点名了几条比「可能影响」四个字更有用
+            return f"{count} · AI 点名 {len(row.prejudge.affected)} 条"
+        return f"{count} · {PREJUDGE_SHORT[row.prejudge.verdict]}"
     if row.status == STATUS_PENDING:
         return f"基线 {short_date(row.baseline)} · 调整 {short_date(row.last_change)}"
     if row.reviewed_at:

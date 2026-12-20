@@ -11,6 +11,11 @@
 待判定是运行时推导（corpus_validity_service），不落盘：判「有效」把基线滚到判定
 当日并退出待判定，判「失效」写 is_current=false 排除注入，两者都可翻案。写盘由
 业务层完成，对话框只做确认、重载快照与定位下一条待判定。
+
+AI 预判只是减负的建议：预判脚本由宿主执行（prejudge_requested 上报语料类型），
+结论从本地缓存挂到武将行上（validity_prejudge_service），这里只负责显示与把
+「预判不影响且没有点名条目」的武将收进「全部判有效」——它判的仍只是各武将可整将
+的条目，且要点确认框；失效永远不会被自动判定。
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -42,12 +47,12 @@ from src.business.rag.corpus_validity_service import (
     VERDICT_VALID,
     HeroGroup,
     ValidityUnit,
-    group_units_by_hero,
     judge_units,
     judge_validity,
     load_validity,
     sort_units,
 )
+from src.business.rag.validity_prejudge_service import prejudged_groups
 from src.ui.maintenance.validity_detail_pane import ValidityDetailPane
 from src.ui.maintenance.validity_hero_pane import ValidityHeroPane
 from src.ui.maintenance.validity_list_pane import ValidityListPane, ValidityRow
@@ -60,10 +65,14 @@ logger = logging.getLogger("corpus_validity")
 _VERDICT_LABEL = {VERDICT_VALID: "有效", VERDICT_INVALID: "失效"}
 # 整将判定有效而用户没填备注时的默认备注：判定记录里看得出是整将判的
 _WHOLE_NOTE = "整将判定有效"
+# 跨武将批量判有效的备注：看得出这批依据的是 AI 预判
+_BATCH_NOTE = "AI 预判不影响，批量判定有效"
 
 
 class CorpusValidityDialog(QDialog):
     """语料有效性判定工作台对话框。"""
+
+    prejudge_requested = Signal(str)  # 请求宿主执行 AI 预判脚本（当前语料类型）
 
     def __init__(self, root: Path, parent=None, *, kind: str = KIND_GUIDE):
         """kind（guide / combo）：入口决定的初始语料类型。"""
@@ -122,6 +131,8 @@ class CorpusValidityDialog(QDialog):
         self._list_pane.mode_changed.connect(self._on_mode_changed)
         self._hero_pane.unit_requested.connect(self._open_unit)
         self._hero_pane.judge_requested.connect(self._on_judge_group)
+        self._hero_pane.judge_all_requested.connect(self._on_judge_all)
+        self._hero_pane.prejudge_requested.connect(lambda: self.prejudge_requested.emit(self._kind))
         self._detail_pane.judge_requested.connect(self._on_judge)
         self._detail_pane.back_requested.connect(self._back_to_hero)
 
@@ -179,9 +190,10 @@ class CorpusValidityDialog(QDialog):
 
     @property
     def _rows(self) -> list[ValidityRow]:
-        """清单行的来源：按条目 = 当前语料的全部条目；按武将 = 待判定条目按被调整武将归并。"""
+        """清单行的来源：按条目 = 当前语料的全部条目；按武将 = 待判定条目按被调整武将归并，
+        并带上仍有效的 AI 预判（validity_prejudge_service）。"""
         if self._list_pane.hero_mode:
-            return group_units_by_hero(self._units)
+            return prejudged_groups(self._root, self._units)
         return self._units
 
     # ---------------------------------------------------------------
@@ -197,6 +209,10 @@ class CorpusValidityDialog(QDialog):
             keep=self._list_pane.hero_combo.currentText())
         self._render(select_label)
         self._update_overview()
+
+    def reload(self) -> None:
+        """宿主入口（AI 预判结束等外部变化）：保持当前选中重读快照，预判结论随之挂到武将行上。"""
+        self._reload(self._current.label if self._current else None)
 
     def _refresh_table(self) -> None:
         """筛选变化：按筛选重建清单并尽量保持当前条目选中。"""
@@ -221,6 +237,10 @@ class CorpusValidityDialog(QDialog):
             [row for row in self._rows if self._list_pane.matches(row)], selected_label)
         # render 内 selectRow 在行号恰好未变时不发 currentCellChanged，这里兜底同步详情
         self._on_table_selected()
+        # 「全部判有效」只看当前清单：筛出谁就判谁，按钮上的数字与确认框里的名字都从这里来
+        batchable = [row.whole for row in self._list_pane.visible_rows
+                     if isinstance(row, HeroGroup) and row.clean and row.whole]
+        self._hero_pane.set_batch_scope(len(batchable), sum(len(whole) for whole in batchable))
 
     def _sync_mode(self) -> None:
         """清单分组的落点：用户点过就按点的；没点过时有待判定按武将、没有落到按条目。"""
@@ -342,6 +362,34 @@ class CorpusValidityDialog(QDialog):
         if next_label is None and not stayed:
             toast += "，当前清单没有其他待判定条目"
         show_toast(self, toast)
+
+    def _on_judge_all(self) -> None:
+        """「全部判有效」：当前清单里 AI 预判不影响且没有点名条目的武将，各自可整将的条目一次判有效。"""
+        heroes = [row for row in self._list_pane.visible_rows
+                  if isinstance(row, HeroGroup) and row.clean and row.whole]
+        if not heroes or not self._confirm_judge_all(heroes):
+            return
+        targets = [unit for group in heroes for unit in group.whole]
+        changed = self._write_judgment(f"批量（{len(heroes)} 名武将）", lambda: judge_units(
+            self._root, targets, VERDICT_VALID, _BATCH_NOTE, date.today().isoformat()))
+        if changed is None:
+            return
+        self.index_outdated = self.index_outdated or changed > 0
+        self._reload_after_judge(None)
+        show_toast(self, f"已批量判定有效：{len(heroes)} 名武将、{len(targets)} 条")
+
+    def _confirm_judge_all(self, heroes: list[HeroGroup]) -> bool:
+        """一次写回多名武将、想撤销得逐条翻：确认框逐名列出，并写明依据只是 AI 预判。"""
+        answer = QMessageBox.question(
+            self, "全部判有效",
+            f"把以下 {len(heroes)} 名武将名下可整将判定的 "
+            f"{sum(len(group.whole) for group in heroes)} 条语料全部标记为有效？\n"
+            f"{'、'.join(group.hero for group in heroes)}\n"
+            "依据是 AI 预判「不影响」且没有点名条目——预判只是建议，请确认已看过证据。\n"
+            "需逐条确认的条目与被点名的条目不在其中；语料正文原地保留，可随时在「按条目」里翻案。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        return answer == QMessageBox.StandardButton.Yes
 
     def _write_judgment(self, label: str, write: Callable[[], int]) -> int | None:
         """执行判定写盘；失败弹告警并返回 None（清单与选中都不变）。"""

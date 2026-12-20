@@ -18,7 +18,7 @@ from src.ui.maintenance import maintenance_workbench_host as host_module
 from src.ui.maintenance.maintenance_workbench_host import LIST_WIDTH_CAP, MaintenanceWorkbenchHost
 from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
 
-from tests.test_corpus_validity_dialog import _app, _labels
+from tests.test_corpus_validity_dialog import NO_IMPACT, _app, _labels, _prejudge
 from tests.test_corpus_validity_dialog import _root as _validity_root
 from tests.test_index_refinement_dialog import _curated_corpus
 
@@ -356,4 +356,27 @@ def test_disabling_covers_both_forms(tmp_path: Path) -> None:
     assert not widget.isEnabled()
     host.set_enabled(True)
     assert widget.isEnabled()
+    _close(host, workspace)
+
+
+def test_prejudge_request_is_forwarded_and_refresh_reloads_validity(tmp_path: Path) -> None:
+    """判定页的「AI 预判」只上报意图：宿主转发语料类型（脚本由面板执行）；预判结束后宿主让判定页
+    重读快照——选中不丢，预判结论挂到武将行上。还没有打开判定页时刷新是空操作。"""
+    host, workspace = _host(tmp_path)
+    requested: list[str] = []
+    host.prejudge_requested.connect(requested.append)
+    host.refresh_validity()
+    host.open_validity("combo")
+    dialog = host._pages["validity"].widget
+    dialog._hero_pane.prejudge_button.click()
+    assert requested == ["combo"]
+    assert dialog._table.item(0, 1).text() == "1 条" and dialog._hero_pane.ai_badge.isHidden()
+
+    _prejudge(host._root, {"如姬": NO_IMPACT})
+    host.refresh_validity()
+    assert _labels(dialog) == ["如姬"] and dialog._current.label == "如姬"
+    assert workspace.stack.currentWidget() is host._pages["validity"].scroll  # 仍是页内那一页
+    assert dialog._table.item(0, 1).text() == "1 条 · AI 预判不影响"
+    assert (dialog._hero_pane.ai_badge.text(), dialog._hero_pane.judge_all_button.text()) == (
+        "AI 预判不影响", "全部判有效（1 名武将 · 1 条）")
     _close(host, workspace)

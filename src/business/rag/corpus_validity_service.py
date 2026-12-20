@@ -51,6 +51,10 @@ STATUS_INVALID = "invalid"
 # 人工判定结论（写入块 validity.verdict）
 VERDICT_VALID, VERDICT_INVALID = VERDICTS
 
+# AI 预判结论（Prejudgment.verdict）：不影响 / 可能影响 / 预判失败
+PREJUDGE_NO_IMPACT, PREJUDGE_IMPACT, PREJUDGE_FAILED = "no_impact", "impact", "failed"
+PREJUDGE_VERDICTS = (PREJUDGE_NO_IMPACT, PREJUDGE_IMPACT, PREJUDGE_FAILED)
+
 # 语料读-改-写进程内互斥（Windows 下 os.replace 与并发读同文件会 PermissionError）
 _VALIDITY_LOCK = threading.RLock()
 
@@ -103,6 +107,21 @@ class ValidityUnit:
 
 
 @dataclass(frozen=True)
+class Prejudgment:
+    """一名武将的 AI 预判：不影响 / 可能影响（点名条目）/ 预判失败。
+
+    只是建议，绝不自动改判定；由 validity_prejudge_service 写入本地缓存，
+    判定页重读快照时挂到武将行上。
+    """
+
+    verdict: str
+    affected: tuple[str, ...] = ()  # 被点名的条目名称（只含该武将名下确实存在的条目）
+    reason: str = ""
+    model: str = ""
+    judged_at: str = ""
+
+
+@dataclass(frozen=True)
 class HeroGroup:
     """按被调整武将归并的待判定单元：一名武将的调整触发的全部条目一起看。
 
@@ -114,6 +133,7 @@ class HeroGroup:
     units: tuple[ValidityUnit, ...]  # 该武将的调整触发的待判定单元（清单序）
     changes: tuple[ValidityChange, ...]  # 该武将的调整：证据在武将详情只展示一次
     status: str = field(default=STATUS_PENDING, init=False)
+    prejudge: Prejudgment | None = None  # 仍对得上依据指纹的 AI 预判；没有为 None
 
     @property
     def label(self) -> str:
@@ -142,6 +162,12 @@ class HeroGroup:
     def mixed(self) -> tuple[ValidityUnit, ...]:
         """另有其他武将的调整触发的单元：整将判定不覆盖，需逐条确认。"""
         return tuple(unit for unit in self.units if unit not in self.whole)
+
+    @property
+    def clean(self) -> bool:
+        """AI 预判不影响且没有点名条目：这名武将可进跨武将的「全部判有效」。"""
+        return (self.prejudge is not None and self.prejudge.verdict == PREJUDGE_NO_IMPACT
+                and not self.prejudge.affected)
 
 
 # ---------------------------------------------------------------
