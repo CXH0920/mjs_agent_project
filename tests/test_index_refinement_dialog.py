@@ -12,6 +12,7 @@ from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import QApplication, QMessageBox
 from src.business.rag import refinement_session as session_module
 from src.business.rag import suggest_controller as sc_module
+from src.business.rag.audit_service import collect_stale_card_curated
 from src.business.rag.refinement_service import RefinementUpdate
 from src.ui.maintenance import index_refinement_dialog as dialog_module
 from src.ui.maintenance.index_refinement_dialog import IndexRefinementDialog
@@ -1050,6 +1051,64 @@ def test_review_focus_level_selects_first_hit_of_that_kind(tmp_path: Path) -> No
     # 武将级命中无技能前后文本：只有原因横幅，提示对照原文逐项判断
     assert dialog._editor_pane.review_diff.isHidden()
     assert "公告未注明技能" in dialog._editor_pane.review_banner.message_label.text()
+    dialog.close()
+
+
+def _card_review_corpus(tmp_path: Path) -> Path:
+    """卡牌语料的项目根：一块待精化、一块精化早于官网同步的已精化卡牌；时效命中由审计真实产出。"""
+    _write(tmp_path / "data" / "card_changes.json",
+           [{"date": "2026-12-01", "applied_ids": ["3"], "added_ids": []}])
+    _write(tmp_path / "data" / "rag_corpus" / "卡牌RAG语料.json", [
+        {"block_id": "card_1_青釭剑", "card_type": "行动牌", "card_amount": "1",
+         "timing": ["回合开始"], "trigger_condition": [], "keywords": [], "related": [],
+         "effect": "效果", "effect_detail": "说明"},
+        {"block_id": "card_3_轩辕剑", "card_type": "装备牌", "card_amount": "1",
+         "timing": ["出牌阶段"], "trigger_condition": ["出牌时"], "keywords": [], "related": [],
+         "effect": "效果3", "effect_detail": "",
+         "curated": {"timing": ["出牌阶段"], "trigger_condition": ["出牌时"], "keywords": [],
+                     "related": [], "method": "llm", "updated_at": "2026-08-14"}},
+    ])
+    return tmp_path
+
+
+def test_card_review_hit_from_audit_opens_review_scope(tmp_path: Path) -> None:
+    """卡牌精化过期条目的「去复核」：命中取审计的真实返回（不手写夹具），打开「待复核」并定位到该卡。"""
+    _app()
+    root = _card_review_corpus(tmp_path)
+
+    dialog = IndexRefinementDialog(
+        root / "data" / "rag_corpus", review_hits=collect_stale_card_curated(root), review_focus="card")
+
+    assert dialog._scope_buttons["review"].isChecked()
+    assert [dialog._table.item(0, col).text() for col in (1, 2, 3)] == [
+        "轩辕剑", "调整 12-01 · 精化 08-14", "⚠ 待复核"]
+    assert dialog._current is not None and dialog._current.block_id == "card_3_轩辕剑"
+    pane = dialog._editor_pane
+    assert pane.review_banner.title_label.text() == "官网更新过此卡"
+    assert pane.review_banner.message_label.text() == "官网手牌库于 2026-12-01 同步更新 · 当前精化写于 2026-08-14"
+    assert pane.review_diff.isHidden()  # 卡牌命中无技能前后文本：只有原因横幅
+    assert dialog._overview_label.text() == "待复核 1 块（卡牌 1） · 已复核 0 块"
+    dialog.close()
+
+
+def test_stale_card_row_loads_its_own_fields_so_save_keeps_them(tmp_path: Path) -> None:
+    """普通入口切到待复核的卡牌行：字段框换成本卡内容——此前卡牌命中缺 level，加载在换字段框之前
+    中断，框里留着上一块的内容，「保存当前」把它写进了卡牌块。"""
+    _app()
+    root = _card_review_corpus(tmp_path)
+    dialog = IndexRefinementDialog(
+        root / "data" / "rag_corpus", review_hits=collect_stale_card_curated(root))
+    dialog._select_visible_row(0)  # 待精化范围：青釭剑
+    assert dialog._field_editors["timing"].toPlainText() == "回合开始"
+
+    dialog._scope_buttons["review"].click()  # 待复核范围只剩轩辕剑一行
+
+    assert dialog._current.block_id == "card_3_轩辕剑"
+    assert dialog._field_editors["timing"].toPlainText() == "出牌阶段"
+    dialog._save_button.click()  # 未改动：不写盘
+
+    block = json.loads((root / "data" / "rag_corpus" / "卡牌RAG语料.json").read_text(encoding="utf-8"))[1]
+    assert block["curated"]["timing"] == ["出牌阶段"] and block["curated"]["method"] == "llm"
     dialog.close()
 
 

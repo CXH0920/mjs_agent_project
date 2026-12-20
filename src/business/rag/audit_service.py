@@ -314,7 +314,7 @@ def collect_stale_card_curated(root: Path) -> list[dict]:
 
     数据源为 data/card_changes.json（官网同步的应用记录；卡牌无公告时间轴），
     block_id 形如 card_{id}_{name}，按前缀反解卡牌 id。
-    返回 [{"card", "curated_at", "changed_at", "block_id"}]。
+    返回 [{"level": "card", "card", "curated_at", "changed_at", "block_id"}]。
     """
     changes_path = root / "data" / "card_changes.json"
     if not changes_path.exists():
@@ -354,6 +354,7 @@ def collect_stale_card_curated(root: Path) -> list[dict]:
         if changed and changed > curated_at:
             parts = str(block.get("block_id")).split("_", 2)
             hits.append({
+                "level": "card",  # 与武将命中同一契约：复核界面按级别定位、渲染依据与总览计数
                 "card": parts[2] if len(parts) > 2 else block.get("block_id"),
                 "curated_at": curated_at,
                 "changed_at": changed,

@@ -3,11 +3,16 @@
 
 技能级精确匹配：仅公告点名的技能命中；hero 级事件（skills 为空的变更类）
 作存疑兜底；"新增"登场事件、无 curated 块、overview/卡牌块均不触发。
+卡牌精化时效（collect_stale_card_curated，依据官网同步记录）另有一组用例。
 """
 import json
 from pathlib import Path
 
-from src.business.rag.audit_service import audit_summary, collect_stale_curated
+from src.business.rag.audit_service import (
+    audit_summary,
+    collect_stale_card_curated,
+    collect_stale_curated,
+)
 
 
 def _write(path: Path, payload: object) -> None:
@@ -195,3 +200,28 @@ def test_hero_level_hit_carries_announcement_without_skill_text(tmp_path: Path) 
     assert hit["level"] == "hero" and hit["block_id"] == "hero_1_skill_乐不思蜀"
     assert hit["changes"] == [{"date": "2026-09-13", "change_type": "调整", "title": "9月13日调整预告",
                                "ref": "https://example.com/n2", "before": "", "after": "", "note": ""}]
+
+
+def _card_block(card_id: str, name: str, curated_at: str) -> dict:
+    """已精化的卡牌块（卡牌无技能名，block_id 形如 card_{id}_{牌名}）。"""
+    fields = {"timing": ["出牌阶段"], "trigger_condition": ["出牌时"]}
+    return {"block_id": f"card_{card_id}_{name}", "card_type": "装备牌", "card_amount": "1",
+            **fields, "keywords": [], "related": [], "effect": "效果", "effect_detail": "",
+            "curated": {**fields, "keywords": [], "related": [],
+                        "method": "llm", "updated_at": curated_at}}
+
+
+def test_card_stale_hit_carries_level_like_hero_hits(tmp_path: Path) -> None:
+    """卡牌精化时效命中与武将命中同一契约：带 level="card"（复核界面按级别定位、渲染依据）。
+    精化晚于最近一次官网同步的卡牌不命中。"""
+    _write(tmp_path / "data" / "card_changes.json",
+           [{"date": "2026-12-01", "applied_ids": ["3", "4"], "added_ids": []}])
+    _write(tmp_path / "data" / "rag_corpus" / "卡牌RAG语料.json", [
+        _card_block("3", "轩辕剑", "2026-08-14"),  # 精化早于 12-01 同步 → 命中
+        _card_block("4", "青釭剑", "2026-12-20"),  # 精化晚于同步 → 不命中
+    ])
+
+    hit, = collect_stale_card_curated(tmp_path)
+
+    assert hit == {"level": "card", "card": "轩辕剑", "block_id": "card_3_轩辕剑",
+                   "curated_at": "2026-08-14", "changed_at": "2026-12-01"}
