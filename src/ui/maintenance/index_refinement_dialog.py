@@ -110,10 +110,18 @@ class IndexRefinementDialog(QDialog):
         self.resize(1160, 720)
         self._setup_ui()
         if self._review_focus and "review" in self._scope_buttons:
-            self._set_scope("review")
-            self._goto_next_stale(self._review_focus)
+            self.show_review(self._review_focus)
         else:
             self._refresh_table()
+
+    def show_review(self, level: str = "") -> None:
+        """切到「待复核」范围并定位到该级别第一条（审计条目与待办条「去复核」的落点）。
+
+        没有时效命中就没有这个范围，什么都不做。已打开的页面由此定位，宿主不必为它重建实例。
+        """
+        if "review" in self._scope_buttons:
+            self._set_scope("review")
+            self._goto_next_stale(level)
 
     def _goto_next_stale(self, level: str = "", *, after_current: bool = False) -> bool:
         """在可见清单里选中下一条待复核块；level 限定命中级别（skill/hero/card）。

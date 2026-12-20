@@ -8,7 +8,8 @@
 - 放得下就进右侧工作区（QScrollArea 页容器：高度不够出纵向滚动、宽度不够出横向
   滚动，都不撑大主窗口）；主窗口比工作台最小宽度还窄时放不下，以独立窗口打开——位置与
   大小跟主窗口一致（主窗口最大化时它同样最大化）。两种形态是同一个实例，「放大 / 还原」
-  只是换地方显示，筛选与选中不丢；
+  只是换地方显示，筛选与选中不丢。索引精化不在此列：它只以独立窗口打开，右侧再宽也
+  不嵌进去（WINDOW_ONLY_KEYS）。
 - 离开沿用工作台自己的「关闭」→ reject()（精化页带未保存确认），finished 即离开页内；
   页内形态下吞掉 Esc，免得在搜索框里误按一下就离开页面；
 - 语料目录监听（QFileSystemWatcher + 去抖 + 修改时间快照）：工作台写盘后通知宿主
@@ -42,6 +43,9 @@ REFINED_CORPUS_FILES = ("武将RAG语料.json", "卡牌RAG语料.json")
 # 语料组序 ↔ 写它的页内工作台（key 与显示名）
 _PAGE_KEYS = ("refinement", "validity")
 _WRITTEN_BY = ("索引精化", "有效性判定")
+# 只以独立窗口打开的工作台：索引精化不再嵌进右侧工作区——右上角按钮与本周待办条的
+# 「去精化 / 去复核」都开独立窗口，入口不同不会一个嵌在右侧、一个弹出来
+WINDOW_ONLY_KEYS = frozenset({"refinement"})
 
 
 def corpus_stamp(corpus_dir: Path, names: tuple[str, ...]) -> tuple[float, ...]:
@@ -149,24 +153,28 @@ class MaintenanceWorkbenchHost(QObject):
     # ---------------------------------------------------------------
     def open_refinement(self, review_hits: list[dict] | None, review_focus: str = "") -> None:
         """进入索引精化；review_level（skill/hero/card）非空时进「待复核」范围并定位到该类首条。"""
-        self._collect_zoom()
+        self._collect_zoom("refinement")
         page = self._pages.get("refinement")
         hits = list(review_hits or [])
         if page and not page.widget.task_block_reason() and (
-                page.stamp != self._refined_stamp() or page.hits != hits or review_focus):
-            # 快照过期（语料在别处被改写、审计的时效命中变了）或要从头定位：重建实例。
+                page.stamp != self._refined_stamp() or page.hits != hits):
+            # 快照过期（语料在别处被改写、审计的时效命中变了）：重建实例。
             # 有未保存修改 / 建议进行中时不动它——那正是用户要回来处理的内容
             self._drop(page)
             page = None
+        reused = page is not None
         if page is None:
             page = self._create("refinement", _WRITTEN_BY[0], lambda: IndexRefinementDialog(
                 self._corpus_dir, review_hits=hits, review_focus=review_focus))
             page.stamp, page.hits = self._refined_stamp(), hits
         self._enter(page)
+        if reused and review_focus and not page.widget.task_block_reason():
+            # 在已打开的页面里定位，不为「去复核」另起一个新页面
+            page.widget.show_review(review_focus)
 
     def open_validity(self, kind: str) -> None:
         """进入语料有效性判定（语料类型由入口决定）；每次进入重读快照。"""
-        self._collect_zoom()
+        self._collect_zoom("validity")
         page = self._pages.get("validity")
         if page is None:
             page = self._create("validity", _WRITTEN_BY[1], lambda: CorpusValidityDialog(self._root, kind=kind))
@@ -195,6 +203,11 @@ class MaintenanceWorkbenchHost(QObject):
         """(显示中的工作台名, 是否放大)；没有显示中的工作台时名为空串。"""
         page = self._current()
         return (page.name, page.zoomed) if page else ("", False)
+
+    def can_embed(self) -> bool:
+        """显示中的工作台能否以页内形态显示（「放大 / 还原」只对它有意义）。"""
+        page = self._current()
+        return page is not None and page.key not in WINDOW_ONLY_KEYS
 
     def set_enabled(self, enabled: bool) -> None:
         """维护任务期间禁用页内工作台（与左栏一致）；任务期间的语料写盘不当作工作台写盘。"""
@@ -299,8 +312,9 @@ class MaintenanceWorkbenchHost(QObject):
         self.page_changed.emit()
 
     def _fits(self, page: _Page) -> bool:
-        """右侧工作区放得下工作台的最小宽度。"""
-        return self._workspace.stack.width() >= page.widget.minimumSizeHint().width() + _SCROLL_SLACK
+        """右侧工作区放得下工作台的最小宽度。只开独立窗口的工作台恒为放不下。"""
+        return (page.key not in WINDOW_ONLY_KEYS
+                and self._workspace.stack.width() >= page.widget.minimumSizeHint().width() + _SCROLL_SLACK)
 
     def _current(self) -> _Page | None:
         """显示中的工作台：放大中的优先，其次是右侧工作区正显示的那一个。"""
@@ -308,10 +322,14 @@ class MaintenanceWorkbenchHost(QObject):
         return (next((page for page in self._pages.values() if page.zoomed), None)
                 or next((page for page in self._pages.values() if page.scroll is current), None))
 
-    def _collect_zoom(self) -> None:
-        """把放大中的工作台收回页容器：放大窗口是非模态的，别的入口被再次触发时它可能还开着。"""
-        for page in self._pages.values():
-            if page.zoomed:
+    def _collect_zoom(self, keep: str = "") -> None:
+        """把放大中的工作台收回页容器：放大窗口是非模态的，别的入口被再次触发时它可能还开着。
+
+        keep 是正要再次进入的那一个：不收回它，由 _enter 提到前面——收回再弹出会让窗口
+        回到主窗口的位置与大小，用户拖出来的窗口位置就丢了。
+        """
+        for key, page in self._pages.items():
+            if page.zoomed and key != keep:
                 self._embed(page)
 
     def _apply_ratio(self, page: _Page) -> None:

@@ -20,7 +20,7 @@ from src.ui.maintenance.maintenance_workspace import MaintenanceWorkspace
 
 from tests.test_corpus_validity_dialog import NO_IMPACT, _app, _labels, _prejudge
 from tests.test_corpus_validity_dialog import _root as _validity_root
-from tests.test_index_refinement_dialog import _curated_corpus
+from tests.test_index_refinement_dialog import _curated_corpus, _hit
 
 CARD_FILE = "卡牌RAG语料.json"
 GUIDE_FILE = "武将攻略RAG语料.json"
@@ -121,8 +121,8 @@ def test_embedded_workbench_stays_at_page_origin(tmp_path: Path) -> None:
     host.toggle_zoom()
     assert page.widget.pos() == QPoint(0, 0)
 
-    host.open_refinement([])
-    assert host._pages["refinement"].widget.pos() == QPoint(0, 0)
+    host.open_validity("guide")  # 同一个实例换类型再进
+    assert page.widget.pos() == QPoint(0, 0)
 
     host.invalidate()
     workspace.hide()
@@ -132,6 +132,46 @@ def test_embedded_workbench_stays_at_page_origin(tmp_path: Path) -> None:
     workspace.show()
     QApplication.processEvents()
     assert widget.isVisible() and widget.pos() == QPoint(0, 0)
+    _close(host, workspace)
+
+
+def test_refinement_always_opens_as_window(tmp_path: Path) -> None:
+    """索引精化只以独立窗口打开（2026-12-20 起）：右侧再宽也不嵌进页内，位置与大小跟主窗口，
+    不提供「放大 / 还原」；关闭窗口回到对象面板，再进仍是独立窗口。"""
+    host, workspace = _host(tmp_path)  # 1200 宽：有效性判定放得下页内
+    host.open_refinement([])
+    page = host._pages["refinement"]
+    assert page.zoomed and page.widget.isWindow() and host.state() == ("索引精化", True)
+    assert not host.can_embed()
+    assert page.widget.geometry().topLeft() == workspace.window().geometry().topLeft()
+    assert workspace.stack.indexOf(page.scroll) < 0 and workspace.current_source_key() == "甲"
+
+    page.widget.reject()
+    assert workspace.current_source_key() == "甲" and host.state() == ("", False)
+    host.open_refinement([])
+    assert page.zoomed and page.widget.isWindow()
+    _close(host, workspace)
+
+
+def test_review_focus_locates_in_the_open_page_instead_of_rebuilding(tmp_path: Path) -> None:
+    """「去复核」不为定位另起一个新页面：命中与语料都没变时复用已打开的页面，在里面切到「待复核」
+    并定位到该级别第一条；有未保存内容时连定位也不做（不替用户切走正在编辑的范围）。"""
+    host, workspace = _host(tmp_path)
+    hits = [_hit("card_3_已精化", "skill", "2026-08-14", "2026-09-01")]
+    host.open_refinement(hits)
+    dialog = host._pages["refinement"].widget
+    assert dialog._scope_buttons["pending"].isChecked()  # 普通打开停在「待精化」
+
+    host.open_refinement(hits, "skill")
+
+    assert host._pages["refinement"].widget is dialog and host.state() == ("索引精化", True)
+    assert dialog._scope_buttons["review"].isChecked()
+    assert dialog._current is not None and dialog._current.block_id == "card_3_已精化"
+
+    dialog._scope_buttons["curated"].click()  # 用户自己切到了别的范围、改了内容没保存
+    dialog._dirty = True
+    host.open_refinement(hits, "skill")
+    assert host._pages["refinement"].widget is dialog and dialog._scope_buttons["curated"].isChecked()
     _close(host, workspace)
 
 
@@ -262,7 +302,7 @@ def test_leaving_by_nav_hides_page_but_keeps_it(tmp_path: Path) -> None:
 
 def test_opening_another_workbench_collects_zoomed_one(tmp_path: Path) -> None:
     """都放不下时各自放大：打开第二个工作台会把第一个的放大窗口收回（状态不丢）；
-    放大窗口还开着时再次进入同一工作台不另开窗口。"""
+    放大窗口还开着时再次进入同一工作台不另开窗口，也不重置用户拖出来的窗口位置。"""
     host, workspace = _host(tmp_path, width=700)
     host.open_refinement([])
     refinement = host._pages["refinement"]
@@ -272,8 +312,12 @@ def test_opening_another_workbench_collects_zoomed_one(tmp_path: Path) -> None:
     assert not refinement.zoomed and not refinement.widget.isVisible()
     assert host.state() == ("有效性判定", True)
 
+    validity = host._pages["validity"].widget
+    validity.move(40, 40)  # 用户把放大窗口拖到了别处
+    moved = validity.pos()
     host.open_validity("combo")
-    assert host.state() == ("有效性判定", True) and host._pages["validity"].widget.isWindow()
+    assert host.state() == ("有效性判定", True) and validity.isWindow()
+    assert validity.pos() == moved  # 再次进入只提到前面，窗口位置不丢
     _close(host, workspace)
 
 
@@ -374,7 +418,7 @@ def test_refinement_snapshot_refreshes_unless_dirty(tmp_path: Path) -> None:
 
 
 def test_refinement_close_confirms_discard(tmp_path: Path, monkeypatch) -> None:
-    """精化页「关闭」沿用未保存确认：选否留在页内，选是离开回到进入前的对象面板。"""
+    """精化窗口「关闭」沿用未保存确认：选否窗口留着，选是关闭并回到进入前的对象面板。"""
     host, workspace = _host(tmp_path)
     host.open_refinement([])
     page = host._pages["refinement"]
@@ -384,7 +428,7 @@ def test_refinement_close_confirms_discard(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(QMessageBox, "question", lambda *_args, **_kwargs: next(answers))
 
     page.widget.reject()
-    assert workspace.stack.currentWidget() is page.scroll and host.state() == ("索引精化", False)
+    assert page.zoomed and not page.widget.isHidden() and host.state() == ("索引精化", True)
     page.widget.reject()
     assert workspace.current_source_key() == "甲" and host.state() == ("", False)
     _close(host, workspace)

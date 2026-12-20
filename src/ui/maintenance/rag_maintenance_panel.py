@@ -385,6 +385,8 @@ class RagMaintenancePanel(QWidget):
         elif step.order == STEP_REFINE:
             self._open_refinement()
         elif step.order == STEP_RULE_DOC:
+            # 与点左栏「元规则母本」到同一个面板：只切页内页签的话，右侧正显示别的对象时看不到变化
+            self._workspace.select_source("元规则母本")
             self._rule_doc.focus_proposal()
         else:
             self._jump_to_issue(step.issues[0])
@@ -464,9 +466,10 @@ class RagMaintenancePanel(QWidget):
             self._result_bar.show_result(result)
 
     def _sync_workbench_button(self) -> None:
-        """「放大工作区 / 还原工作区」：仅页内工作区显示时出现。"""
+        """「放大工作区 / 还原工作区」：仅能以页内形态显示的工作台（有效性判定）显示时出现；
+        索引精化只开独立窗口，没有放大 / 还原可言。"""
         shown, zoomed = self._workbench.state()
-        self._zoom_button.setVisible(bool(shown))
+        self._zoom_button.setVisible(bool(shown) and self._workbench.can_embed())
         self._zoom_button.setText("还原工作区" if zoomed else "放大工作区")
 
     def _open_diagnostic(self) -> None:

@@ -95,9 +95,9 @@ class WeeklyTodoBanner(QFrame):
         self.hint_label.setObjectName("metaText")
         head.addWidget(self.hint_label)
         head.addStretch(1)
-        self.collapse_button = self._new_button("收起", self.toggle, lead=False)
-        self.collapse_button.hide()
-        head.addWidget(self.collapse_button)
+        # 「展开全部 / 收起」固定在标题行右端：两种状态是同一个位置的同一个按钮
+        self.toggle_button = self._new_button("展开全部", self.toggle, lead=False)
+        head.addWidget(self.toggle_button)
         text_layout.addLayout(head)
         self._rows_host = QWidget()
         self._rows_layout = QVBoxLayout(self._rows_host)
@@ -134,7 +134,7 @@ class WeeklyTodoBanner(QFrame):
         self.rows.clear()
         done = len(steps) - len(todo)
         self.title_label.setText("本周待办" + (f" · 已完成 {done}/{len(steps)}" if done else ""))
-        self.collapse_button.setVisible(self.expanded)
+        self.toggle_button.setText("收起" if self.expanded else "展开全部")
         if self.expanded:
             self.hint_label.setText(
                 f"按次序处理，先完成 {step_mark(todo[0].order)} {todo[0].title}" if len(todo) > 1 else "")
@@ -161,8 +161,7 @@ class WeeklyTodoBanner(QFrame):
             self.hint_label.clear()
             actions = [_Action(todo[0].action_text,
                                lambda s=todo[0]: self.step_requested.emit(s))] if todo else []
-            self._add_line(todo_headline(steps, others),
-                           [*actions, _Action("展开全部", self.toggle)])
+            self._add_line(todo_headline(steps, others), actions)
         self.show()
 
     def _new_button(self, text: str, run: Callable[[], None], *, lead: bool) -> QPushButton:
@@ -206,7 +205,7 @@ class WeeklyTodoBanner(QFrame):
         self.rows.append(row)
 
     def _add_line(self, text: str, actions: list[_Action]) -> None:
-        """收起态的一行：说明文字 + 右侧若干按钮（下一步动作、「展开全部」）。"""
+        """收起态的一行：说明文字 + 右侧的下一步动作（「展开全部」在标题行，不占这一行）。"""
         row = QWidget()
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 0, 0, 0)

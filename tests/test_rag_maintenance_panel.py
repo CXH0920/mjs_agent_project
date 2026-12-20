@@ -12,7 +12,7 @@ import os
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
 from src.business.maintenance.maintenance_repositories import build
 from src.business.rag.audit_service import AuditIssue, audit_summary
@@ -414,7 +414,7 @@ def _row_text(row) -> str:
 
 
 def _row_button(row, text: str) -> QPushButton:
-    """待办条一行上指定文案的动作按钮（一行可能有「下一步」与「展开全部」两个）。"""
+    """待办条一行上指定文案的动作按钮（「展开全部 / 收起」在标题行，不在这些行里）。"""
     return next(button for button in row.findChildren(QPushButton) if button.text() == text)
 
 
@@ -427,6 +427,30 @@ def _todo_rows(panel: RagMaintenancePanel) -> list[tuple[str, str, list[str]]]:
         rows.append((labels[0].text() if named else "", labels[-1].text(),
                      [button.text() for button in row.findChildren(QPushButton)]))
     return rows
+
+
+def test_todo_banner_toggle_sits_in_header_in_both_states(tmp_path: Path) -> None:
+    """「展开全部」与「收起」是标题行右端的同一个按钮：展开、收起前后位置不变，文案随状态切换，
+    内容行上只剩下一步动作。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    panel.show()
+    QApplication.processEvents()
+    banner, button = panel._weekly_banner, panel._weekly_banner.toggle_button
+    assert button.text() == "展开全部" and not button.isHidden()
+    assert all(button not in row.findChildren(QPushButton) for row in banner.rows)
+    at = button.mapTo(banner, QPoint(0, 0))
+
+    button.click()
+    QApplication.processEvents()
+    assert banner.expanded is True and button.text() == "收起"
+    assert button.mapTo(banner, QPoint(0, 0)) == at
+
+    button.click()
+    QApplication.processEvents()
+    assert banner.expanded is False and button.text() == "展开全部"
+    assert button.mapTo(banner, QPoint(0, 0)) == at
+    panel.close()
 
 
 def test_todo_banner_collapsed_to_next_step_by_default(tmp_path: Path) -> None:
@@ -449,7 +473,7 @@ def test_todo_banner_collapsed_to_next_step_by_default(tmp_path: Path) -> None:
     expected = f"· 下一步「① 数据源维护」：{todo[0].summary}" + f"；另有 {len(todo) - 1} 步待处理"
     if others:
         expected += f"；{len(others)} 条提示需留意"
-    assert _todo_rows(panel) == [("", expected, ["去处理", "展开全部"])]
+    assert _todo_rows(panel) == [("", expected, ["去处理"])]  # 「展开全部」在标题行
     assert panel._weekly_banner.title_label.text() == f"本周待办 · 已完成 {6 - len(todo)}/6"
     # 全部完成且没有步骤外提示：整条隐藏（语料与索引都最新）
     panel._task_rows = {"武将语料": {"name": "武将语料", "status": "最新"},
@@ -480,10 +504,9 @@ def test_todo_banner_expand_lists_steps_then_issues(tmp_path: Path, monkeypatch)
     ]
     panel._refresh_todo_banner(issues)
     assert _todo_rows(panel) == [
-        ("", "· 下一步「① 数据源维护」：1 项待处理；另有 4 步待处理；1 条提示需留意",
-         ["去处理", "展开全部"]),
+        ("", "· 下一步「① 数据源维护」：1 项待处理；另有 4 步待处理；1 条提示需留意", ["去处理"]),
     ]
-    _row_button(panel._weekly_banner.rows[0], "展开全部").click()
+    panel._weekly_banner.toggle_button.click()
     assert panel._weekly_banner.expanded is True
     assert panel._weekly_banner.hint_label.text() == "按次序处理，先完成 ① 数据源维护"
     assert _todo_rows(panel) == [
@@ -521,12 +544,16 @@ def test_todo_banner_expand_lists_steps_then_issues(tmp_path: Path, monkeypatch)
         ("⑤ 元规则母本", "2 条提案待处理", ["去处理"]),
         ("⑥ 同步向量索引", "向量索引待同步", ["立即同步"]),
     ]
+    assert panel._workspace.nav.current_key() == "武将分类"  # 此前停在别的维护对象上
     _row_button(panel._weekly_banner.rows[1], "去处理").click()
     assert ran[-1] == "proposal"
+    # 与点左栏「元规则母本」到同一个面板：左栏选中、右侧显示元规则母本（再切到提案工作台）
+    assert panel._workspace.nav.current_key() == "元规则母本"
+    assert panel._workspace.stack.currentWidget() is panel._rule_doc
 
-    panel._weekly_banner.collapse_button.click()
-    assert panel._weekly_banner.expanded is False
-    assert len(panel._weekly_banner.rows) == 1 and panel._weekly_banner.collapse_button.isHidden()
+    panel._weekly_banner.toggle_button.click()
+    assert panel._weekly_banner.expanded is False and panel._weekly_banner.toggle_button.text() == "展开全部"
+    assert len(panel._weekly_banner.rows) == 1
     panel.close()
 
 
@@ -537,7 +564,7 @@ def test_todo_step_without_jump_target_opens_refinement(tmp_path: Path, monkeypa
     opened: list[str] = []
     monkeypatch.setattr(panel, "_open_refinement", lambda review_level="": opened.append(review_level))
     panel._refresh_todo_banner([AuditIssue(kind="pending_refinement", message="待精化", count=2)])
-    assert _todo_rows(panel) == [("", "· 下一步「④ 索引精化」：2 块待精化", ["去精化", "展开全部"])]
+    assert _todo_rows(panel) == [("", "· 下一步「④ 索引精化」：2 块待精化", ["去精化"])]
     _row_button(panel._weekly_banner.rows[0], "去精化").click()
     assert opened == [""]
     panel.close()
@@ -1525,19 +1552,29 @@ def test_workbench_corpus_watch_reaches_result_bar(tmp_path: Path) -> None:
 
 
 def test_workbench_button_follows_host_state(tmp_path: Path, monkeypatch) -> None:
-    """操作栏「放大工作区 / 还原工作区」：仅页内工作区显示时出现，文案随放大状态，点击交给承载者。"""
+    """操作栏「放大工作区 / 还原工作区」：能以页内形态显示的工作台（有效性判定）显示时出现，
+    文案随放大状态，点击交给承载者；索引精化只开独立窗口，显示中也不出这个按钮。"""
     _app()
     panel = _panel(_make_root(tmp_path))
     button = panel._zoom_button
     assert button.isHidden() and button.text() == "放大工作区"
-    states = iter([("索引精化", False), ("索引精化", True), ("", False)])
+    states = iter([("有效性判定", False), ("有效性判定", True), ("", False)])
     monkeypatch.setattr(panel._workbench, "state", lambda: next(states))
+    monkeypatch.setattr(panel._workbench, "can_embed", lambda: True)
     panel._sync_workbench_button()
     assert not button.isHidden() and button.text() == "放大工作区"
     panel._sync_workbench_button()
     assert not button.isHidden() and button.text() == "还原工作区"
     panel._sync_workbench_button()
     assert button.isHidden()
+    monkeypatch.setattr(panel._workbench, "state", lambda: ("索引精化", True))
+    monkeypatch.setattr(panel._workbench, "can_embed", lambda: False)
+    panel._sync_workbench_button()
+    assert button.isHidden()
+
+    monkeypatch.setattr(panel._workbench, "state", lambda: ("有效性判定", False))
+    monkeypatch.setattr(panel._workbench, "can_embed", lambda: True)
+    panel._sync_workbench_button()
     toggles: list[int] = []
     monkeypatch.setattr(panel._workbench, "toggle_zoom", lambda: toggles.append(1))
     button.click()
