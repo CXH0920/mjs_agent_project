@@ -386,7 +386,7 @@ class IndexRefinementDialog(QDialog):
         selected_id = self._current.block_id if self._current is not None else None
         self._list_pane.render(self._scope_blocks(), self._row_states, selected_id,
                                self._session.stale_hits)
-        if not self._list_pane.visible_blocks:
+        if not self._list_pane.visible_blocks and not self._dirty:  # 清单筛空时不经脏确认：有未保存修改就不清空
             self._clear_editor()
         self._update_overview()
 

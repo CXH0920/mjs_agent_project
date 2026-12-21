@@ -362,6 +362,67 @@ def test_filter_excludes_current_dirty_block_loads_match_when_confirmed(
     dialog.close()
 
 
+def test_filter_to_empty_keeps_unsaved_edit(tmp_path: Path, monkeypatch) -> None:
+    # 搜索无匹配使清单为 0 行：此时不发选中信号，_on_table_selected 的脏确认到不了——
+    # 此前 _refresh_table 直接清空编辑器，未保存修改静默丢失（搜索打错一个字即触发）。
+    # 有未保存修改时保留编辑器（同「拒绝放弃」后的状态，不另弹确认），清掉搜索回到原块
+    _app()
+    root = _corpus(tmp_path)
+    dialog = IndexRefinementDialog(root)
+    dialog._table.selectRow(0)
+    dialog._field_editors["timing"].setPlainText("人工填写")
+    assert dialog._dirty
+    asked: list[int] = []
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "question",
+        lambda *a, **k: asked.append(1) or dialog_module.QMessageBox.StandardButton.No)
+
+    dialog._search_edit.setText("不存在的关键词")
+    dialog._apply_filter()
+
+    assert dialog._table.rowCount() == 0 and asked == []
+    assert dialog._current.block_id == "card_1_测试牌"
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写" and dialog._dirty
+    assert dialog._empty_state.title_label.text() == "无匹配条目"
+    assert dialog._save_button.isEnabled()  # 保留的修改仍可保存
+
+    dialog._search_edit.setText("")
+    dialog._apply_filter()
+    assert dialog._table.currentRow() == 0 and dialog._table.item(0, 3).text() == "✎ 已修改"
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写"
+    dialog._save_current()
+    data = json.loads((root / "卡牌RAG语料.json").read_text(encoding="utf-8"))
+    assert data[0]["timing"] == ["人工填写"]
+    dialog.close()
+
+
+def test_empty_list_from_kind_filter_or_scope_keeps_unsaved_edit(tmp_path: Path) -> None:
+    # 同一缺陷的另外两个入口：类型筛选到无匹配、切到空范围（没有已精化块时点「已精化」）
+    _app()
+    root = _corpus(tmp_path)
+    dialog = IndexRefinementDialog(root)
+    dialog._table.selectRow(0)
+    dialog._field_editors["timing"].setPlainText("人工填写")
+
+    def kind_button(text: str):
+        return next(button for button in dialog._kind_group.buttons() if button.text() == text)
+
+    kind_button("武将").click()  # 清单里只有卡牌块：0 行
+    assert dialog._table.rowCount() == 0
+    assert dialog._current.block_id == "card_1_测试牌" and dialog._dirty
+    kind_button("全部").click()
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写"
+
+    _click_scope(dialog, "已精化")  # 没有已精化块：0 行
+    assert dialog._table.rowCount() == 0
+    assert dialog._current.block_id == "card_1_测试牌" and dialog._dirty
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写"
+    _click_scope(dialog, "待精化")
+    assert dialog._current.block_id == "card_1_测试牌"
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写"
+    dialog.close()
+
+
 def test_filter_row_shift_preserves_same_block_edits(tmp_path: Path) -> None:
     # 筛选后当前块仍可见但行号变化：同块重选不得重新 _load_current，
     # 否则未保存编辑被静默重置回基线
