@@ -15,6 +15,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from src.business.execution.script_runner import FAILED_TO_START_EXIT_CODE
+from src.business.rag.retriever_lifecycle import is_index_rebuild
 
 TICK_MS = 1000
 CHIP_REFRESH_TICKS = 15  # 状态栏胶囊的计时每 15 秒刷新；日志头部逐秒
@@ -219,6 +220,11 @@ class MaintenanceTaskState(QObject):
         """本次任务的通道类型（corpus / index / triage / rule_doc / prejudge）。"""
         return self._kind
 
+    @property
+    def rebuilds_index(self) -> bool:
+        """本次任务会重建向量索引（启动前检索让路、收尾恢复；取消文案也按它分支）。"""
+        return is_index_rebuild(self.module, self._args)
+
     def elapsed(self) -> float:
         return time.monotonic() - self._started if self._started else 0.0
 
@@ -241,7 +247,7 @@ class MaintenanceTaskState(QObject):
         count = self._progress.count_text()
         if self._kind == "prejudge":
             return "已完成武将的预判结果已保留，下次只补未判的"
-        if self._kind == "index" or "--build-index" in self._args:
+        if self.rebuilds_index:
             # 取消时索引尚未改写（或根本没轮到）：旧索引原样可用
             return f"{count}；向量索引未改动" if count else "向量索引未改动"
         return count
@@ -260,7 +266,7 @@ class MaintenanceTaskState(QObject):
         if self._kind == "triage":
             return ("将停止分诊。已完成的判定不会保留，也不会生成提案，下次分诊从头开始；"
                     "已产生的大模型调用费用无法收回。")
-        if self._kind == "index" or "--build-index" in self._args:
+        if self.rebuilds_index:
             if self.writing_index():
                 return "索引正在写入，此时停止会留下不完整的索引，需要重新重建（约 2 到 3 分钟）。"
             if self._kind == "index":

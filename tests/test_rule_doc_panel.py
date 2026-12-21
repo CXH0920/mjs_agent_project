@@ -1000,6 +1000,73 @@ def test_apply_confirm_text_states_count_and_previous_merge(tmp_path, monkeypatc
     assert emitted == [tab._combo.currentData()] * 2
 
 
+def _newer_batch_without_mergeable(root: Path) -> None:
+    """再放一个排在首位的较新批次，它没有可合入的条目。"""
+    _write_proposal(root, "CP-2026-12-01-01", [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "x", "status": "rejected"}])
+
+
+def test_review_keeps_selected_batch_so_apply_targets_it(tmp_path, monkeypatch):
+    """审阅会改掉下拉标签里的「已确认 N」：刷新须按路径恢复选中——按整串标签 findText 必然落空、
+    跳回第 0 项。此前确认框写的是刚审阅的批次，发给合入器的却是首个批次的文件。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    _app()
+    root = _make_root(tmp_path)
+    _newer_batch_without_mergeable(root)
+    _write_proposal(root, "CP-2026-08-16-01", [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "新裁定", "status": "pending"}])
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    tab._combo.setCurrentIndex(1)  # 用户选了第二个批次 CP-2026-08-16-01
+
+    class _Approve:
+        """审阅窗口替身：通过当前条目。"""
+
+        def __init__(self, item, parent=None, doc_path=None, *, change=None, on_decide=None, position=None):
+            on_decide("approved", None, None)
+
+        def exec(self) -> int:
+            return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.ProposalItemConfirmDialog", _Approve)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast", lambda *a, **k: None)
+    asked, emitted = [], []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: (asked.append(a[2]), QMessageBox.StandardButton.Yes)[1])
+    tab.apply_requested.connect(emitted.append)
+
+    tab._open_confirm_dialog(0)  # 审阅通过 CP-2026-08-16-01 的 P-01
+    tab._apply()
+
+    assert tab._combo.currentIndex() == 1  # 标签变成「已确认 1」后仍停在刚审阅的批次
+    assert "CP-2026-08-16-01" in asked[0] and Path(emitted[0]).name == "CP-2026-08-16-01.json"
+
+
+def test_apply_targets_the_batch_named_in_confirmation(tmp_path, monkeypatch):
+    """「合入」的确认文案与发出的文件取同一个来源（详情表所示的批次）：当前批次的文件被外部移除、
+    下拉恢复不了选中而落到首批时，不能把首个批次发给合入器。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    _app()
+    root = _make_root(tmp_path)  # 自带 CP-2026-08-16-01（已确认 1 条）
+    _newer_batch_without_mergeable(root)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    asked, emitted = [], []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.QMessageBox.question",
+                        lambda *a, **k: (asked.append(a[2]), QMessageBox.StandardButton.Yes)[1])
+    tab.apply_requested.connect(emitted.append)
+    tab._combo.setCurrentIndex(1)
+    (root / "docs" / "archive" / "proposals" / "CP-2026-08-16-01.json").unlink()
+    tab.refresh_proposals()
+
+    assert tab._combo.currentIndex() == 0 and tab._proposal["proposal_id"] == "CP-2026-08-16-01"
+    tab._apply()
+
+    assert "CP-2026-08-16-01" in asked[0] and Path(emitted[0]).name == "CP-2026-08-16-01.json"
+
+
 def test_generate_finished_selects_new_proposal_and_reports_summary(tmp_path, monkeypatch):
     _app()
     root = _make_root(tmp_path)

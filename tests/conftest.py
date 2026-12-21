@@ -19,6 +19,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from src.business.recognition import ocr_worker as _ocr_worker_module
 from src.ocr import character_feature_repository
+from src.rag import retriever as _rag_retriever_module
 from src.scraper.ai import rag_prompt
 
 # 注销生产环境的退役 worker 进程退出钩子。该钩子在 xdist worker 子进程退出时会
@@ -133,6 +134,17 @@ def _reset_rag_degraded_reason() -> None:
     test_generation_loops 的 stdout 逐字符断言（时绿时红，取决于调度）。
     """
     rag_prompt.degraded_reason = None
+
+
+@pytest.fixture(autouse=True)
+def _reset_index_rebuild_state() -> None:
+    """每个测试前复位「向量索引重建期间检索让路」的状态（src.rag.retriever 模块全局）。
+
+    用例用桩运行器启动索引重建后不一定走收尾（任务「仍在进行」的用例即结束），
+    残留的「重建中」会让同 xdist worker 后续用例的检索一律被拒（时绿时红，取决于调度）。
+    """
+    _rag_retriever_module._INDEX_CLIENTS.clear()
+    _rag_retriever_module._INDEX_REBUILDING = False
 
 
 @pytest.fixture(autouse=True)

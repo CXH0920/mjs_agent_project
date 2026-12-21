@@ -38,6 +38,7 @@ from src.business.rag.corpus_freshness import (  # noqa: F401 — re-export，�
 from src.business.rag.corpus_validity_service import KIND_COMBO, KIND_GUIDE
 from src.business.rag.hero_brief import load_hero_briefs
 from src.business.rag.refinement_service import list_pending
+from src.business.rag.retriever_lifecycle import resume_retrieval_after_rebuild, suspend_retrieval_for_rebuild
 from src.config.env import PROJECT_ROOT
 from src.config.profiles import has_available_api_profile
 from src.ui.maintenance.card_points_panel import CardPointsPanel
@@ -504,6 +505,9 @@ class RagMaintenancePanel(QWidget):
         kind = "index" if module.endswith("indexer") else "prejudge" if prejudging else "corpus"
         self._task.begin(friendly_label(module, extra_args), module, extra_args,
                          kind=kind, cancellable=True)
+        if self._task.rebuilds_index:
+            # 重建会整目录删除索引：先松开本进程占着的索引连接（否则子进程删不掉），收尾恢复
+            suspend_retrieval_for_rebuild()
         self._set_busy(True)
         self._workspace.expand_log()
         self._workspace.set_log_meta(self._task.header_text())
@@ -534,6 +538,8 @@ class RagMaintenancePanel(QWidget):
         """两路执行共用的收尾：结局写日志头/日志末行/执行历史，主窗口提示，更新胶囊。"""
         task = self._task
         self._set_busy(False)
+        if task.rebuilds_index:
+            resume_retrieval_after_rebuild()  # 无论成败都恢复：下次检索重新打开（成功后即新索引）
         self._workspace.set_log_meta(task.result_text(outcome))
         if not task.conclusion_logged_elsewhere:
             self._log.appendPlainText("\n" + task.conclusion_text(code, outcome, note))

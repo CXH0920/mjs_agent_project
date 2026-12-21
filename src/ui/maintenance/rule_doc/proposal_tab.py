@@ -147,7 +147,9 @@ class ProposalTab(QWidget):
         # 无需动母本的判定记录不是待办：计入会让平静周永远显示"提案 N 条待确认"
         # （待处理数由 list_proposals 按条目计数，标签与这里的合计同口径）
         self._proposal_pending = sum(p["pending"] for p in proposals)
-        current = self._combo.currentText()
+        # 按路径恢复选中：标签里的「已确认 / 待处理」计数会随审阅变化，
+        # 按整串标签 findText 必然落空（下拉会静默跳回第 0 项，与详情表错位）
+        current = self._combo.currentData()
         self._combo.blockSignals(True)
         self._combo.clear()
         # 已合入的批次沉底（组内保持编号倒序）：待办的在上，处理完的不再占默认选中位
@@ -159,7 +161,7 @@ class ProposalTab(QWidget):
                 label += " · 已合入"
             self._combo.addItem(label, p["path"])
         if current:
-            idx = self._combo.findText(current)
+            idx = self._combo.findData(current)
             if idx >= 0:
                 self._combo.setCurrentIndex(idx)
         self._combo.blockSignals(False)
@@ -338,7 +340,8 @@ class ProposalTab(QWidget):
         self.generate_requested.emit()
 
     def _apply(self) -> None:
-        path = self._combo.currentData()
+        # 与确认文案同源：合入的始终是详情表所示的批次，不取下拉此刻停在哪
+        path = self._current_proposal_path
         if not path:
             QMessageBox.information(self, "提示", "请先选择提案。")
             return

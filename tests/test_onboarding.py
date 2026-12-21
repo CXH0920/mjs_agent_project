@@ -772,6 +772,39 @@ def test_wizard_fix_button_runs_module(wizard, monkeypatch):
     assert launched == ["src.scripts.fetch_recheck_models"]
 
 
+def test_wizard_index_rebuild_releases_index_client_around_task(wizard, monkeypatch):
+    """向导的「重建索引」与知识库维护页走同一条路：启动前让本进程松开索引连接
+    （否则子进程整目录删除失败），任务收尾恢复；其他一键修复不让路。"""
+    d = wizard.dialog
+    calls: list[str] = []
+    monkeypatch.setattr(onboarding_dialog, "suspend_retrieval_for_rebuild",
+                        lambda: calls.append("suspend"))
+    monkeypatch.setattr(onboarding_dialog, "resume_retrieval_after_rebuild",
+                        lambda: calls.append("resume"))
+    warned: list[str] = []
+    monkeypatch.setattr("src.ui.app.onboarding_dialog.QMessageBox.warning",
+                        lambda parent, title, text: warned.append(title))
+    started = True
+    runner = SimpleNamespace(is_running=lambda: False,
+                             run=lambda *args: calls.append("run") or started)
+    monkeypatch.setattr(d, "_runner", runner)
+
+    d._run_fix_module("src.rag.indexer")
+    assert calls == ["suspend", "run"]  # 先松开连接，子进程才启动
+    d._on_fix_finished(0)
+    assert calls == ["suspend", "run", "resume"]
+
+    calls.clear()
+    d._run_fix_module("src.scripts.fetch_recheck_models")
+    d._on_fix_finished(0)
+    assert calls == ["run", "resume"]  # 没让过路：恢复是空操作，检索器不动
+
+    calls.clear()
+    started = False
+    d._run_fix_module("src.rag.indexer")  # 没启动成功（不走 finished）：让路就地撤回
+    assert calls == ["suspend", "run", "resume"] and warned == ["无法启动"]
+
+
 # ---------------------------------------------------------------------------
 # 真线程冒烟：EnvCheckWorker 起真 QThread（此前 Noop 桩静默了该路径，
 # 漏掉"局部变量 GC 析构 running QThread"的闪退，2026-10-13 实测回归）

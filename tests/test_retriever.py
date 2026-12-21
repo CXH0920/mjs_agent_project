@@ -1,12 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Retriever.search 过滤语义测试（内存块索引，不依赖 chromadb）。"""
+"""Retriever.search 过滤语义测试（内存块索引，不依赖 chromadb）。
+
+collection 建连与「向量索引重建前释放连接」另有一组用例（假 chromadb）；其中
+Windows 上的一例用真实 chromadb 复现索引文件占用锁，装不了 chromadb 时跳过。"""
+import logging
+import os
+import shutil
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 from src.rag import config as rag_config
 from src.rag import embedder as embedder_mod
-from src.rag.retriever import Retriever
+from src.rag.retriever import Retriever, release_index_client, resume_index_client
 
 
 def _fake_blocks():
@@ -191,3 +199,157 @@ def test_collection_rejects_unfinished_index(monkeypatch, tmp_path):
     # 文案见需求 5.4「检索被拒绝时」
     assert str(excinfo.value) == ("向量索引重建未完成（自 2026-12-19 14:02:00 起中断），已停止检索；"
                                   "请在「知识库维护」重建向量索引")
+
+
+# ---------------------------------------------------------------
+# 向量索引连接的登记与「重建让路」：重建由子进程整目录删除旧索引，
+# Windows 上本进程占着索引文件就删不掉——重建前关连接、恢复前不建连
+# ---------------------------------------------------------------
+
+def _patch_closable_chroma(monkeypatch, tmp_path, close=None):
+    """假 chromadb：每次建连都记一笔，客户端带 close（默认记序号，可换成会抛错的）。"""
+    clients, closed = [], []
+
+    def _client(path):
+        index = len(clients)
+        client = SimpleNamespace(
+            get_collection=lambda name: SimpleNamespace(
+                metadata={"encoder_fingerprint": "onnx:testfp"}, opened=index),
+            close=close or (lambda: closed.append(index)))
+        clients.append(client)
+        return client
+
+    monkeypatch.setitem(sys.modules, "chromadb", SimpleNamespace(PersistentClient=_client))
+    monkeypatch.setattr(rag_config, "CHROMA_DIR", tmp_path / "chroma")
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:testfp")
+    return clients, closed
+
+
+def test_release_closes_index_clients_and_pauses_retrieval_until_resumed(monkeypatch, tmp_path):
+    """重建前释放：检索打开过的客户端全部关掉；恢复前旧实例与新建实例都不再建连；
+    恢复后重新打开，拿到的是新连接（旧连接指向已删除的目录）。"""
+    clients, closed = _patch_closable_chroma(monkeypatch, tmp_path)
+    old = Retriever()
+    old.collection  # 建连一次
+    assert len(clients) == 1
+
+    release_index_client()
+
+    assert closed == [0]
+    with pytest.raises(RuntimeError, match="正在重建"):
+        old.collection
+    with pytest.raises(RuntimeError, match="正在重建"):
+        Retriever().collection  # 重建期间新建的实例同样不建连
+    assert len(clients) == 1
+    assert resume_index_client() is True
+
+    assert old.collection.opened == 1 and len(clients) == 2
+
+
+def test_release_without_open_client_pauses_new_opens_too(monkeypatch, tmp_path):
+    """还没检索过就重建：释放无事可做，但重建期间第一次检索也不能建连。"""
+    clients, closed = _patch_closable_chroma(monkeypatch, tmp_path)
+
+    release_index_client()
+
+    assert closed == []
+    with pytest.raises(RuntimeError, match="正在重建"):
+        Retriever().collection
+    assert clients == []
+    assert resume_index_client() is True
+
+
+def test_resume_without_release_reports_nothing_to_resume(monkeypatch, tmp_path):
+    """没让过路就没恢复：返回 False，供编排层决定是否作废检索器实例。"""
+    _patch_closable_chroma(monkeypatch, tmp_path)
+
+    assert resume_index_client() is False
+
+
+def test_release_waits_for_running_query(monkeypatch, tmp_path):
+    """释放与查询互斥：查询进行中不关连接（关了会查到一半断掉），等它跑完再关。"""
+    started, proceed, released = threading.Event(), threading.Event(), threading.Event()
+    order = []
+
+    def _query(**kwargs):
+        order.append("query:start")
+        started.set()
+        assert proceed.wait(10)  # 等测试放行；超时即失败，不挂死
+        order.append("query:end")
+        return {"ids": [[]], "documents": [[]], "distances": [[]], "metadatas": [[]]}
+
+    coll = SimpleNamespace(metadata={"encoder_fingerprint": "onnx:testfp"}, query=_query)
+    client = SimpleNamespace(get_collection=lambda name: coll, close=lambda: order.append("closed"))
+    monkeypatch.setitem(sys.modules, "chromadb", SimpleNamespace(PersistentClient=lambda path: client))
+    monkeypatch.setattr(rag_config, "CHROMA_DIR", tmp_path / "chroma")
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:testfp")
+    retriever = Retriever()
+    retriever._model = SimpleNamespace(
+        encode=lambda text, normalize_embeddings: SimpleNamespace(tolist=lambda: [0.0, 1.0]))
+
+    querying = threading.Thread(target=lambda: retriever._vector_search("出牌阶段"))
+    querying.start()
+    assert started.wait(10)
+    releasing = threading.Thread(target=lambda: (release_index_client(), released.set()))
+    releasing.start()
+
+    assert not released.wait(0.3)  # 查询没跑完：释放一直在等
+    assert "closed" not in order
+    proceed.set()
+    querying.join(10)
+    releasing.join(10)
+
+    assert released.is_set() and order == ["query:start", "query:end", "closed"]
+
+
+def test_release_survives_client_close_failure(monkeypatch, tmp_path, caplog):
+    """关连接出错不中断重建：记日志（索引器删目录失败会如实报原因），让路照常生效。"""
+    def _broken_close():
+        raise RuntimeError("boom")
+
+    _patch_closable_chroma(monkeypatch, tmp_path, close=_broken_close)
+    retriever = Retriever()
+    retriever.collection
+
+    with caplog.at_level(logging.WARNING, logger="src.rag.retriever"):
+        release_index_client()
+
+    assert "关闭向量索引连接失败" in caplog.text
+    with pytest.raises(RuntimeError, match="正在重建"):
+        retriever.collection
+
+
+def _rmtree_eventually(path, timeout: float = 5.0) -> None:
+    """释放后的删除允许有界重试：Windows 上刚关闭的文件可能正被杀毒 / 搜索索引短暂扫描
+    （并行满载时窗口更长）。本进程自己占着连接时重试多久都删不掉，断言含义不变。"""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            shutil.rmtree(path)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.1)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="索引文件的占用锁只在 Windows 上可复现")
+def test_release_lets_index_dir_be_deleted_on_windows(tmp_path, monkeypatch):
+    """真实 chromadb：检索开着的连接让本进程也删不掉索引目录——重建向量索引的子进程
+    同样删不掉（此前应用内检索过一次，重建必然失败）；释放连接后即可删除。"""
+    chromadb = pytest.importorskip("chromadb")
+    monkeypatch.setenv("ANONYMIZED_TELEMETRY", "False")  # 不往外发遥测
+    index_dir = tmp_path / "chroma"
+    monkeypatch.setattr(rag_config, "CHROMA_DIR", index_dir)
+    monkeypatch.setattr(embedder_mod, "encoder_fingerprint", lambda: "onnx:testfp")
+    seed = chromadb.PersistentClient(path=str(index_dir))
+    seed.get_or_create_collection("mjs_rag_v1", metadata={"encoder_fingerprint": "onnx:testfp"})
+    seed.close()  # 只留检索路径打开的那一个连接
+
+    retriever = Retriever()
+    retriever.collection.count()
+
+    with pytest.raises(OSError):
+        shutil.rmtree(index_dir)  # 检索连接占着：删不掉
+    release_index_client()
+    _rmtree_eventually(index_dir)  # 释放后：删得掉

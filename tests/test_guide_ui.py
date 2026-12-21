@@ -7,7 +7,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -146,6 +146,9 @@ def test_guide_edit_uses_type_inputs_and_multi_select_synergy_dialog(tmp_path: P
     picker._clear_selection()
     picker._on_accept()
     assert picker.selected_ids == []
+    # 清空选择时已选标签走 deleteLater()：选择器还活着时把延迟删除投递掉。否则用例结束
+    # 选择器被销毁后，队列里留下指向已亡对象的事件，同进程下一条转事件循环的用例会直接 abort
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 def test_relation_picker_uses_checkable_faction_combo(tmp_path: Path) -> None:

@@ -40,6 +40,19 @@ def test_friendly_label_matches_entry_names() -> None:
     assert friendly_label("src.scripts.prejudge_validity", ["--kind", "combo"]) == "AI 预判有效性"
 
 
+def test_rebuilds_index_covers_standalone_and_corpus_chained_rebuilds() -> None:
+    """会重建向量索引的任务：单独重建，或语料重建后联动重建（启动前检索让路、收尾恢复）。"""
+    task = MaintenanceTaskState()
+    task.begin("重建向量索引", "src.rag.indexer", [], kind="index", cancellable=True)
+    assert task.rebuilds_index
+    task.begin("重建语料+索引", "src.scripts.maintain_rag", ["--force", "--build-index"], kind="corpus")
+    assert task.rebuilds_index
+    task.begin("重建全部语料", "src.scripts.maintain_rag", ["--force"], kind="corpus")
+    assert not task.rebuilds_index
+    task.begin("AI 预判有效性", "src.scripts.prejudge_validity", ["--kind", "combo"], kind="prejudge")
+    assert not task.rebuilds_index
+
+
 def test_rule_doc_script_label_parses_first_line() -> None:
     text = "$ python -m src.scripts.audit_rule_doc.py\n✔ 执行完成"
     assert rule_doc_script_label(text) == "元规则文档检查"

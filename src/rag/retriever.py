@@ -2,6 +2,7 @@
 """检索器：混合检索 = 元数据硬过滤 + 向量相似度 + 关键词兜底"""
 import logging
 import sys
+import threading
 import time
 
 from src.rag import config
@@ -12,6 +13,14 @@ logger = logging.getLogger(__name__)
 # windowed 打包双击启动时 sys.stdout 为 None（踩坑6），守卫避免 import 即崩
 if sys.stdout is not None:
     sys.stdout.reconfigure(encoding='utf-8')
+
+# 向量索引连接的登记与「重建让路」。重建由子进程整目录删除旧索引，而 Windows 上
+# 有进程占着索引里的文件就删不掉：检索路径打开的客户端都登记在此，重建前统一关闭。
+# 查询与释放共用一把锁——查询进行中不被关连接；释放后到恢复前不再建连。
+_INDEX_LOCK = threading.RLock()
+_INDEX_CLIENTS: list = []   # 检索路径打开、尚未关闭的 chroma 客户端
+_INDEX_REBUILDING = False   # 重建进行中：检索暂停（rag_prompt 降级为无 RAG）
+_INDEX_EPOCH = 0            # 每次释放 +1：此前拿到的集合随旧索引目录一起作废
 
 # 规则高频状态/术语词（关键词兜底用）
 KEYWORDS = [
@@ -58,6 +67,7 @@ class Retriever:
     def __init__(self):
         self._client = None
         self._collection = None
+        self._epoch = _INDEX_EPOCH    # 构造时的连接世代：变了说明手里的集合已随旧索引作废
         self._model = None
         self._blocks = None          # 内存块索引（关键词兜底用）
         self._id2meta = None
@@ -69,34 +79,41 @@ class Retriever:
     # ---- 懒加载 ----
     @property
     def collection(self):
-        if self._collection is None:
-            # 构建标记在 = 上次写入阶段被中断，库里的条数不可信：与指纹错配同样
-            # 宁可拒绝服务，由 rag_prompt 降级为无 RAG
-            from src.rag.index_build_marker import building_since
-            since = building_since()
-            if since:
-                raise RuntimeError(
-                    f'向量索引重建未完成（自 {since} 起中断），已停止检索；'
-                    '请在「知识库维护」重建向量索引')
-            import chromadb
-            client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
-            coll = client.get_collection('mjs_rag_v1')
-            # 建连即校验编码器指纹：索引向量与查询向量必须同源，换编码器后
-            # 旧索引的相似度全盘失真且无自曝——宁可拒绝服务也不静默错配
-            # （04 审查 P2；错误经诊断抽屉呈现，AI 生成路径降级为无 RAG）
-            stored_fp = (coll.metadata or {}).get('encoder_fingerprint')
-            if not stored_fp:
-                raise RuntimeError(
-                    '索引 mjs_rag_v1 缺少编码器指纹（旧版本构建），'
-                    '请运行 python -m src.rag.indexer 重建')
-            from src.rag.embedder import encoder_fingerprint
-            current_fp = encoder_fingerprint()
-            if stored_fp != current_fp:
-                raise RuntimeError(
-                    f'索引 mjs_rag_v1 编码器指纹不匹配：索引构建时 {stored_fp}，'
-                    f'当前编码器 {current_fp}；请运行 python -m src.rag.indexer 重建')
-            self._collection = coll
-        return self._collection
+        with _INDEX_LOCK:
+            if self._epoch != _INDEX_EPOCH:
+                # 连接被释放过（重建向量索引前）：手里的集合指向已删除的旧索引
+                self._collection, self._epoch = None, _INDEX_EPOCH
+            if _INDEX_REBUILDING:
+                raise RuntimeError('向量索引正在重建，重建结束前暂停检索（通常 2 到 3 分钟）')
+            if self._collection is None:
+                # 构建标记在 = 上次写入阶段被中断，库里的条数不可信：与指纹错配同样
+                # 宁可拒绝服务，由 rag_prompt 降级为无 RAG
+                from src.rag.index_build_marker import building_since
+                since = building_since()
+                if since:
+                    raise RuntimeError(
+                        f'向量索引重建未完成（自 {since} 起中断），已停止检索；'
+                        '请在「知识库维护」重建向量索引')
+                import chromadb
+                client = chromadb.PersistentClient(path=str(config.CHROMA_DIR))
+                _INDEX_CLIENTS.append(client)
+                coll = client.get_collection('mjs_rag_v1')
+                # 建连即校验编码器指纹：索引向量与查询向量必须同源，换编码器后
+                # 旧索引的相似度全盘失真且无自曝——宁可拒绝服务也不静默错配
+                # （04 审查 P2；错误经诊断抽屉呈现，AI 生成路径降级为无 RAG）
+                stored_fp = (coll.metadata or {}).get('encoder_fingerprint')
+                if not stored_fp:
+                    raise RuntimeError(
+                        '索引 mjs_rag_v1 缺少编码器指纹（旧版本构建），'
+                        '请运行 python -m src.rag.indexer 重建')
+                from src.rag.embedder import encoder_fingerprint
+                current_fp = encoder_fingerprint()
+                if stored_fp != current_fp:
+                    raise RuntimeError(
+                        f'索引 mjs_rag_v1 编码器指纹不匹配：索引构建时 {stored_fp}，'
+                        f'当前编码器 {current_fp}；请运行 python -m src.rag.indexer 重建')
+                self._collection = coll
+            return self._collection
 
     @property
     def model(self):
@@ -138,9 +155,10 @@ class Retriever:
         q = self.model.encode(
             config.EMBEDDING_QUERY_INSTRUCTION + query,
             normalize_embeddings=True)
-        res = self.collection.query(query_embeddings=[q.tolist()],
-                                    n_results=n, where=where,
-                                    include=['metadatas', 'documents', 'distances'])
+        with _INDEX_LOCK:  # 与「重建前释放连接」互斥：查询跑完才关连接，释放后不再查询
+            res = self.collection.query(query_embeddings=[q.tolist()],
+                                        n_results=n, where=where,
+                                        include=['metadatas', 'documents', 'distances'])
         out = []
         if res and res['ids'] and res['ids'][0]:
             for bid, doc, dist, meta in zip(res['ids'][0], res['documents'][0],
@@ -281,6 +299,31 @@ class Retriever:
     def _meta_of(self, bid):
         self.blocks  # 确保懒加载
         return (self._id2meta or {}).get(bid, {})
+
+
+def release_index_client() -> None:
+    """重建向量索引前调用：关闭本进程打开的全部索引连接（Windows 上占着文件，子进程
+    才删得掉目录），并暂停检索直到 resume_index_client()。进行中的查询先跑完再关。"""
+    global _INDEX_REBUILDING, _INDEX_EPOCH
+    with _INDEX_LOCK:
+        _INDEX_REBUILDING = True
+        _INDEX_EPOCH += 1
+        clients = _INDEX_CLIENTS[:]
+        _INDEX_CLIENTS.clear()
+    for client in clients:
+        try:
+            client.close()
+        except Exception as error:  # noqa: BLE001 — 关不掉不拦重建，索引器删目录失败会如实报原因
+            logger.warning("关闭向量索引连接失败: %s", error)
+
+
+def resume_index_client() -> bool:
+    """重建任务收尾（无论成败）调用：撤销让路，下次检索重新打开（成功后即新索引）。
+    返回是否确有让路被撤回——没让过路就不必作废检索器实例。"""
+    global _INDEX_REBUILDING
+    with _INDEX_LOCK:
+        resumed, _INDEX_REBUILDING = _INDEX_REBUILDING, False
+    return resumed
 
 
 if __name__ == '__main__':

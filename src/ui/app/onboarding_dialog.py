@@ -36,6 +36,11 @@ from src.business.diagnostics.doctor_checks import (
 from src.business.emulator.emulator_config_coordinator import EMULATOR_LABELS, EmulatorConfigCoordinator
 from src.business.emulator.layout_resolution import compare_resolution
 from src.business.execution.script_runner import ScriptRunner
+from src.business.rag.retriever_lifecycle import (
+    is_index_rebuild,
+    resume_retrieval_after_rebuild,
+    suspend_retrieval_for_rebuild,
+)
 from src.config.env import IS_FROZEN, PROJECT_ROOT, connection_key, get_emulator_config
 from src.config.onboarding_state import mark_completed, mark_skipped, mark_step
 from src.ui.app.onboarding_fixes import fix_action, sanitize_runtime_detail
@@ -269,12 +274,18 @@ class OnboardingDialog(QDialog):
         """一键修复：frozen 与开发态同一套（exe 重入 -m），异步执行不阻塞向导。"""
         if self._runner.is_running():
             QMessageBox.information(self, "修复进行中", "已有修复任务在执行，请稍候。")
-        elif self._runner.run(sys.executable, None, ["-m", module], PROJECT_ROOT):
+            return
+        if is_index_rebuild(module, []):
+            # 重建索引会整目录删除索引：先松开本进程占着的索引连接（否则子进程删不掉），收尾恢复
+            suspend_retrieval_for_rebuild()
+        if self._runner.run(sys.executable, None, ["-m", module], PROJECT_ROOT):
             self._env_summary.setText("修复任务已启动，完成后可「重新检查」。")
         else:
+            resume_retrieval_after_rebuild()  # 没启动成功（不走 finished）：让路就地撤回
             QMessageBox.warning(self, "无法启动", "修复任务启动失败，请查看日志。")
 
     def _on_fix_finished(self, code: int) -> None:
+        resume_retrieval_after_rebuild()  # 启动的是索引重建时才真正恢复；其余修复无事可做
         outcome = "修复任务完成" if code == 0 else f"修复任务异常结束（退出码 {code}）"
         self._env_summary.setText(f"{outcome}，可「重新检查」。")
 

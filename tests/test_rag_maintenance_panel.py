@@ -1161,6 +1161,65 @@ def test_start_failure_resets_busy_and_marks_history(tmp_path: Path, monkeypatch
     panel.close()
 
 
+def test_index_rebuild_suspends_retrieval_before_launch_and_resumes_on_every_end(
+        tmp_path: Path, monkeypatch) -> None:
+    """重建向量索引（单独重建 / 语料重建后联动）启动前先让本进程松开索引连接——否则
+    检索过一次之后，子进程整目录删除必然失败；任务收尾无论成败都恢复。只重建语料的任务不碰检索。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    _no_toasts(panel, monkeypatch)
+    calls: list[str] = []
+    monkeypatch.setattr(rag_panel, "suspend_retrieval_for_rebuild",
+                        lambda: calls.append("suspend"))
+    monkeypatch.setattr(rag_panel, "resume_retrieval_after_rebuild",
+                        lambda: calls.append("resume"))
+    run = runner.run
+    monkeypatch.setattr(runner, "run", lambda *args: calls.append("run") or run(*args))
+
+    panel._run_index()
+    assert calls == ["suspend", "run"]  # 先松开连接，子进程才启动
+    runner.running = False
+    panel._on_finished(1)  # 失败也要恢复
+    assert calls == ["suspend", "run", "resume"]
+
+    calls.clear()
+    panel._run(["--force", "--build-index"])
+    runner.running = False
+    panel._on_finished(0)
+    assert calls == ["suspend", "run", "resume"]
+
+    calls.clear()
+    panel._run(["--force"])  # 只重建语料：索引不动，检索不受影响
+    runner.running = False
+    panel._on_finished(0)
+    assert calls == ["run"]
+    panel.close()
+
+
+def test_index_rebuild_start_failure_resumes_retrieval(tmp_path: Path, monkeypatch) -> None:
+    """子进程没启动起来（不走 finished）：让路就地撤回，检索不致停到下次重建。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    calls: list[str] = []
+    monkeypatch.setattr(rag_panel, "suspend_retrieval_for_rebuild",
+                        lambda: calls.append("suspend"))
+    monkeypatch.setattr(rag_panel, "resume_retrieval_after_rebuild",
+                        lambda: calls.append("resume"))
+
+    class _FailRunner(_StubRunner):
+        def run(self, python, script, args, working_dir) -> bool:
+            return False
+
+    monkeypatch.setattr(panel, "_runner", _FailRunner())
+    _no_toasts(panel, monkeypatch)
+    panel._run_index()
+
+    assert calls == ["suspend", "resume"]
+    panel.close()
+
+
 def test_rule_doc_task_cancel_only_for_triage_and_failure_keeps_chip(
         tmp_path: Path, monkeypatch) -> None:
     """元规则脚本：只有分诊可取消（写母本的脚本不提供取消）；失败时胶囊保留为红。"""
