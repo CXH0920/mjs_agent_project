@@ -232,8 +232,10 @@ def test_prejudge_hero_retries_once_per_failure_kind(tmp_path, monkeypatch):
                             ([_response({"verdict": "none"})] * 2, svc.InvalidPrejudgment)):
         with pytest.raises(error):
             svc.prejudge_hero(FakeGenerator(failures), hanxin, note=notes.append)
-    assert sleeps == [60.0] * 3  # 只有「无响应」才冷却：第一次重试成功一次，连续两次无响应两次
-    assert len(notes) == 3
+    # 只有「无响应」才冷却，而且只在后面还有一次尝试时冷却：重试成功后一次、连续两次无响应一次
+    # （末次失败后已没有下一次，不再白等 60 秒，提示里也不说「重试」）
+    assert sleeps == [60.0] * 2
+    assert len(notes) == 2
 
     assert svc.prejudge_hero(FakeGenerator([_response(IMPACT)]), hanxin)[0].affected == ("苏武 + 韩信",)
 

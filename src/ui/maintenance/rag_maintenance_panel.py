@@ -345,8 +345,9 @@ class RagMaintenancePanel(QWidget):
         # 向量索引状态并入左栏（set_task_states 按任务名匹配，同 dict 机制）
         self._task_rows[INDEX_TASK_NAME] = index_state(self._root)
         self._workspace.set_task_states(self._task_rows)
-        if not self._result_bar.isHidden():
-            # 结果条显示期间索引状态变了（如已另行同步）就随之收起
+        if not self._result_bar.isHidden() and self._result_bar.action_key == SYNC_INDEX:
+            # 索引同步类的结果条：显示期间索引状态变了（如已另行同步）就随之收起；
+            # 「预判未执行」的「打开 API 配置」入口不归索引状态管，留到用户处理
             self._result_bar.show_result(self._sync_result())
         for key, task_name in EDITABLE_SOURCE_ITEMS:
             self._rebuild_buttons[key].setVisible(self._task_rows[task_name]["status"] == "待重建")
@@ -557,6 +558,8 @@ class RagMaintenancePanel(QWidget):
             self._workbench.refresh_validity()
             if outcome == "notice":
                 self._result_bar.show_result(_PREJUDGE_BLOCKED)
+            elif self._result_bar.action_key == OPEN_API_CONFIG:
+                self._result_bar.show_result(None)  # 这次跑成了（或被取消）：撤下上一次没跑成留下的入口
             return
         # 语料有变更的收尾（含索引没建成的提醒）都看一眼向量索引，落后就留同步入口
         if outcome in ("success", "notice") and corpus_changed:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 
 import pytest
 from src.config.atomic_write import atomic_write_bytes
+from src.data import json_repository as repo_module
 from src.data.json_repository import atomic_write_json, atomic_write_text, snapshot_to_backups
 
 
@@ -151,6 +153,27 @@ def test_snapshot_rotation_keeps_newest(tmp_path) -> None:
     backups = sorted((tmp_path / "backups").glob("guides-*.json"))
     assert len(backups) == 2
     assert [b.read_text(encoding="utf-8") for b in backups] == ["v3", "v4"]
+
+
+class _FrozenDatetime(datetime):
+    """时钟停在同一个微秒：模拟 Windows 上约 1ms 的时钟粒度内的连续快照。"""
+
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 12, 22, 12, 0, 0, 123456)
+
+
+def test_snapshot_same_timestamp_never_overwrites(tmp_path, monkeypatch) -> None:
+    """同一时间戳内的第二次快照不得覆盖前一份（此前同名即静默覆盖）：文件名微秒位顺延，
+    仍按时间可排序，轮转清掉的才是真正最旧的一份。"""
+    monkeypatch.setattr(repo_module, "datetime", _FrozenDatetime)
+    path = tmp_path / "cards.json"
+    for index in range(3):
+        path.write_text(json.dumps({"rev": index}), encoding="utf-8")
+        snapshot_to_backups(path, keep=2)
+
+    backups = sorted((tmp_path / "backups").glob("cards-[0-9]*.json"))
+    assert [json.loads(b.read_text(encoding="utf-8"))["rev"] for b in backups] == [1, 2]
 
 
 def test_snapshot_never_deletes_corrupt_or_manual_rescue_files(tmp_path) -> None:

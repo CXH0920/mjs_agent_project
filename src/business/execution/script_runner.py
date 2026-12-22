@@ -151,6 +151,9 @@ class ScriptRunner(QObject):
             "脚本子进程启动失败（%s），不启动本次任务",
             argv or "?",
         )
+        # 原因也经输出通道送到界面：启动失败没有进程输出，工作台日志里原本只有一句「任务启动失败」
+        reason = f"{proc.errorString()}（{proc.program()}）" if proc is not None else ""
+        self.output.emit(f"✘ 脚本子进程启动失败：{reason}\n".encode("utf-8"))
         self._on_finished(FAILED_TO_START_EXIT_CODE, notify=not self._start_pending)
 
     def _stop_watchdog(self) -> None:

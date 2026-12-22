@@ -46,6 +46,9 @@ class _FakeProc:
     def errorString(self) -> str:
         return "模拟错误描述"
 
+    def program(self) -> str:
+        return "fake-python"
+
 
 def test_script_runner_watchdog_kills_stuck_process(caplog) -> None:
     runner = ScriptRunner()
@@ -620,6 +623,24 @@ def test_script_runner_async_failed_start_emits_terminal_finished(qapp) -> None:
     assert runner._proc is None
     assert runner._watchdog is None
     assert runner.is_running() is False
+
+
+def test_script_runner_failed_start_reports_reason_through_output(qapp) -> None:
+    """启动失败的原因经输出通道送达界面日志：此前只写进文件日志，工作台日志里只有命令行和一句
+    「任务启动失败，请查看日志」。同步时序（Windows）下不发 finished 的契约不变。"""
+    runner = ScriptRunner(qapp)
+    runner._proc = _FakeProc(running=False)
+    runner._start_pending = True  # Windows 时序：run() 尚未返回
+    outputs: list[bytes] = []
+    events: list[int] = []
+    runner.output.connect(outputs.append)
+    runner.finished.connect(events.append)
+
+    runner._on_error_occurred(QProcess.ProcessError.FailedToStart)
+
+    assert events == []  # 同步启动失败仍由 run() 的返回值表达
+    reason = b"".join(outputs).decode("utf-8")
+    assert "启动失败" in reason and "模拟错误描述" in reason and "fake-python" in reason
 
 
 # ---------------------------------------------------------------

@@ -29,6 +29,11 @@ class ScriptResultBar(NoticeBanner):
         self._action_button.hide()
         self.hide()
 
+    @property
+    def action_key(self) -> str:
+        """当前「下一步」的意图键，没有下一步为空串；宿主据此分辨结果条是哪一类。"""
+        return self._action_key
+
     def show_result(self, result: tuple | None) -> None:
         """result: (语气, 结论, 说明, (按钮文案, 意图键) 或 None)；None 表示本次不出结果条。"""
         if not result:

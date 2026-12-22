@@ -18,7 +18,7 @@ import json
 import logging
 import shutil
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -42,8 +42,12 @@ def snapshot_to_backups(source: Path | str, *, keep: int = 10) -> Path | None:
         return None
     backup_dir = source.parent / "backups"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    backup_path = backup_dir / f"{source.stem}-{timestamp}{source.suffix}"
+    moment = datetime.now()
+    backup_path = backup_dir / f"{source.stem}-{moment.strftime('%Y%m%d-%H%M%S-%f')}{source.suffix}"
+    while backup_path.exists():
+        # 时钟粒度约 1ms：同一时刻的第二次快照不能同名覆盖前一份，微秒位顺延（文件名仍按时间可排序）
+        moment += timedelta(microseconds=1)
+        backup_path = backup_dir / f"{source.stem}-{moment.strftime('%Y%m%d-%H%M%S-%f')}{source.suffix}"
     shutil.copy2(source, backup_path)
 
     snapshots = sorted(backup_dir.glob(f"{source.stem}-[0-9]*{source.suffix}"))

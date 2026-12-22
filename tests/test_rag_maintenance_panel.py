@@ -1206,6 +1206,54 @@ def test_start_failure_resets_busy_and_marks_history(tmp_path: Path, monkeypatch
     panel.close()
 
 
+def test_start_failure_reason_reaches_workbench_log(tmp_path: Path, monkeypatch) -> None:
+    """启动失败时界面日志里直接看得到原因：结论行说「请查看日志」，此前屏幕日志只有命令行和一句
+    「任务启动失败」，原因只写进了文件日志。用真实执行器加一个不存在的解释器路径触发。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    monkeypatch.setattr(rag_panel, "PYTHON", str(tmp_path / "no_such_python.exe"))
+
+    panel._run_index()
+    for _ in range(500):  # Linux 上启动失败由事件循环异步回报：泵事件等收尾（Windows 同步失败，直接跳过）
+        if panel._runner._proc is None:
+            break
+        QApplication.processEvents()
+        time.sleep(0.01)
+
+    lines = [line.strip() for line in panel._workspace.log.toPlainText().splitlines() if line.strip()]
+    assert lines[0] == "$ python -m src.rag.indexer"
+    assert "启动失败" in lines[1] and "no_such_python.exe" in lines[1]
+    assert lines[-1] == "✘ 任务启动失败，请查看日志"
+    panel.close()
+
+
+def test_prejudge_config_entry_survives_refresh_until_prejudge_runs(tmp_path: Path, monkeypatch) -> None:
+    """「预判未执行 [打开 API 配置]」不随刷新消失：切回本页签、保存维护对象、点「刷新状态」都走 refresh()，
+    此前它只要结果条可见就按向量索引状态重设，索引最新即收起——配置入口消失，得重新点「AI 预判」。
+    入口留到预判跑成才撤下；索引同步类的结果条照旧随索引状态收起。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    monkeypatch.setattr(rag_panel, "has_available_api_profile", lambda: False)
+
+    panel._run_prejudge("combo")
+    panel.refresh()
+    bar = panel._result_bar
+    assert not bar.isHidden()
+    assert (bar.title_label.text(), bar._action_button.text()) == ("预判未执行", "打开 API 配置")
+
+    monkeypatch.setattr(rag_panel, "has_available_api_profile", lambda: True)  # 配好了 API 再跑一次
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    monkeypatch.setattr(panel._workbench, "refresh_validity", lambda: None)
+    _no_toasts(panel, monkeypatch)
+    panel._run_prejudge("combo")
+    runner.running = False  # 桩不发 finished：收尾后手动视为进程已退出
+    panel._on_finished(0)
+    assert bar.isHidden()
+    panel.close()
+
+
 def test_index_rebuild_suspends_retrieval_before_launch_and_resumes_on_every_end(
         tmp_path: Path, monkeypatch) -> None:
     """重建向量索引（单独重建 / 语料重建后联动）启动前先让本进程松开索引连接——否则

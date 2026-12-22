@@ -281,8 +281,9 @@ def prejudge_hero(generator, group: HeroGroup, *, note: Callable[[str], None] = 
                 logger.warning("LLM 原始返回（截断）：%s", str(response.get("content", ""))[:1500])
             if isinstance(exc, TimeoutError):
                 throttled = True
-                note(f"  ⚠ 大模型无响应（疑似限流），冷却 {RATE_LIMIT_COOLDOWN_SECONDS:g} 秒后重试 {group.hero}")
-                time.sleep(RATE_LIMIT_COOLDOWN_SECONDS)
+                if attempt == 0:  # 末次失败后已没有下一次：不再白等 60 秒，提示里也不说「重试」
+                    note(f"  ⚠ 大模型无响应（疑似限流），冷却 {RATE_LIMIT_COOLDOWN_SECONDS:g} 秒后重试 {group.hero}")
+                    time.sleep(RATE_LIMIT_COOLDOWN_SECONDS)
     raise last_error
 
 
