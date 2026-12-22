@@ -4,6 +4,8 @@
 覆盖：0.1/0.2 统计生成、5.2 数据类 FAQ 行、diff 检出过期数字、
 apply 原位替换且标题不变、候选段未确认不可应用。
 """
+import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -258,3 +260,36 @@ def test_load_data_missing_sources_logged_as_error(tmp_path, caplog, monkeypatch
 
     assert set(data.values()) == {None}
     assert len([r for r in caplog.records if "数据源缺失" in r.message]) == 6
+
+
+def test_main_apply_json_bookkeeping_failure_exits_3(tmp_path, monkeypatch, doc_text, capsys) -> None:
+    """母本已写入后 changelog / 基线快照写失败：结束信号 3（已写入，收尾未完成）——不崩、
+    不按「未写入」报；changelog 失败不影响随后的快照刷新。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(doc_text, encoding="utf-8")
+    old = doc_text.splitlines().index("| 武将数 | 171（每武将 2~3 个技能，共 418 个；95 人 2 技能 / 76 人 3 技能） |")
+    confirmed = tmp_path / "confirmed.json"
+    _write(confirmed, json.dumps([{
+        "section": "0.2", "line_no": old, "old": doc_text.splitlines()[old],
+        "new": "| 武将数 | 172（每武将 2~3 个技能，共 421 个；95 人 2 技能 / 77 人 3 技能） |",
+        "message": "人工确认的统计数字",
+    }], ensure_ascii=False))
+    monkeypatch.setattr(srs, "load_data", lambda **kwargs: {})  # 不依赖本机数据源
+    monkeypatch.setattr(srs, "DEFAULT_DOC", str(doc))  # 默认文档才刷新基线快照
+    monkeypatch.setattr(sys, "excepthook", sys.excepthook)  # main 装的崩溃钩子随用例恢复
+    refreshed: list[str] = []
+    monkeypatch.setattr(srs, "refresh_snapshot", lambda path: refreshed.append(path))
+
+    def fail_changelog(applied):
+        raise OSError("changelog 被占用")
+
+    monkeypatch.setattr(srs, "append_changelog", fail_changelog)
+    monkeypatch.setattr("sys.argv", ["sync_rule_stats", "--apply-json", str(confirmed), "--doc", str(doc)])
+    with pytest.raises(SystemExit) as exc:
+        srs.main()
+
+    assert exc.value.code == 3
+    assert "| 武将数 | 172（每武将 2~3 个技能" in doc.read_text(encoding="utf-8")  # 已是写入后的状态
+    assert refreshed == [str(doc)]
+    assert "changelog 追加没写成功" in capsys.readouterr().out
+

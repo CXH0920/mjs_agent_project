@@ -80,3 +80,21 @@ def test_install_then_restore_reverts_excepthook() -> None:
         restore()
     assert sys.excepthook is before  # 恢复了
     _cleanup_script_logger(name)
+
+
+def test_crash_marker_line_matches_what_ui_looks_for(capsys) -> None:
+    """崩溃的退出码是 1，元规则界面靠这一行标记把崩溃与业务码区分开：两处文案必须一致。"""
+    from src.ui.maintenance.rule_doc.script_feedback import CRASH_MARK
+
+    name = "unittest_crash_marker"
+    restore = install_crash_logger(name)
+    try:
+        try:
+            raise RuntimeError("boom")
+        except RuntimeError:
+            sys.excepthook(*sys.exc_info())
+
+        assert CRASH_MARK + name + ".log" in capsys.readouterr().out
+    finally:
+        restore()
+        _cleanup_script_logger(name)

@@ -40,6 +40,8 @@ def load_hero_briefs(
                 parts.append(line)
             skills[name] = "\n".join(parts)
         return names, positions, skills
-    except (OSError, json.JSONDecodeError, ValueError) as error:
+    except (OSError, json.JSONDecodeError, ValueError, TypeError, AttributeError) as error:
+        # 读不到与结构畸形（根不是数组 / 条目不是对象 / skills 为 null）一并回退：
+        # 主窗口装配知识库维护页时不包 try，这里抛出会打断应用启动；主数据路径对同一文件是逐条跳过坏记录的
         logger.warning("heroes.json 读取失败，使用回退武将集合: %s", error)
         return set(fallback_names or ()), {}, {}

@@ -1373,6 +1373,25 @@ def test_close_asks_before_discarding_unsaved_refinement_work(tmp_path: Path, mo
     panel.close()
 
 
+def test_close_asks_before_discarding_unsaved_classification_work(tmp_path: Path, monkeypatch) -> None:
+    """武将分类维护页有未保存的修改：关闭前先问；选否留在窗口，选是随窗口丢弃。没有修改时不问。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    asked: list[str] = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(
+        "src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+        lambda parent, title, text, *args, **kwargs: (asked.append(text), next(answers))[1])
+
+    assert panel.confirm_close() and asked == []
+
+    panel._classification._dirty = True
+    assert not panel.confirm_close()
+    assert panel.confirm_close() and "武将分类维护页有未保存的修改，关闭后将丢失" in asked[0]
+    panel.close()
+
+
 def test_index_meta_notes_unfinished_rebuild(tmp_path: Path, monkeypatch) -> None:
     """上次重建未完成：索引元信息置顶说明索引不可用，需重新重建。"""
     _app()
@@ -1689,6 +1708,35 @@ def test_corpus_task_disables_then_invalidates_workbench(tmp_path: Path, monkeyp
     monkeypatch.setattr(runner, "run", lambda *_args: False)  # 启动失败：进程未起，语料没动
     panel._run(["--force"])
     assert invalidated == [1] and enabled[-1]  # 不作废快照，页面恢复可用
+    panel.close()
+
+
+def test_todo_banner_actions_disabled_while_task_runs(tmp_path: Path, monkeypatch) -> None:
+    """任务期间本周待办条随页面一起禁用：条目动作点不动，不会进入页内工作区或另起任务；任务结束后恢复。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    runner = _StubRunner()
+    monkeypatch.setattr(panel, "_runner", runner)
+    _no_toasts(panel, monkeypatch)
+    opened = _record_validity(panel, monkeypatch)
+    pending = AuditIssue(kind="guide_validity_pending", message="攻略语料待判定 2 个武将",
+                         target_tab="武将攻略", count=2)
+    panel._refresh_todo_banner([pending])
+    button = _row_button(panel._weekly_banner.rows[0], "去判定")
+    button.click()
+    assert opened == ["guide"]
+
+    panel._run(["--force"])
+    assert not button.isEnabled()
+    button.click()
+    assert opened == ["guide"]
+
+    runner.running = False  # 桩不发 finished：收尾后手动视为进程已退出
+    panel._on_finished(0)
+    assert panel._weekly_banner.isEnabled()
+    panel._refresh_todo_banner([pending])
+    _row_button(panel._weekly_banner.rows[0], "去判定").click()
+    assert opened == ["guide", "guide"]
     panel.close()
 
 

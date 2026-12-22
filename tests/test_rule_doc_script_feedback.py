@@ -9,8 +9,12 @@ from __future__ import annotations
 from src.ui.maintenance.rule_doc.script_feedback import (
     APPLY_FAILURE_NOTES,
     APPLY_JSON_FAILURE_NOTES,
+    APPLY_JSON_NOTICE_CODE,
+    APPLY_JSON_NOTICE_NOTE,
     APPLY_NOTICE_CODE,
     APPLY_NOTICE_NOTE,
+    APPLY_NOTICE_NOTES,
+    CRASH_MARK,
     GENERATE_FAILURE_NOTES,
     GOTO_DIFF,
     OPEN_API_CONFIG,
@@ -63,11 +67,17 @@ def test_apply_proposal_result_covers_every_merge_outcome() -> None:
     assert "已合入" in title and "无需重新合入" in _message
     # 5.1：日志末行「⚠ + 原因」、主窗口提示「任务名：原因」与结果条结论是同一句
     assert APPLY_NOTICE_NOTE == title == "已合入，但元规则语料重建失败"
+    # 5 = 母本已合入但 changelog / 「已合入」标记没写成功：同样是提醒，且明说不可再合入
+    tone, title, message, action = apply_proposal_result(5, "")
+    assert (tone, action) == (TONE_WARNING, ("查看日志", VIEW_LOG))
+    assert title == APPLY_NOTICE_NOTES[5] and "收尾未完成" in title
+    assert "无需重新合入" in message and "请勿再次合入" in message
     tone, title, _message, action = apply_proposal_result(9, "")
     assert (tone, action) == (TONE_DANGER, ("查看日志", VIEW_LOG)) and title == "合入失败"
-    # 日志结论行覆盖全部业务失败码；「已合入但语料重建失败」单列为哨兵而非失败
+    # 日志结论行覆盖全部业务失败码；「已合入但后续没做完」的两码单列为哨兵而非失败
     assert set(APPLY_FAILURE_NOTES) == {1, 2, 3}
     assert APPLY_NOTICE_CODE == 4 and "语料重建失败" in APPLY_NOTICE_NOTE
+    assert set(APPLY_NOTICE_NOTES) == {4, 5}
 
 
 def test_apply_json_result_offers_rebuild_and_retry() -> None:
@@ -79,6 +89,28 @@ def test_apply_json_result_offers_rebuild_and_retry() -> None:
     assert apply_json_result(2, "")[0] == TONE_DANGER and apply_json_result(2, "")[3] == ("查看日志", VIEW_LOG)
     assert apply_json_result(7, "")[1] == "应用失败"
     assert set(APPLY_JSON_FAILURE_NOTES) == {1, 2}
+    # 3 = 数据段已写入但 changelog / 基线快照没写成功：提醒，下一步仍是重建语料（顺带刷新快照）
+    tone, title, message, action = apply_json_result(APPLY_JSON_NOTICE_CODE, "")
+    assert (tone, action) == (TONE_WARNING, ("重建元规则语料", REBUILD_RULE_CORPUS))
+    assert title == APPLY_JSON_NOTICE_NOTE and "收尾未完成" in title
+    assert "无需重新应用" in message and "基线快照" in message
+
+
+def test_crash_marker_line_overrides_business_exit_codes() -> None:
+    """脚本崩溃的退出码恒为 1，与「无基线」「未合入已回滚」「未写入」等业务码撞码：
+    输出里有崩溃标记行就按崩溃收尾，不套业务码的文案（母本状态不明时尤其不能说「未被改动」）。"""
+    crashed = "$ python -m src.scripts.propose_rule_changes\n" + CRASH_MARK + "propose_rule_changes.log"
+    assert "❌ 执行失败" in CRASH_MARK  # 与 rag_script_io 崩溃钩子打出的那一行对账（见 test_rag_script_io）
+    tone, title, _message, action = generate_result(1, "failure", crashed)
+    assert (tone, action) == (TONE_DANGER, ("查看日志", VIEW_LOG)) and "基线" not in title
+    tone, title, _message, action = apply_proposal_result(1, "已合入 1 项\n" + crashed)
+    assert (tone, action) == (TONE_DANGER, ("查看日志", VIEW_LOG))
+    assert "未合入" not in title and "未被改动" not in _message and "执行日志" in _message
+    assert apply_json_result(1, crashed)[1] == "应用失败"
+    # 业务码自己不是 1 的结局不受影响（合入脚本会原样转印语料子进程的输出，其中可能夹带标记行）
+    assert "语料重建失败" in apply_proposal_result(4, "❌ 执行失败，详见 logs/rag/build_rule_doc_corpus.log")[1]
+    # 没有标记行时业务码照旧
+    assert "基线" in generate_result(1, "failure", "")[1]
 
 
 def test_next_step_status_priority() -> None:

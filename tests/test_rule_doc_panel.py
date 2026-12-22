@@ -14,8 +14,10 @@ from PySide6.QtWidgets import QApplication, QDialog
 from src.ui.maintenance.rule_doc.script_feedback import (
     APPLY_FAILURE_NOTES,
     APPLY_JSON_FAILURE_NOTES,
+    APPLY_JSON_NOTICE_NOTE,
     APPLY_NOTICE_CODE,
-    APPLY_NOTICE_NOTE,
+    APPLY_NOTICE_NOTES,
+    CRASH_MARK,
     GENERATE_FAILURE_NOTES,
     GOTO_DIFF,
     REBUILD_RULE_CORPUS,
@@ -906,8 +908,9 @@ def test_panel_runs_triage_with_llm_and_maps_exit_codes(tmp_path, monkeypatch):
     assert runs[1][0][:2] == ["apply_rule_proposal.py", "--proposal"]
     assert set(runs[1][1]["failure_codes"]) == {1, 2, 3} and "数据段差异" in runs[1][1]["failure_codes"][2]
     assert "人工核对" in runs[1][1]["failure_codes"][3]  # 回滚失败：文档停在已合入状态
-    # 「文档已合入但语料重建失败」不是失败：按「完成但需留意」收尾
-    assert runs[1][1]["sentinel_codes"] == {4} and "语料重建失败" in runs[1][1]["sentinel_note"]
+    # 「文档已合入但后续没做完」（语料重建失败 4 / 收尾没写成功 5）不是失败：按「完成但需留意」收尾
+    assert runs[1][1]["sentinel_codes"] == {4, 5}
+    assert runs[1][1]["sentinel_note"] == {4: "已合入，但元规则语料重建失败", 5: "已合入，但收尾未完成"}
 
 
 def _write_proposal(root: Path, proposal_id: str, items: list[dict], *, merged: bool = False) -> None:
@@ -1515,13 +1518,21 @@ def test_merge_outcomes_each_get_their_own_result_bar(tmp_path):
     assert "人工核对" in bar.message_label.text()
 
     panel._on_finished(APPLY_NOTICE_CODE, None, panel._on_apply_proposal_done,
-                       sentinel_codes={APPLY_NOTICE_CODE}, sentinel_note=APPLY_NOTICE_NOTE)
-    assert (panel._last_outcome, panel._last_note) == ("notice", APPLY_NOTICE_NOTE)
+                       sentinel_codes=set(APPLY_NOTICE_NOTES), sentinel_note=APPLY_NOTICE_NOTES)
+    assert (panel._last_outcome, panel._last_note) == ("notice", APPLY_NOTICE_NOTES[APPLY_NOTICE_CODE])
     assert "已合入" in bar.title_label.text() and "语料重建失败" in bar.title_label.text()
     assert bar._action_button.text() == "重建元规则语料"
     bar._action_button.click()
     assert host == [REBUILD_RULE_CORPUS]
     assert "✘" not in panel._last_output().rsplit("\n", 1)[-1]  # 需留意不是失败
+
+    # 5 = 母本已合入但 changelog / 「已合入」标记没写成功：同一张说明表按码取句，同样按需留意收尾
+    panel._on_finished(5, None, panel._on_apply_proposal_done,
+                       sentinel_codes=set(APPLY_NOTICE_NOTES), sentinel_note=APPLY_NOTICE_NOTES)
+    assert (panel._last_outcome, panel._last_note) == ("notice", "已合入，但收尾未完成")
+    assert (bar.property("tone"), bar.title_label.text()) == ("warning", "已合入，但收尾未完成")
+    assert "请勿再次合入" in bar.message_label.text()
+    assert "⚠ 已合入，但收尾未完成" in panel._last_output().rsplit("\n", 1)[-1]
 
 
 def test_result_bar_next_steps_route_local_or_host(tmp_path, monkeypatch):
@@ -1559,6 +1570,47 @@ def test_apply_json_result_bar_offers_corpus_rebuild_then_retry(tmp_path, monkey
     panel._on_finished(1, None, panel._on_apply_json_done, failure_codes=APPLY_JSON_FAILURE_NOTES)
     assert (bar.property("tone"), bar.title_label.text()) == ("danger", "未写入：应用失败")
     assert bar._action_button.text() == "刷新状态"
+
+    # 3 = 数据段已写入但 changelog / 基线快照没写成功：按需留意收尾，差异表照常刷新
+    panel._on_finished(3, None, panel._on_apply_json_done,
+                       sentinel_codes={3}, sentinel_note=APPLY_JSON_NOTICE_NOTE)
+    assert (panel._last_outcome, bar.property("tone")) == ("notice", "warning")
+    assert (bar.title_label.text(), bar._action_button.text()) == (APPLY_JSON_NOTICE_NOTE, "重建元规则语料")
+    assert runs[-1][0] == "sync_rule_stats.py"
+
+
+def test_apply_json_entry_declares_its_notice_code(tmp_path, monkeypatch):
+    """应用差异启动脚本时带上哨兵码 3：数据段已写入但收尾没做完才会按「已写入、需留意」收尾。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    starts: list[dict] = []
+    monkeypatch.setattr(panel, "_run_script", lambda args, cb, **kwargs: starts.append(kwargs))
+
+    panel._run_apply_json("confirmed.json")
+
+    assert starts[0]["sentinel_codes"] == {3} and starts[0]["sentinel_note"] == APPLY_JSON_NOTICE_NOTE
+    assert set(starts[0]["failure_codes"]) == {1, 2}
+
+
+def test_crashed_script_is_not_dressed_up_as_its_business_exit_code(tmp_path):
+    """崩溃的退出码是 1，撞上「无可用基线」「检测到差异」等业务码：按失败收尾——
+    分诊不说没基线；同步不把崩溃当成「检测到差异」去解析上一轮的旧报告。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    bar = panel._proposal_tab._result_bar
+    panel._emit_output(CRASH_MARK + "propose_rule_changes.log")
+    panel._on_finished(1, None, panel._on_generate_done, failure_codes=GENERATE_FAILURE_NOTES)
+    assert panel._last_outcome == "failure" and panel._last_run_ok is False
+    assert "基线" not in bar.title_label.text() and bar.property("tone") == "danger"
+    assert "✘ 执行失败" in panel._last_output().rsplit("\n", 1)[-1]
+
+    panel._diff_tab._table.setRowCount(2)  # 模拟上次差异表仍有内容
+    panel._emit_output(CRASH_MARK + "sync_rule_stats.log")
+    panel._on_finished(1, None, panel._on_sync_done,
+                       sentinel_codes={1}, sentinel_note="检测到差异，见差异表")
+    assert panel._last_outcome == "failure" and panel._checked is False
+    assert panel._diff_tab._table.rowCount() == 2
+    assert "✘ 执行失败" in panel._last_output().rsplit("\n", 1)[-1]
 
 
 def test_script_buttons_show_what_is_running(tmp_path, monkeypatch):

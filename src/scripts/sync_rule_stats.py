@@ -535,7 +535,7 @@ def main():
     parser.add_argument('--only', choices=SECTION_NAMES, default=None, help='只处理指定段')
     parser.add_argument('--apply', action='store_true', help='应用差异（默认仅报告）')
     parser.add_argument('--apply-candidates', action='store_true', help='同时应用候选段差异')
-    parser.add_argument('--apply-json', default=None, help='应用确认清单（逐行替换；退出码 0=成功/1=预检失败/2=前置失败）')
+    parser.add_argument('--apply-json', default=None, help='应用确认清单（逐行替换；退出码 0=成功/1=预检失败/2=前置失败/3=已写入但收尾未完成）')
     parser.add_argument('--doc', default=DEFAULT_DOC, help='文档路径')
     parser.add_argument('--json', default=None, help='差异报告输出 json 路径')
     args = parser.parse_args()
@@ -584,12 +584,24 @@ def main():
         _atomic_write_text(args.doc, new_text)
         for a in applied:
             a.setdefault('message', '')
-        append_changelog(applied)
+        traces = []
+        # 母本此时已是写入态：收尾写不进去只能按「已写入但收尾未完成」报，不能崩掉——
+        # 崩溃的退出码是 1，界面会报成「未写入」；某一步失败不挡其余收尾
+        finishes = [('changelog 追加', lambda: append_changelog(applied))]
         if os.path.abspath(args.doc) == os.path.abspath(DEFAULT_DOC):
-            refresh_snapshot(args.doc)
+            finishes.append(('基线快照刷新', lambda: refresh_snapshot(args.doc)))
         else:
             print('[提示] 非默认文档，跳过快照刷新。')
+        for label, finish in finishes:
+            try:
+                finish()
+            except Exception as exc:  # noqa: BLE001 — 快照重建等非 IO 异常同样发生在母本写入之后
+                traces.append('%s没写成功（%s）' % (label, exc))
         print('已应用 %d 处确认差异（%s）' % (len(applied), '、'.join(sorted({a['section'] for a in applied}))))
+        if traces:
+            print('⚠ 文档已写入，但收尾未完成：%s。' % '；'.join(traces))
+            print('无需重新应用；重建元规则语料会一并刷新基线快照。')
+            sys.exit(3)
         sys.exit(0)
     else:
         print(report)

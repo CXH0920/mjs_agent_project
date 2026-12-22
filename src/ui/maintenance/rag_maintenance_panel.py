@@ -638,7 +638,8 @@ class RagMaintenancePanel(QWidget):
 
         不问就关，子进程会在退出时被直接杀掉、没有善后：可取消的任务说明后果，确认后
         与「取消」走同一条终止路径；不可取消的（写母本的合入 / 应用差异）中途终止会留下
-        半写入状态，只能等它结束。精化页有未保存的修改或在途的 LLM 建议时同样先问。
+        半写入状态，只能等它结束。精化页、武将分类页有未保存的修改（精化页另有在途的
+        LLM 建议）时同样先问。
         """
         running = self._runner.is_running() or self._rule_doc.is_script_running()
         if running and not self._task.cancellable:
@@ -652,6 +653,8 @@ class RagMaintenancePanel(QWidget):
             notes.append(f"「{self._task.label}」仍在进行，关闭窗口会中止它。\n\n{self._task.cancel_warning()}")
         if block_reason:
             notes.append("索引精化页有未保存的修改或进行中的 LLM 建议，关闭后将丢失。")
+        if self._classification._dirty:
+            notes.append("武将分类维护页有未保存的修改，关闭后将丢失。")
         if notes:
             answer = QMessageBox.question(
                 self.window(), "知识库维护尚未完成", "\n\n".join(notes) + "\n\n确定要关闭窗口吗？",
@@ -724,13 +727,14 @@ class RagMaintenancePanel(QWidget):
         dialog.exec()
 
     def _set_busy(self, busy: bool) -> None:
-        # 执行期间一并禁用「索引精化」「检索诊断」入口、左栏切换/单项重建、
+        # 执行期间一并禁用「索引精化」「检索诊断」入口、左栏切换/单项重建、本周待办条、
         # 面板内「重建语料」与元规则脚本入口；可取消的长任务运行时露出「取消」
         for button in (self._refresh_button, self._corpus_button, self._index_button,
                        self._refine_button, self._diagnose_button, self._zoom_button,
                        *self._rebuild_buttons.values()):
             button.setEnabled(not busy)
         self._workspace.set_interactive(not busy)
+        self._weekly_banner.setEnabled(not busy)
         self._workbench.set_enabled(not busy)
         self._workspace.set_cancel_visible(busy and self._task.cancellable)
         self._rule_doc.set_scripts_enabled(not busy)

@@ -29,8 +29,9 @@ from src.ui.maintenance.rule_doc.proposal_tab import ProposalTab
 from src.ui.maintenance.rule_doc.script_feedback import (
     APPLY_FAILURE_NOTES,
     APPLY_JSON_FAILURE_NOTES,
-    APPLY_NOTICE_CODE,
-    APPLY_NOTICE_NOTE,
+    APPLY_JSON_NOTICE_CODE,
+    APPLY_JSON_NOTICE_NOTE,
+    APPLY_NOTICE_NOTES,
     GENERATE_FAILURE_NOTES,
     GOTO_DIFF,
     REFRESH,
@@ -38,6 +39,7 @@ from src.ui.maintenance.rule_doc.script_feedback import (
     apply_proposal_result,
     generate_result,
     next_step_status,
+    script_crashed,
 )
 from src.ui.maintenance.rule_doc_ops_log import ensure_ops_handler, log_operation
 from src.ui.shared.style import ROLE_PRIMARY, TONE_INFO
@@ -213,7 +215,8 @@ class RuleDocPanel(QWidget):
         self.refresh_diffs()
 
     def _on_generate_done(self) -> None:
-        self._proposal_tab.show_result(generate_result(self._last_exit_code, self._last_outcome))
+        self._proposal_tab.show_result(
+            generate_result(self._last_exit_code, self._last_outcome, self._last_output()))
         if self._last_exit_code != 0:
             # 脚本失败（通道不可用/无基线）时没有新提案，不能报成"无新变更"
             self._proposal_tab.refresh_proposals()
@@ -279,23 +282,26 @@ class RuleDocPanel(QWidget):
 
     def _apply_proposal(self, path: str) -> None:
         # 退出码含义与文案见 rule_doc/script_feedback：2 前置校验未过、3 回滚写入失败、
-        # 4 文档已合入但语料重建失败（哨兵：完成但需留意，不是失败）
+        # 4 文档已合入但语料重建失败、5 已合入但 changelog / 「已合入」标记没写成功（哨兵：完成但需留意）
         self._run_script(["apply_rule_proposal.py", "--proposal", str(path)],
                          self._on_apply_proposal_done,
-                         sentinel_codes={APPLY_NOTICE_CODE}, sentinel_note=APPLY_NOTICE_NOTE,
+                         sentinel_codes=set(APPLY_NOTICE_NOTES), sentinel_note=APPLY_NOTICE_NOTES,
                          failure_codes=APPLY_FAILURE_NOTES)
 
     def _run_apply_json(self, path) -> None:
+        # 3 = 数据段已写入但 changelog / 基线快照没写成功：同样是哨兵
         self._run_script(
             ["sync_rule_stats.py", "--apply-json", str(path)], self._on_apply_json_done,
+            sentinel_codes={APPLY_JSON_NOTICE_CODE}, sentinel_note=APPLY_JSON_NOTICE_NOTE,
             failure_codes=APPLY_JSON_FAILURE_NOTES)
 
     def _run_script(self, args: list[str], on_finished,
                     sentinel_codes: set[int] | None = None,
-                    sentinel_note: str = "",
+                    sentinel_note: str | dict[int, str] = "",
                     failure_codes: dict[int, str] | None = None) -> bool:
         """启动脚本，返回是否已启动（入口被拦时为 False）；
         sentinel_codes 为"业务性非零退出码"（如 sync 的 1=有差异），
+        sentinel_note 为其说明（多个哨兵码时传 {退出码: 说明}），
         failure_codes 为"业务失败但需定制文案"的退出码映射。
         """
         if self._runner.is_running() or (
@@ -353,16 +359,20 @@ class RuleDocPanel(QWidget):
 
     def _on_finished(self, code: int, _status, on_finished,
                      sentinel_codes: set[int] | None = None,
-                     sentinel_note: str = "",
+                     sentinel_note: str | dict[int, str] = "",
                      failure_codes: dict[int, str] | None = None,
                      cancelled: bool = False) -> None:
+        crashed = script_crashed(code, self._output_text)  # 崩溃的退出码是 1，会撞上业务码：不套它们的文案
+        note = sentinel_note.get(code, "") if isinstance(sentinel_note, dict) else sentinel_note
         # 结论行四种措辞（成功/提示/失败/已取消）；退出码只进执行记录，不面向用户
         if cancelled:
             conclusion, outcome = "⊘ 已取消", "cancelled"
+        elif crashed:
+            conclusion, outcome = "✘ 执行失败，详见上方输出", "failure"
         elif code == 0:
             conclusion, outcome = "✔ 执行完成", "success"
         elif sentinel_codes and code in sentinel_codes:
-            conclusion, outcome = "⚠ " + (sentinel_note or "执行完成，需留意"), "notice"
+            conclusion, outcome = "⚠ " + (note or "执行完成，需留意"), "notice"
         elif failure_codes and code in failure_codes:
             conclusion, outcome = "✘ " + failure_codes[code], "failure"
         elif code == FAILED_TO_START_EXIT_CODE:
@@ -374,11 +384,11 @@ class RuleDocPanel(QWidget):
         log_operation(self._last_command, code, conclusion)
         # 非 0 且非哨兵/业务失败码 = 崩溃、启动失败或已取消，输出无业务产物；
         # 业务失败码（如 --apply-json 的 1/2）有定制文案且回调仍需刷新状态
-        self._last_run_ok = (outcome in ("success", "notice")
-                             or bool(failure_codes and code in failure_codes))
+        self._last_run_ok = (not crashed and (outcome in ("success", "notice")
+                                              or bool(failure_codes and code in failure_codes)))
         self._last_exit_code = code
         self._last_outcome = outcome
-        self._last_note = sentinel_note if outcome == "notice" else ""
+        self._last_note = note if outcome == "notice" else ""
         for tab in (self._proposal_tab, self._diff_tab):
             tab.set_busy(False)
         try:

@@ -22,7 +22,9 @@ maintain_rag.py --only 元规则 → changelog 追加 → 提案归档。
 0 成功或无可合入项；1 提案自身有错误或合入后校验失败（已回滚，文档未动）；
 2 合入前置校验未通过（母本存在与提案无关的既有问题，未写回文档）；
 3 回滚写入失败（文档停留在已合入状态，需人工核对）；
-4 文档已合入，但随后的元规则语料重建失败（无需重新合入，重建语料即可）。
+4 文档已合入，但随后的元规则语料重建失败（无需重新合入，重建语料即可）；
+5 文档已合入，但 changelog 或提案「已合入」标记没写成功（收尾未完成，本批次不可再合入；
+  语料重建同时失败时也按 5 收尾，两处原因都写进输出）。
 """
 import argparse
 import io
@@ -346,8 +348,15 @@ def main():
         print('audit --strict 未通过，文档已回滚。')
         sys.exit(1)
 
-    append_changelog(proposal, applied, errors)
-    archive_proposal(args.proposal)
+    # 母本此时已是合入态：收尾写不进去只能按「已合入但收尾未完成」报，不能崩掉——
+    # 崩溃的退出码是 1，界面会报成「已回滚」，同一批已确认条目随之可被再次合入
+    traces = []
+    for label, finish in (("changelog 追加", lambda: append_changelog(proposal, applied, errors)),
+                          ("提案「已合入」标记", lambda: archive_proposal(args.proposal))):
+        try:
+            finish()
+        except Exception as error:  # noqa: BLE001 — 提案缺字段等非 IO 异常同样发生在母本写入之后
+            traces.append(f"{label}没写成功（{error}）")
     # 语料重建放在 changelog/归档之后：母本此时已是合入态，批次必须留下「已合入」
     # 标记——否则重建失败后同一批已确认条目可被再次合入（FAQ 追加类会重复落行）
     if not args.skip_maintain:
@@ -355,8 +364,14 @@ def main():
         if not mok:
             print(f'文档已合入 {len(applied)} 项，但元规则语料重建失败（重建前向量检索仍是旧内容）：')
             print(mout[-2000:])
-            print('请在「知识库维护」重建「元规则/术语/FAQ」语料，无需重新合入。')
-            sys.exit(4)
+            if not traces:
+                print('请在「知识库维护」重建「元规则/术语/FAQ」语料，无需重新合入。')
+                sys.exit(4)
+            traces.append("元规则语料重建失败")
+    if traces:
+        print(f"⚠ 文档已合入 {len(applied)} 项，但收尾未完成：" + "；".join(traces) + "。")
+        print('请勿再次合入本批次提案；明细见执行日志。')
+        sys.exit(5)
     print('已合入 %s 项：%s' % (len(applied), '、'.join(applied)))
     if errors:
         print('提示（不影响合入）：')

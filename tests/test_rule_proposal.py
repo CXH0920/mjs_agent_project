@@ -542,6 +542,59 @@ def test_main_corpus_rebuild_failure_exits_4_after_archiving(monkeypatch, tmp_pa
     assert "| 19 | 自动链测试条目 | 人工确认 |" in doc.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("step, error", [
+    ("append_changelog", OSError("changelog 被占用")),
+    ("archive_proposal", OSError("提案文件被占用")),
+    ("append_changelog", KeyError("proposal_id")),  # 母本写入之后才炸的非 IO 异常同样不能漏
+])
+def test_main_bookkeeping_failure_exits_5_and_still_rebuilds_corpus(monkeypatch, tmp_path, capsys, step, error):
+    """母本已合入后 changelog / 「已合入」标记写失败：结束信号 5（文档已合入，收尾未完成），
+    不再带着 traceback 以 1 崩掉（1 的口径是「已回滚」）；语料重建照跑。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    proposal = _approved_proposal(tmp_path)
+    monkeypatch.setattr(arp, "run_audit_strict", lambda _p: (True, ""))
+    maintain: list[int] = []
+    monkeypatch.setattr(arp, "run_maintain_rules", lambda: maintain.append(1) or (True, ""))
+
+    def fail(*_args):
+        raise error
+
+    # 真实的 append_changelog 会写进项目 docs/ 下的变更记录：出错的那一步抛异常，另一步只留空操作
+    other = "archive_proposal" if step == "append_changelog" else "append_changelog"
+    monkeypatch.setattr(arp, step, fail)
+    monkeypatch.setattr(arp, other, lambda *_args, **_kwargs: None)
+    monkeypatch.setattr("sys.argv", ["apply_rule_proposal", "--proposal", str(proposal), "--doc", str(doc)])
+    with pytest.raises(SystemExit) as exc:
+        arp.main()
+
+    assert exc.value.code == 5 and maintain == [1]
+    assert "| 19 | 自动链测试条目 | 人工确认 |" in doc.read_text(encoding="utf-8")  # 文档停在已合入状态
+    out = capsys.readouterr().out
+    assert "文档已合入 1 项" in out and "请勿再次合入" in out
+
+
+def test_main_bookkeeping_and_corpus_failure_still_exits_5(monkeypatch, tmp_path, capsys):
+    """收尾没写成功、语料重建也失败：仍以 5 收尾（「请勿再次合入」比「去重建语料」更不能漏），两处原因都写进输出。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    proposal = _approved_proposal(tmp_path)
+    monkeypatch.setattr(arp, "run_audit_strict", lambda _p: (True, ""))
+    monkeypatch.setattr(arp, "run_maintain_rules", lambda: (False, "语料构建失败明细"))
+
+    def fail(*_args):
+        raise OSError("changelog 被占用")
+
+    monkeypatch.setattr(arp, "append_changelog", fail)
+    monkeypatch.setattr("sys.argv", ["apply_rule_proposal", "--proposal", str(proposal), "--doc", str(doc)])
+    with pytest.raises(SystemExit) as exc:
+        arp.main()
+
+    assert exc.value.code == 5
+    out = capsys.readouterr().out
+    assert "changelog 追加没写成功" in out and "元规则语料重建失败" in out and "语料构建失败明细" in out
+
+
 def test_non_merge_types_skipped_even_when_approved():
     """无需动母本 / 修订指引 / 判定失败的条目即使被确认也不落文档（旧行为报"未知类型"整单失败）。"""
     proposal = {"items": [

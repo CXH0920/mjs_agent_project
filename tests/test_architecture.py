@@ -734,7 +734,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 上行宿主、cancel_script/running_task 供日志头部「取消」、页签角标「提案工作台（N）」；
     # 结局判定与结果文案本体在 maintenance_task_state / script_feedback；
     # 393 → 392：需留意的结论行统一为「⚠ + 原因」（不再拼「执行完成：」前缀），文案对齐需求 5.1
-    "ui/maintenance/rule_doc_panel.py": 392,
+    # 392 → 402：脚本崩溃的退出码是 1，与「无基线」「检测到差异」等业务码撞码——按输出里的
+    # 崩溃标记行识别并按失败收尾；哨兵说明改为按码取（合入 4/5、应用差异 3 同为「已写入但需留意」）
+    "ui/maintenance/rule_doc_panel.py": 402,
     # 953 → 781：清单/编辑构建与纯渲染拆入 refinement_list_pane / refinement_editor_pane
     # （审计 G4 切片 4.3；字段 34 → 12，方法数经 property 桥说明见 CLASS_BUDGETS 注释）
     # 790 → 806：构造加 focus_query 参数与 _apply_focus_query 定位（P1-1 审计
@@ -906,7 +908,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 写 3 文件，会被生成子进程下一批全量提交静默冲掉，2026-10）
     "ui/library/hero_browser.py": 643,
     # 601 → 605：基线置空/缺源显式报错 + 终局"基线不完整"标注（P1-5，2026-10）
-    "scripts/sync_rule_stats.py": 605,
+    # 605 → 617：--apply-json 母本写入后的收尾（changelog / 基线快照）失败改为退出码 3「已写入但
+    # 收尾未完成」，不再崩掉（崩溃的退出码 1 会被界面报成「未写入」）
+    "scripts/sync_rule_stats.py": 617,
     # 2026-10 tripwire 落地补种（种子 = 当前实测值，只许收紧）。此前名单靠
     # 人工抄录，match_guide_panel 在名单外由 778 涨至 840 无拦截（0007fc4）
     # 840 → 848：接入共享捕获单飞锁与忙提示（第 13 批审查 P1-1）——构造参数
@@ -1050,7 +1054,7 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 「去更新武将数据」/「查看说明」两类并经 hero_update_requested 交主窗口桥接，
     # 说明正文 _TIMELINE_HELP 与 _show_timeline_help 在本面板），及 5 个维护对象
     # 面板操作行注入「重建语料」（随语料状态显隐、执行期间禁用）
-    "ui/maintenance/rag_maintenance_panel.py": 736,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）；740 → 726：任务状态中枢接线（进度 / 取消 / 结局收尾 / 结果条 / 横幅收成一行摘要）的同时，语料查看器、时间轴说明、执行轨迹日志、友好名、状态摘要下沉 corpus_meta_viewer / rule_doc_ops_log / maintenance_task_state / maintenance_todo_badges（补反馈与闭环）；726 → 730：取消收尾如实说明停在哪——主窗口提示带完成/剩余数量与索引是否改动（取消说明本体在 maintenance_task_state，面板只多取一次 cancel_note 与两行注释）；730 → 651：设计评审三项——审计横幅升格为「本周待办」条（排版与按钮下沉 weekly_todo_banner，步骤换算并入 maintenance_todo_badges）、索引精化 / 有效性判定改为页内工作区（承载、放大还原、语料监听下沉 maintenance_workbench_host，关闭时的重建询问改由写盘后的结果条承接），面板只留入口、放大按钮与任务互斥接线；651 → 683：AI 预判接线——判定页的预判请求经 _run_prejudge 走任务通道（_run_module 增 prejudge 一类通道，预判不动语料、不受精化页未保存的拦截），收尾在 _finish_task 增预判分支（刷新判定页、通道不可用时留「打开 API 配置」结果条），页面级结果条的下一步由固定「立即同步」改为按意图键分派（_on_result_action）；预判的数据面、缓存与判定页显示在 validity_prejudge_service / prejudge_validity / 判定页各 pane，面板只多接线；683 → 727：主窗口关闭前的确认 confirm_close——可取消的任务说明后果、确认后经 _abort_run 终止（与日志头部「取消」共用一段）并等进程树退出（至多 3 秒，口径同抓取服务的退出等待），不可取消的（写母本）拒绝关闭，精化页有未保存内容时先问并让承载者中止在途建议；同日待办条第 ⑤ 步「去处理」先切到左栏「元规则母本」再进提案工作台（此前只切页内页签，右侧正显示别的对象时看不到变化）；同日索引精化改为只开独立窗口，「放大 / 还原」按钮只对能以页内形态显示的工作台出现（_sync_workbench_button 多问一次 can_embed）；730 → 736：重建向量索引的启动与收尾接入检索让路（retriever_lifecycle）——启动前关闭本进程占着的索引连接（否则子进程整目录删除失败），收尾无论成败都恢复；是否重建取自任务状态 rebuilds_index
+    "ui/maintenance/rag_maintenance_panel.py": 740,  # 723 → 733：_refinement_focus_queries 复数版（P1-1 ii 导航站列表，去重保序）；733 → 645：task_states/index_state 判定下沉 src/business/rag/corpus_freshness.py（P0-2 多消费方单一事实源），顶部 re-export 保模块级名字；645 → 652：元规则脚本忙碌联动（互斥锁入口 + 双向拦截，P1-3）；652 → 641：审计时效跳转改传复核级别（_open_refinement(review_level)，复核清单取最近一次审计的三类命中），_refinement_focus_queries 搜索词提取随之删除；641 → 645：分诊欠账「去分诊」；645 → 679：语料有效性判定页接线——左栏「武将攻略」「组合语料」与审计横幅「去判定」共用入口 _open_validity（关闭时按注入状态是否变化询问重建向量索引，页面本体与判定逻辑在 corpus_validity_dialog / corpus_validity_service），只读查看器的攻略 150 字预览提示分支随之移除（判定页直接展示全文）；740 → 726：任务状态中枢接线（进度 / 取消 / 结局收尾 / 结果条 / 横幅收成一行摘要）的同时，语料查看器、时间轴说明、执行轨迹日志、友好名、状态摘要下沉 corpus_meta_viewer / rule_doc_ops_log / maintenance_task_state / maintenance_todo_badges（补反馈与闭环）；726 → 730：取消收尾如实说明停在哪——主窗口提示带完成/剩余数量与索引是否改动（取消说明本体在 maintenance_task_state，面板只多取一次 cancel_note 与两行注释）；730 → 651：设计评审三项——审计横幅升格为「本周待办」条（排版与按钮下沉 weekly_todo_banner，步骤换算并入 maintenance_todo_badges）、索引精化 / 有效性判定改为页内工作区（承载、放大还原、语料监听下沉 maintenance_workbench_host，关闭时的重建询问改由写盘后的结果条承接），面板只留入口、放大按钮与任务互斥接线；651 → 683：AI 预判接线——判定页的预判请求经 _run_prejudge 走任务通道（_run_module 增 prejudge 一类通道，预判不动语料、不受精化页未保存的拦截），收尾在 _finish_task 增预判分支（刷新判定页、通道不可用时留「打开 API 配置」结果条），页面级结果条的下一步由固定「立即同步」改为按意图键分派（_on_result_action）；预判的数据面、缓存与判定页显示在 validity_prejudge_service / prejudge_validity / 判定页各 pane，面板只多接线；683 → 727：主窗口关闭前的确认 confirm_close——可取消的任务说明后果、确认后经 _abort_run 终止（与日志头部「取消」共用一段）并等进程树退出（至多 3 秒，口径同抓取服务的退出等待），不可取消的（写母本）拒绝关闭，精化页有未保存内容时先问并让承载者中止在途建议；同日待办条第 ⑤ 步「去处理」先切到左栏「元规则母本」再进提案工作台（此前只切页内页签，右侧正显示别的对象时看不到变化）；同日索引精化改为只开独立窗口，「放大 / 还原」按钮只对能以页内形态显示的工作台出现（_sync_workbench_button 多问一次 can_embed）；730 → 736：重建向量索引的启动与收尾接入检索让路（retriever_lifecycle）——启动前关闭本进程占着的索引连接（否则子进程整目录删除失败），收尾无论成败都恢复；是否重建取自任务状态 rebuilds_index；736 → 740：关窗确认补上武将分类页的未保存修改（此前只问精化页），任务期间本周待办条随页面一起禁用（它的动作会进入页内工作区或另起任务）
     # 首次入册（实测 505 越过 500 绊线）：公告检查失败的收尾不再用空占位 diff 覆盖上次
     # 已知差异——否则横幅指纹记 0，下次成功检查会让用户已关闭的横幅自己弹回来（P2-3）。
     # 此前 78d98e2（按实际落盘武将消费）已从 480 行增至 499 行；本次增量几乎全是该处
