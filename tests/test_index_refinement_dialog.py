@@ -984,10 +984,10 @@ def test_card_block_disables_non_applicable_fields(tmp_path: Path) -> None:
 
 
 def test_reject_with_dirty_edit_during_single_suggest_prompts_discard(tmp_path: Path, monkeypatch) -> None:
-    """单块建议运行中带未保存编辑关闭：先取消善后，仍须弹脏确认（审阅回归锚）。
+    """单块建议运行中带未保存编辑关闭：仍须弹脏确认（审阅回归锚），确认放弃后才中止建议。
 
-    原实现 elif 结构在单块场景跳过确认、静默丢编辑——本用例锁定"取消与
-    脏确认并行"的修复语义。
+    原实现 elif 结构在单块场景跳过确认、静默丢编辑——本用例锁定"脏确认不被跳过"
+    的修复语义。选「否」留在窗口时在途建议照常进行：先中止再确认会让它白白作废。
     """
     _app()
     root = _corpus(tmp_path)
@@ -1020,15 +1020,59 @@ def test_reject_with_dirty_edit_during_single_suggest_prompts_discard(tmp_path: 
 
     dialog.reject()
 
-    assert generator.cancelled and generator.closed  # 善后照常执行
     assert closed == []  # 用户拒绝放弃 → 对话框保持打开
+    assert not generator.cancelled and not generator.closed  # 留下就什么都不动
+    assert controller.is_running
     assert dialog._dirty and dialog._current is not None
 
-    # 改答"放弃"：再次关闭应通过确认并关闭
+    # 改答"放弃"：再次关闭应通过确认，中止建议后关闭
     answers = iter([dialog_module.QMessageBox.StandardButton.Yes])
     monkeypatch.setattr(dialog_module.QMessageBox, "question", lambda *a, **k: next(answers))
     dialog.reject()
-    assert closed == [1]
+    assert closed == [1] and generator.cancelled and generator.closed
+
+
+def test_reject_declined_keeps_batch_suggestion_and_progress_running(tmp_path: Path, monkeypatch) -> None:
+    """批量建议运行中带未保存编辑关闭、脏确认选「否」：窗口留下，在途建议与进度小窗原样保留——
+    先中止再确认会让选「否」的用户白白损失已产生的大模型调用；选「是」才中止并关闭。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    dialog._table.selectRow(0)
+    dialog._field_editors["timing"].setPlainText("人工填写")
+    assert dialog._dirty
+
+    class _FakeGenerator:
+        cancelled = False
+        closed = False
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def close(self) -> None:
+            self.closed = True
+
+    generator = _FakeGenerator()
+    controller = dialog._controller
+    controller._worker = sc_module.SuggestWorker(dialog._pending, generator)
+    controller._generator = generator
+    controller._running = True
+    progress = dialog_module.SuggestProgressDialog(len(dialog._pending), dialog)
+    dialog._suggest_progress_dialog = progress
+    answers = iter([dialog_module.QMessageBox.StandardButton.No, dialog_module.QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(dialog_module.QMessageBox, "question", lambda *a, **k: next(answers))
+    closed: list[int] = []
+    monkeypatch.setattr(dialog_module.QDialog, "reject", lambda self: closed.append(1))
+
+    dialog.reject()
+
+    assert closed == [] and not generator.cancelled and not generator.closed
+    assert controller.is_running and dialog._suggest_progress_dialog is progress
+    assert dialog._dirty and dialog._current is not None
+
+    dialog.reject()
+
+    assert closed == [1] and generator.cancelled and generator.closed
+    assert not controller.is_running and dialog._suggest_progress_dialog is None
 
 
 # ---------------------------------------------------------------------------

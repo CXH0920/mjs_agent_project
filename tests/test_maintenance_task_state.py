@@ -54,9 +54,11 @@ def test_rebuilds_index_covers_standalone_and_corpus_chained_rebuilds() -> None:
 
 
 def test_rule_doc_script_label_parses_first_line() -> None:
-    text = "$ python -m src.scripts.audit_rule_doc.py\n✔ 执行完成"
-    assert rule_doc_script_label(text) == "元规则文档检查"
-    assert rule_doc_script_label("$ python -m src.scripts.unknown.py") == "元规则脚本"
+    # 实际首行是模块形态、没有 .py（RuleDocPanel._run_script 回显的命令行）
+    assert rule_doc_script_label("$ python -m src.scripts.audit_rule_doc\n✔ 执行完成") == "元规则文档检查"
+    assert rule_doc_script_label("$ python -m src.scripts.apply_rule_proposal --proposal x.json") == "合入元规则提案"
+    assert rule_doc_script_label("$ python -m src.scripts.unknown_script") == "元规则脚本"
+    assert rule_doc_script_label("$ python -m src.scripts.sync_rule_stats.py") == "元规则数据同步"  # 带 .py 的写法照认
     assert rule_doc_script_label("") == "元规则脚本"
     assert script_label("propose_rule_changes") == "元规则分诊起草"
 

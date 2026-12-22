@@ -152,6 +152,24 @@ def test_audit_summary_wrong_root_structure_reported(tmp_path: Path) -> None:
     assert "orphan_category_key" not in kinds  # 根结构异常同"读失败"语义：跳过武将校验
 
 
+@pytest.mark.parametrize("payload", [[], "归类表", 123])  # 合法 JSON 但根不是对象
+def test_classification_wrong_root_reported_instead_of_mass_unclassified(tmp_path: Path, payload: object) -> None:
+    """hero_classification.json 根不是对象：按数据源不可读报错，不把全部武将判成「未归类」——
+    那是引导用户去补一份只是格式坏掉的文件，而文件损坏这个真问题没有任何提示。"""
+    root = _make_root(tmp_path / "proj", [{"name": "曹操"}, {"name": "刘备"}])
+    _write(root / "data" / "hero_classification.json", payload)
+    issues = audit_summary(root)
+
+    kinds = [issue.kind for issue in issues]
+    assert "classification_unreadable" in kinds
+    assert "unclassified_hero" not in kinds and "orphan_category_key" not in kinds
+    unreadable = next(issue for issue in issues if issue.kind == "classification_unreadable")
+    assert unreadable.severity == "error" and unreadable.target_tab == "武将分类维护"
+
+    _write(root / "data" / "hero_classification.json", {"hero_categories": {"曹操": ["控制"]}})  # 对照：结构正常
+    assert "unclassified_hero" in [issue.kind for issue in audit_summary(root)]
+
+
 @pytest.mark.parametrize("heroes_payload, unsynced_hero", [
     ({"heroes": [{"id": 1, "name": "曹操", "last_updated": "2026-09-01"}]}, None),  # 根是对象：无从判断
     (["曹操", {"id": 1, "name": "曹操", "last_updated": "2026-09-01"}], "曹操"),  # 非对象条目跳过，其余照常

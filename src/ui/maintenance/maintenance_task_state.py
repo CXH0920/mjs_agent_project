@@ -57,8 +57,8 @@ def friendly_label(module: str, args: list[str]) -> str:
 
 
 def rule_doc_script_label(text: str) -> str:
-    """路②快照正文首行（"$ python … src.scripts.<脚本>.py …"）→ 友好名。"""
-    match = re.search(r"(\w+)\.py", text.splitlines()[0] if text else "")
+    """路②快照正文首行（"$ python -m src.scripts.<脚本> …"，模块形态、没有 .py）→ 友好名。"""
+    match = re.search(r"src\.scripts\.(\w+)", text.splitlines()[0] if text else "")
     if match:
         return RULE_DOC_SCRIPT_LABELS.get(match.group(1), "元规则脚本")
     return "元规则脚本"

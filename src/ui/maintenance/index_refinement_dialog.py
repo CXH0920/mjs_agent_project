@@ -984,16 +984,16 @@ class IndexRefinementDialog(QDialog):
         return ""
 
     def reject(self) -> None:
-        # 建议进行中（单块或批量）：中止 worker 并释放 generator 后关闭（#22）；
-        # 进度小窗随宿主先行关闭（任务中止善后由 cancel_and_shutdown 承担）；
-        # 中止后仍需脏确认——单块建议运行时用户可能有未保存编辑（原实现 elif
-        # 结构在单块场景会漏确认、静默丢编辑，步骤1 迁移时曾回归）
-        self._close_suggest_progress()
-        if self._controller.is_running:
-            self._controller.cancel_and_shutdown()
+        # 先确认后中止：脏确认选「否」时窗口留下，在途建议与进度小窗原样保留（先中止再确认会让
+        # 选「否」的用户白白损失已产生的大模型调用）；单块建议运行时同样可能有未保存编辑，确认不能漏
+        # （原实现 elif 结构在单块场景会漏确认、静默丢编辑，步骤1 迁移时曾回归）
         if self._dirty and self._current is not None:
             if not self._confirm_discard():
                 return
+        # 确认关闭后才中止建议并释放 generator（#22）；进度小窗先行关闭，善后由 cancel_and_shutdown 承担
+        self._close_suggest_progress()
+        if self._controller.is_running:
+            self._controller.cancel_and_shutdown()
         super().reject()
 
     def release_suggestions(self) -> None:

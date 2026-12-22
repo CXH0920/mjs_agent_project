@@ -725,6 +725,32 @@ def test_log_history_combo_lists_runs_newest_first(tmp_path: Path) -> None:
     panel.close()
 
 
+def test_log_history_names_rule_doc_script_from_forwarded_first_line(tmp_path: Path, monkeypatch) -> None:
+    """执行历史按脚本区分：元规则脚本的首行是「$ python -m src.scripts.<脚本>」（没有 .py），
+    封口时从快照正文首行解析友好名——此前正则只认 .py，条目一律叫「元规则脚本」。"""
+
+    class _LaunchOnlyRunner:
+        """已启动、不发 finished（完成由用例直接调 _on_finished）。"""
+
+        def is_running(self) -> bool:
+            return False
+
+        def run(self, *_args) -> bool:
+            return True
+
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    rule_doc = panel._rule_doc
+    monkeypatch.setattr(rule_doc, "_runner", _LaunchOnlyRunner())
+
+    rule_doc._run_script(["audit_rule_doc.py"], lambda: None)
+    rule_doc._on_runner_finished(0)  # 运行器的完成入口：收尾并经 script_finished 通知宿主
+
+    assert panel._log_runs[-1]["label"].startswith("元规则文档检查")
+    panel.close()
+
+
 def test_history_selected_opens_viewer_with_full_text(tmp_path: Path, monkeypatch) -> None:
     """历史下拉点选：弹只读查看器显示该次完整输出（含失败明细与结局）。"""
     _app()

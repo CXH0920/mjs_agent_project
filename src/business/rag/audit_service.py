@@ -406,6 +406,8 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
             "data/heroes.json 缺失或无法解析，武将归类/引用校验已跳过", "武将分类维护"))
     try:
         classification = json.loads(classification_path.read_text(encoding="utf-8"))
+        if not isinstance(classification, dict):
+            raise ValueError(f"根结构异常（非对象）: {type(classification).__name__}")
         if not heroes_load_failed:
             unclassified = collect_unclassified(hero_names, classification)
             if unclassified:
@@ -423,7 +425,7 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
                     target_tab="武将分类维护",
                     target=orphan,
                 ))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, ValueError):
         issues.append(_data_error(
             "classification_unreadable", "data/hero_classification.json 缺失或无法解析",
             "武将分类维护"))
