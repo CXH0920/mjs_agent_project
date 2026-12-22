@@ -581,14 +581,14 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | 接口 | 说明 |
 |------|------|
 | `start(blocks, generator, *, single=False)` | 启动批量/单块建议；`single=True` 时结果需回填编辑器 |
-| `cancel_and_shutdown()` | 中止在途建议：置取消标志并等线程收尾，线程确认退出后才释放 generator（防 httpx 连接池被另一线程关闭破坏）；仍在运行则转僵尸列表持有，生成器释放挂到该 worker 自身 `finished` 延迟执行（闭包捕获本轮实例） |
+| `cancel_and_shutdown()` | 中止在途建议：置取消标志并等线程收尾，线程确认退出后才释放 generator（防 httpx 连接池被另一线程关闭破坏）；仍在运行则转僵尸列表持有，生成器释放挂到该 worker 自身 `finished` 延迟执行（闭包捕获本轮实例）。僵尸持有只管应用存活期间——进程退出时对象照样被销毁，运行中的线程会让进程崩溃退出，退出前的等待见 `LIVE_WORKERS` 一行 |
 | `is_running` / `total` / `done` / `failed` / `current_worker` | 状态属性，供对话框渲染总览与按钮可用性 |
 | `is_single` | 只读 property（dc377e6）：当前轮是否单块建议，宿主区分单块/批量渲染按钮反馈 |
 | 信号 `result_ready(block, update, is_single)` | **当前轮**逐块结果转发，进度计数已先行更新；非当前轮 worker 的迟到结果不进此信号（来源校验，a2eee24） |
 | 信号 `stray_result_ready(block, update)` | 已取消那一轮 worker 的迟到结果（a2eee24）：不计任何计数，宿主按需落到块上——已完成的建议不浪费，但不得进新一轮进度小窗或按单块回填编辑框 |
 | 信号 `finished(is_single)` | worker 正常结束且 generator 已释放后发出（取消/关闭路径不发） |
-| `SuggestWorker` | `QThread`，`parent=None` + `__init__` 即入 `LIVE_WORKERS`（防 `start()` 与 `run()` 窗口期 GC 析构 running QThread）+ `finished→_retire()` 安全退场（`discard` + `deleteLater`） |
-| `LIVE_WORKERS` | 模块级 `set`，持有运行中 worker 防 GC 析构 |
+| `SuggestWorker` | `QThread`，`parent=None` + `__init__` 即入 `LIVE_WORKERS`（防 `start()` 与 `run()` 窗口期 GC 析构 running QThread）+ `finished→_retire()` 安全退场（`discard` + `deleteLater`）；`cancel()`（2026-12-22）置取消标志并取消生成器——不打断进行中的请求，等它返回后循环即退出 |
+| `LIVE_WORKERS` | 模块级 `set`，持有运行中 worker 防 GC 析构。模块级 `atexit` 钩子 `_drain_live_workers()` 在进程退出前对其逐一取消并等线程结束（至多 15 秒，仍未结束则 `logging.shutdown()` + `os._exit(0)`，同 `ocr_worker` 的退役收口；2026-12-22）——此前持有引用挡不住进程退出时的析构，报「QThread: Destroyed while thread is still running」并崩溃（Windows 退出码 `0xC0000409`） |
 
 **`rule_doc_service.py`**
 

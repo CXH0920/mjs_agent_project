@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+import atexit
 import logging
+import os
 
 from PySide6.QtCore import QObject, QThread, Signal
 from src.business.rag.refinement_service import PendingBlock, suggest_one
@@ -16,6 +18,24 @@ logger = logging.getLogger("index_refinement")
 
 # 持有运行中的 worker，防止 dialog 销毁后 Python 引用丢失导致 QThread 运行中被 GC 析构（#61）
 LIVE_WORKERS: set = set()
+
+
+def _drain_live_workers() -> None:
+    """进程退出前等在途的建议线程结束，避免运行中的 QThread 被销毁（同 ocr_worker 的退役收口）。
+
+    持有引用只保证应用存活期间不析构：进程退出时对象照样被销毁，仍在运行的线程会让进程崩溃退出。
+    先取消（不打断进行中的 HTTP 请求，等它返回后循环即退出）；15 秒仍未结束则强制结束进程。
+    """
+    for worker in list(LIVE_WORKERS):
+        worker.cancel()
+        if worker.isRunning() and not worker.wait(15_000):
+            logger.error("索引精化建议线程 15 秒未退出，强制结束进程")
+            # os._exit 绕过 atexit / logging.shutdown：先冲刷日志句柄；慢退出属兜底放弃而非故障，退出码 0
+            logging.shutdown()
+            os._exit(0)
+
+
+atexit.register(_drain_live_workers)
 
 
 class SuggestWorker(QThread):
@@ -45,6 +65,13 @@ class SuggestWorker(QThread):
                 break
             update = suggest_one(block, self._generator)
             self.result_ready.emit(block, update)
+
+    def cancel(self) -> None:
+        """中断：置取消标志（后续块不再发起）并让生成器的重试循环退出；不打断进行中的请求。"""
+        self._cancelled = True
+        cancel = getattr(self._generator, "cancel", None)
+        if callable(cancel):
+            cancel()
 
     def _retire(self) -> None:
         """线程已结束（finished 语义），此时回收引用与 C++ 对象才安全。"""
@@ -153,6 +180,7 @@ class SuggestController(QObject):
             self._release_generator(worker_generator)
             return
         # 僵尸路径：持有引用防 QThread 在 run 未结束时析构导致整个应用崩溃（#60）；
+        # 只管应用存活期间——进程退出时由模块级 _drain_live_workers 等它结束；
         # 生成器释放闭包捕获本轮实例，不触碰此后新一轮的 self._generator
         self._zombies.append(worker)
         worker.finished.connect(self._on_zombie_finished)
