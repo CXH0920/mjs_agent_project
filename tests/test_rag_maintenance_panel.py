@@ -11,6 +11,7 @@ import json
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton
@@ -1389,6 +1390,27 @@ def test_close_asks_before_discarding_unsaved_classification_work(tmp_path: Path
     panel._classification._dirty = True
     assert not panel.confirm_close()
     assert panel.confirm_close() and "武将分类维护页有未保存的修改，关闭后将丢失" in asked[0]
+    panel.close()
+
+
+def test_close_asks_before_aborting_classification_suggestion(tmp_path: Path, monkeypatch) -> None:
+    """武将分类页的 LLM 建议仍在进行：关闭前先问；选否不动它，选是中止建议（线程不能随窗口销毁）。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    _no_toasts(panel, monkeypatch)
+    cancelled: list[int] = []
+    panel._classification._hero_tab._suggest_worker = SimpleNamespace(cancel=lambda: cancelled.append(1))
+    assert panel._classification.is_suggesting
+    asked: list[str] = []
+    answers = iter([QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes])
+    monkeypatch.setattr(
+        "src.ui.maintenance.rag_maintenance_panel.QMessageBox.question",
+        lambda parent, title, text, *args, **kwargs: (asked.append(text), next(answers))[1])
+
+    assert not panel.confirm_close() and cancelled == []
+
+    assert panel.confirm_close() and cancelled == [1]
+    assert "武将分类页的 LLM 建议仍在进行，关闭窗口会中止它" in asked[0]
     panel.close()
 
 

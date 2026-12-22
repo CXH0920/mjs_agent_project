@@ -638,8 +638,8 @@ class RagMaintenancePanel(QWidget):
 
         不问就关，子进程会在退出时被直接杀掉、没有善后：可取消的任务说明后果，确认后
         与「取消」走同一条终止路径；不可取消的（写母本的合入 / 应用差异）中途终止会留下
-        半写入状态，只能等它结束。精化页、武将分类页有未保存的修改（精化页另有在途的
-        LLM 建议）时同样先问。
+        半写入状态，只能等它结束。精化页、武将分类页有未保存的修改或在途的
+        LLM 建议时同样先问。
         """
         running = self._runner.is_running() or self._rule_doc.is_script_running()
         if running and not self._task.cancellable:
@@ -648,6 +648,7 @@ class RagMaintenancePanel(QWidget):
                 f"「{self._task.label}」正在执行且不能中断，请等它结束后再关闭窗口。")
             return False
         block_reason = self._workbench.task_block_reason()
+        suggesting = self._classification.is_suggesting
         notes = []
         if running:
             notes.append(f"「{self._task.label}」仍在进行，关闭窗口会中止它。\n\n{self._task.cancel_warning()}")
@@ -655,6 +656,8 @@ class RagMaintenancePanel(QWidget):
             notes.append("索引精化页有未保存的修改或进行中的 LLM 建议，关闭后将丢失。")
         if self._classification._dirty:
             notes.append("武将分类维护页有未保存的修改，关闭后将丢失。")
+        if suggesting:
+            notes.append("武将分类页的 LLM 建议仍在进行，关闭窗口会中止它。")
         if notes:
             answer = QMessageBox.question(
                 self.window(), "知识库维护尚未完成", "\n\n".join(notes) + "\n\n确定要关闭窗口吗？",
@@ -671,6 +674,8 @@ class RagMaintenancePanel(QWidget):
                 time.sleep(0.02)
         if block_reason:
             self._workbench.shutdown()  # 在途的建议线程不能随窗口销毁
+        if suggesting:
+            self._classification.release_suggestion()
         return True
 
     # ---------------------------------------------------------------

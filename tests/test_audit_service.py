@@ -7,6 +7,7 @@ orphan（分类表引用未知武将），而应跳过武将相关校验并明�
 import json
 from pathlib import Path
 
+import pytest
 from src.business.rag.audit_service import audit_summary
 
 
@@ -43,6 +44,22 @@ def test_missing_heroes_file_same_semantics(tmp_path: Path) -> None:
     kinds = [issue.kind for issue in issues]
     assert "heroes_source_unavailable" in kinds
     assert "orphan_category_key" not in kinds
+
+
+def test_heroes_unreadable_skips_unknown_hero_check_too(tmp_path: Path) -> None:
+    """专属牌的「未知武将」同样以武将名单为准：heroes.json 读失败时跳过，
+    不拿空名单把专属牌引用的武将全部误报（名单正常时照常报）。"""
+    root = _make_root(tmp_path / "proj", [])
+    (root / "data" / "heroes.json").write_text("这不是合法 JSON {{{", encoding="utf-8")
+    _write(root / "data" / "special_cards.json", [{"category": "专属牌", "name": "龙泉剑", "hero": "赵云"}])
+    issues = audit_summary(root)
+
+    kinds = [issue.kind for issue in issues]
+    assert "heroes_source_unavailable" in kinds and "unknown_hero" not in kinds
+    assert "引用校验已跳过" in next(i for i in issues if i.kind == "heroes_source_unavailable").message
+
+    _write(root / "data" / "heroes.json", [{"name": "曹操"}])  # 名单可读：赵云确实不在其中
+    assert "unknown_hero" in [issue.kind for issue in audit_summary(root)]
 
 
 def test_valid_heroes_keeps_normal_checks(tmp_path: Path) -> None:
@@ -133,6 +150,29 @@ def test_audit_summary_wrong_root_structure_reported(tmp_path: Path) -> None:
     assert "heroes_source_unavailable" in kinds
     assert "specials_unreadable" in kinds
     assert "orphan_category_key" not in kinds  # 根结构异常同"读失败"语义：跳过武将校验
+
+
+@pytest.mark.parametrize("heroes_payload, unsynced_hero", [
+    ({"heroes": [{"id": 1, "name": "曹操", "last_updated": "2026-09-01"}]}, None),  # 根是对象：无从判断
+    (["曹操", {"id": 1, "name": "曹操", "last_updated": "2026-09-01"}], "曹操"),  # 非对象条目跳过，其余照常
+])
+def test_malformed_heroes_keeps_other_audit_results(
+    tmp_path: Path, heroes_payload: object, unsynced_hero: str | None,
+) -> None:
+    """heroes.json 结构畸形且时间轴存在：不因时间轴检查抛出的异常塌缩成单条「审计自身失败」——
+    根不是数组时同步风险无从判断（由数据源条目告警），条目不是对象时跳过该条、其余照常判断。"""
+    root = _make_root(tmp_path / "proj", heroes_payload)
+    _write(root / "data" / "mjs_adjustments.json", {"events": [
+        {"date": "2026-11-05", "hero": "曹操", "change_type": "调整", "skills": [{"skill": "奸雄"}]},
+    ]})
+    _write(root / "data" / "card_points.json", {"cards": ["x"]})  # 其他数据问题应照常透出
+    issues = audit_summary(root)
+
+    kinds = [issue.kind for issue in issues]
+    assert "audit_self_failed" not in kinds and "card_points_bad_row" in kinds
+    assert ("heroes_source_unavailable" in kinds) is (unsynced_hero is None)
+    unsynced = next((issue.message for issue in issues if issue.kind == "heroes_unsynced"), "")
+    assert ("曹操" in unsynced) is (unsynced_hero is not None)
 
 
 def test_audit_summary_self_failure_degrades_to_single_issue(

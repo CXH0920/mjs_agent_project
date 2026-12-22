@@ -7,21 +7,32 @@
 
 import json
 import os
+import sys
 
 from src.data.corpus_fields import CURATED_FIELDS
 
 
+def _refuse_overwrite(old_json_path, reason):
+    """旧语料读不出却接着构建 = 拿没有精化字段的新语料覆盖精化结果的唯一副本：中止并说明（同 load_json）。"""
+    print(f'❌ 旧语料读不出（{reason}），精化字段无法保留，已中止构建、未覆盖该文件；'
+          f'请先修复或移走它再重建：{old_json_path}')
+    sys.exit(1)
+
+
 def merge_curated(blocks, old_json_path):
-    """将旧语料中的 curated 合并到新生成块。返回合并的块数。"""
+    """将旧语料中的 curated 合并到新生成块。返回合并的块数。
+
+    旧语料不存在（首次构建）视为没有精化；存在却读不出则中止构建，见 _refuse_overwrite。
+    """
     if not os.path.exists(old_json_path):
         return 0
     try:
-        with open(old_json_path, encoding='utf-8') as f:
+        with open(old_json_path, encoding='utf-8-sig') as f:  # 编辑器存出的 BOM 不算读不出
             old_data = json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return 0
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        _refuse_overwrite(old_json_path, f'读取或解析失败：{exc}')
     if not isinstance(old_data, list):
-        return 0
+        _refuse_overwrite(old_json_path, '根不是数组')
     old = {b.get('block_id'): b for b in old_data if isinstance(b, dict)}
     merged = 0
     for b in blocks:

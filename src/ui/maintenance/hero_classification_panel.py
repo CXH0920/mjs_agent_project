@@ -186,3 +186,12 @@ class HeroClassificationPanel(QWidget):
         if not self._repo.list_unclassified():
             return
         self._hero_tab.goto_next_unclassified()
+
+    @property
+    def is_suggesting(self) -> bool:
+        """武将归类页的 LLM 建议是否在途（宿主关窗确认的依据）。"""
+        return self._hero_tab.is_suggesting
+
+    def release_suggestion(self) -> None:
+        """宿主窗口关闭：中止在途的 LLM 建议归类（线程不能随窗口销毁）。"""
+        self._hero_tab.release_suggestion()

@@ -431,7 +431,8 @@ def _audit_summary(root: Path, pending_refinement: list | None = None) -> list[A
         specials = json.loads(special_path.read_text(encoding="utf-8"))
         if not isinstance(specials, list):
             raise ValueError(f"根结构异常（非数组）: {type(specials).__name__}")
-        unknown = collect_unknown_heroes(specials, hero_names)
+        # 武将名单读失败时无从判断「未知」：空名单会把专属牌引用的武将全部误报
+        unknown = collect_unknown_heroes(specials, hero_names) if not heroes_load_failed else []
         if unknown:
             target = next(
                 ((str(it.get("category", "")), str(it.get("name", ""))) for it in specials
@@ -632,8 +633,12 @@ def collect_timeline_risk_messages(root: Path) -> list[str]:
         heroes = json.loads((root / "data" / "heroes.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
+    if not isinstance(heroes, list):
+        return []  # 根结构异常同「读失败」：告警由 audit_summary 的数据源条目给出
     unsynced = []
     for hero in heroes:
+        if not isinstance(hero, dict):
+            continue  # 非对象条目：在此抛出会让整份审计塌缩成单条「审计自身失败」
         name = str(hero.get("name", ""))
         last = hero_last_change(name, timeline)
         if last and str(hero.get("last_updated") or "") < last:

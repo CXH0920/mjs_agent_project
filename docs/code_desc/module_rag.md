@@ -180,7 +180,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 1. **规则抽取**（`build_rag_corpus.py`）—— `TIMING_PATTERNS` 三段正则抽时机、`FIXED_TRIGGER_PATTERNS` 固定句式 + `FIXED_TRIGGER_REGEXES` 抽触发条件、`TERMS`（按长度降序避免短词先命中）抽关键词、`RULE_MAP` + 牌名扫描抽关联引用。
 2. **人工精化 / 大模型精化**（`refinement_service.py`，见 3.5）。
 
-**精化成果不被重建冲掉**：`rag_curated.merge_curated(blocks, old_json_path)` 在 build 脚本写文件前调用，把旧语料中同 `block_id` 的 `curated` 覆盖回新生成块的顶层索引字段并保留 `curated` 字段。
+**精化成果不被重建冲掉**：`rag_curated.merge_curated(blocks, old_json_path)` 在 build 脚本写文件前调用，把旧语料中同 `block_id` 的 `curated` 覆盖回新生成块的顶层索引字段并保留 `curated` 字段。带 BOM 的旧语料按 `utf-8-sig` 照常读出。旧语料存在却读不出（JSON 半截 / 不是 UTF-8 / 根不是数组）时中止构建——打印原因与文件位置、退出码 1，不覆盖该文件（2026-12-22；此前静默当作「没有精化」接着写盘，精化结果的唯一副本被冲掉而任务仍显示成功）。
 
 **语料块版本戳（时间轴接入）**：版本元数据唯一事实源是 `data/mjs_adjustments.json`，由 `import_hero_adjustments.py` 一次性导入外部抓取的 A 类全量快照（`source=init`）后回填 `data/announcements.json` 中快照截止日（`init_source_last_updated`）之后的 `hero_related` 公告（`source=announcement`，经 `build_timeline_events()` 提取）；运行期由公告捕获增量追加，按 `ref` / `(date, hero)` 幂等去重。`CORPUS_BASE_DATE`（人工推进的时间基线，当前 `2026-08-28`）是全量语料块的默认 `as_of`。两类打戳规则不同：
 
@@ -328,7 +328,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 ### 3.8 审计与工作流
 
-`audit_service.audit_summary(root, pending_refinement=None)` 返回 `AuditIssue` 列表（frozen dataclass，含 `kind` / `message` / `severity` / `target_tab` / `target` / `count`），供 UI 渲染跳转按钮。`severity` 为 `error` 的条目（数据文件缺失 / 无法解析 / 结构非法、审计自身失败）在左栏角标标红、横幅展开时排在待办前；`count` 是待处理对象数（左栏角标与精化按钮取数用，2026-12-19）——`target` 为结构化清单的取其长度，其余在产生条目处直接给出，界面不解析文案取数。`pending_refinement` 参数允许调用方传入已算好的待精化清单，避免同一轮刷新重复读语料文件。**审计自身容错**：`audit_summary()` 整体包裹 `try/except`——收集函数对畸形数据的未预见缺陷降级为单条 `audit_self_failed` 提示（审计功能最该发挥作用的时刻恰是数据变坏时，不能让坏数据把整个"知识库维护"页刷成崩溃）；实际校验逻辑委托私有 `_audit_summary()`。此外 `heroes.json` / `special_cards.json` 根结构异常（非数组）抛 `ValueError` 走 `*_unreadable` 分支，不静默通过；`collect_card_points()` / `collect_equip_attrs()` 对非对象条目与计数非数值降级为 `bad_row` kind 跳过并提示，不抛异常；`collect_unclassified()` 过滤无名条目（`None`）防 `sorted` 因 `None` 与 `str` 比较抛 `TypeError`；`_maybe_int()` 容错 `int()` 解析失败返回 `None`。
+`audit_service.audit_summary(root, pending_refinement=None)` 返回 `AuditIssue` 列表（frozen dataclass，含 `kind` / `message` / `severity` / `target_tab` / `target` / `count`），供 UI 渲染跳转按钮。`severity` 为 `error` 的条目（数据文件缺失 / 无法解析 / 结构非法、审计自身失败）在左栏角标标红、横幅展开时排在待办前；`count` 是待处理对象数（左栏角标与精化按钮取数用，2026-12-19）——`target` 为结构化清单的取其长度，其余在产生条目处直接给出，界面不解析文案取数。`pending_refinement` 参数允许调用方传入已算好的待精化清单，避免同一轮刷新重复读语料文件。**审计自身容错**：`audit_summary()` 整体包裹 `try/except`——收集函数对畸形数据的未预见缺陷降级为单条 `audit_self_failed` 提示（审计功能最该发挥作用的时刻恰是数据变坏时，不能让坏数据把整个"知识库维护"页刷成崩溃）；实际校验逻辑委托私有 `_audit_summary()`。此外 `heroes.json` / `special_cards.json` 根结构异常（非数组）抛 `ValueError` 走 `*_unreadable` 分支，不静默通过；`collect_card_points()` / `collect_equip_attrs()` 对非对象条目与计数非数值降级为 `bad_row` kind 跳过并提示，不抛异常；`collect_unclassified()` 过滤无名条目（`None`）防 `sorted` 因 `None` 与 `str` 比较抛 `TypeError`；`_maybe_int()` 容错 `int()` 解析失败返回 `None`。`collect_timeline_risk_messages()` 对 `heroes.json` 根不是数组 / 条目不是对象按读失败跳过（2026-12-22：此前抛出的 `AttributeError` 会让整份审计塌缩成单条 `audit_self_failed`）；`heroes.json` 读失败时专属牌的 `unknown_hero` 校验同样跳过——空名单会把引用的武将全部误报，与「引用校验已跳过」的提示自相矛盾。
 
 **校验清单**（校验规则的花色/点数/张数/件数/细分类型/距离修正常量全部取自 `src/data` 各仓储，单一事实源）：
 

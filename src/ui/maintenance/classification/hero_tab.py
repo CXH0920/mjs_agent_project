@@ -9,7 +9,9 @@ ClassificationService；归类变更成功后发 changed 由宿主标记未保�
 
 from __future__ import annotations
 
+import atexit
 import logging
+import os
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
@@ -40,6 +42,24 @@ _CLASSIFICATION_FILTERS = ("全部", "未归类", "已归类")
 # 持有运行中的 worker，防止页签销毁后 Python 引用丢失导致 QThread 运行中被 GC 析构（#61）；
 # 引用在 __init__ 即登记（同 suggest_controller 的修正），start~run 空窗不可裸奔
 _LIVE_WORKERS: set = set()
+
+
+def _drain_live_workers() -> None:
+    """进程退出前等在途的建议线程结束，避免运行中的 QThread 被销毁（同 ocr_worker 的退役收口）。
+
+    先取消：cancel 不打断进行中的 HTTP 请求，等它返回后重试循环即退出；
+    15 秒仍未结束则强制结束进程，避免退出挂起。
+    """
+    for worker in list(_LIVE_WORKERS):
+        worker.cancel()
+        if worker.isRunning() and not worker.wait(15_000):
+            logger.error("分类建议线程 15 秒未退出，强制结束进程")
+            # os._exit 绕过 atexit / logging.shutdown：先冲刷日志句柄；慢退出属兜底放弃而非故障，退出码 0
+            logging.shutdown()
+            os._exit(0)
+
+
+atexit.register(_drain_live_workers)
 
 
 class _HeroCategoryWorker(QThread):
@@ -379,6 +399,16 @@ class HeroTab(QWidget):
         """worker 结束：清理引用并恢复按钮（worker 由 finished→deleteLater 自回收）。"""
         self._suggest_worker = None
         self._suggest_category_button.setEnabled(self._current_hero is not None)
+
+    @property
+    def is_suggesting(self) -> bool:
+        """LLM 建议是否在途（宿主关窗确认的依据）。"""
+        return self._suggest_worker is not None
+
+    def release_suggestion(self) -> None:
+        """宿主窗口关闭：中止在途的 LLM 建议（线程不能随窗口销毁），迟到的结果不再回填。"""
+        if self._suggest_worker is not None:
+            self._suggest_worker.cancel()
 
     # ---------------------------------------------------------------
     # 定位未归类

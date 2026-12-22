@@ -4,10 +4,18 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import textwrap
+import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QWidget
+from src.config.env import PROJECT_ROOT
 from src.data.hero_classification_repository import HeroClassificationRepository
+from src.ui.maintenance.classification import hero_tab
 from src.ui.maintenance.classification.category_tab import CategoryEditDialog
 from src.ui.maintenance.hero_classification_panel import HeroClassificationPanel
 
@@ -331,3 +339,111 @@ def test_roster_refresh_keeps_names_when_heroes_missing(tmp_path: Path) -> None:
     assert panel._repo.hero_names == {"庞煖", "典韦"}
     assert panel._hero_tab.hero_list.count() == 2
     assert panel._repo.list_unclassified() == ["典韦"]
+
+
+# ---------------------------------------------------------------
+# LLM 建议归类在途时宿主关窗 / 进程退出（线程不能随窗口或进程销毁）
+# ---------------------------------------------------------------
+
+
+class _ParkedGenerator:
+    """请求挂起直到被取消的假生成器（同 AIBatchGenerator：取消只置标志，请求随后才返回）。"""
+
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+
+    def complete(self, messages, temperature=0.7):
+        self.cancelled.wait(10)  # 迟迟不被取消则超时返回，用例半途失败时线程也不会挂死
+        return {"content": json.dumps({"categories": ["防御/保核型"]}), "finish_reason": "stop", "usage": {}}
+
+    def close(self) -> None:
+        pass
+
+
+def test_release_suggestion_cancels_inflight_suggestion(tmp_path: Path, monkeypatch) -> None:
+    """宿主关窗时中止在途的 LLM 建议归类：生成器收到取消，迟到的结果不再回填，页签记为不在建议中。"""
+    _app()
+    panel, _ = _panel(tmp_path)
+    toasts: list[str] = []
+    monkeypatch.setattr(hero_tab, "show_toast", lambda _parent, message, *_args, **_kwargs: toasts.append(message))
+    tab = panel._hero_tab
+    tab.hero_list.setCurrentRow(0)
+    hero = tab.current_hero
+    before = tab._repo.get_hero_categories(hero)
+    tab._hero_skills[hero] = "技能文本"
+    generator = _ParkedGenerator()
+    monkeypatch.setattr(hero_tab, "build_generator", lambda _profile: generator)
+    tab._suggest_categories()
+    try:
+        assert panel.is_suggesting and not tab._suggest_category_button.isEnabled()
+
+        panel.release_suggestion()
+
+        assert generator.cancelled.is_set()
+        assert tab._suggest_worker.wait(5000)
+        QApplication.processEvents()  # 送达 finished：页签据此记为不在建议中
+        assert not panel.is_suggesting
+        assert tab._repo.get_hero_categories(hero) == before and toasts == []  # 「已应用 LLM 建议」没有发生
+    finally:
+        generator.cancelled.set()
+
+
+def test_drain_live_workers_force_exits_when_thread_outlives_timeout(monkeypatch) -> None:
+    """进程退出前建议线程 15 秒仍未结束：兜底强杀进程避免挂起；慢退出非故障，退出码 0（同 OCR worker）。"""
+    cancelled: list[int] = []
+
+    class StuckWorker:
+        def cancel(self) -> None:
+            cancelled.append(1)
+
+        def isRunning(self) -> bool:
+            return True
+
+        def wait(self, _timeout_ms: int) -> bool:
+            return False
+
+    exits: list[int] = []
+    monkeypatch.setattr(hero_tab, "_LIVE_WORKERS", {StuckWorker()})
+    monkeypatch.setattr(hero_tab, "os", SimpleNamespace(_exit=exits.append))
+    monkeypatch.setattr(hero_tab.logging, "shutdown", lambda: None)  # 真关会摘掉后续用例的日志 handler
+
+    hero_tab._drain_live_workers()
+
+    assert cancelled == [1] and exits == [0]
+
+
+def test_process_exits_cleanly_while_suggestion_in_flight() -> None:
+    """建议请求进行中进程退出：等线程结束再退出——退出码 0，不出现「QThread: Destroyed while thread is still running」。"""
+    script = textwrap.dedent("""
+        import sys, time
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QApplication
+        app = QApplication([])
+        from src.ui.maintenance.classification import hero_tab
+
+        class SlowGenerator:
+            def cancel(self):
+                pass  # 同 AIBatchGenerator.cancel：不打断进行中的请求
+            def complete(self, messages, temperature=0.7):
+                time.sleep(2)
+                return None
+            def close(self):
+                pass
+
+        worker = hero_tab._HeroCategoryWorker(
+            "甲", "技能文本", "", [SimpleNamespace(name="控制", core_features="x")], SlowGenerator())
+        worker.start()
+        time.sleep(0.5)
+        assert worker.isRunning()
+        sys.exit(0)
+    """)
+    proc = subprocess.run(
+        [sys.executable, "-c", script], cwd=PROJECT_ROOT, timeout=60,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+    assert proc.returncode == 0, proc.stderr
+    assert "Destroyed while thread is still running" not in proc.stderr
