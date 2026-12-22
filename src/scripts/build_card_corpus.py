@@ -78,17 +78,6 @@ for c in cards:
         'effect': desc, 'effect_detail': detail,
     }
     blocks.append(b)
-    md_lines += [
-        f'### {b["block_id"]}',
-        f'【类型】{b["card_type"]} | 【数量】{b["card_amount"]}',
-        f'【效果】{b["effect"]}',
-        f'【效果说明】{b["effect_detail"].replace(chr(10), " / ")}',
-        f'【时机】{" / ".join(b["timing"]) if b["timing"] else "（待精化）"}',
-        f'【触发条件】{" / ".join(b["trigger_condition"]) if b["trigger_condition"] else "（待精化）"}',
-        f'【关键词】{" | ".join(b["keywords"]) if b["keywords"] else "（待精化）"}',
-        f'【关联】{" / ".join(b["related"]) if b["related"] else "（待精化）"}',
-        '',
-    ]
 
 # 保留旧语料中由 build_equip_attr.py 注入的装备字段（防止单独重建卡牌语料时丢失）
 _EQUIP_FIELDS = ('equip_subtype', 'attack_range', 'distance_mod', 'distance_mod_type')
@@ -106,6 +95,19 @@ from src.scripts import rag_curated
 _merged = rag_curated.merge_curated(blocks, CORPUS / '卡牌RAG语料.json')
 if _merged:
     print('已保留 curated 精化块:', _merged)
+# .md 伴文件在合并精化值之后渲染：语料查看器优先读它，显示的须是真正入索引的内容
+for b in blocks:
+    md_lines += [
+        f'### {b["block_id"]}',
+        f'【类型】{b["card_type"]} | 【数量】{b["card_amount"]}',
+        f'【效果】{b["effect"]}',
+        f'【效果说明】{b["effect_detail"].replace(chr(10), " / ")}',
+        f'【时机】{" / ".join(b["timing"]) if b["timing"] else "（待精化）"}',
+        f'【触发条件】{" / ".join(b["trigger_condition"]) if b["trigger_condition"] else "（待精化）"}',
+        f'【关键词】{" | ".join(b["keywords"]) if b["keywords"] else "（待精化）"}',
+        f'【关联】{" / ".join(b["related"]) if b["related"] else "（待精化）"}',
+        '',
+    ]
 with open(CORPUS / '卡牌RAG语料.md', 'w', encoding='utf-8', newline='\n') as f:
     f.write('\n'.join(md_lines))
 save_json(CORPUS / '卡牌RAG语料.json', blocks)

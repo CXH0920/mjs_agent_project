@@ -417,6 +417,42 @@ def test_refinement_snapshot_refreshes_unless_dirty(tmp_path: Path) -> None:
     _close(host, workspace)
 
 
+def test_refinement_reuses_instance_after_its_own_write(tmp_path: Path) -> None:
+    """精化页自己写盘不算语料在别处被改写：关闭后再进复用原实例——会话里其它块的 LLM 建议、
+    筛选与选中只存在于这个实例里，不能被重建冲掉。"""
+    host, workspace = _host(tmp_path)
+    host.open_refinement([])
+    dialog = host._pages["refinement"].widget
+    dialog._table.selectRow(0)  # 待精化池首行 card_1_测试牌
+    dialog._field_editors["timing"].setPlainText("出牌阶段")
+    dialog._session.record_llm_baseline("card_4_已生成", {"timing": "回合开始"})  # 批量建议留在会话里
+
+    dialog._save_current()
+    dialog.reject()
+    host.open_refinement([])
+
+    assert host._pages["refinement"].widget is dialog
+    assert dialog._session.llm_baseline == {"card_4_已生成": {"timing": "回合开始"}}
+    _close(host, workspace)
+
+
+def test_reviewed_hit_leaving_audit_keeps_page_but_new_hit_rebuilds(tmp_path: Path) -> None:
+    """页面里复核掉的命中会从审计里退场，再进不算命中变了：复用实例；
+    新出现或内容变了的命中（页面不知道的官方调整）照常重建。"""
+    host, workspace = _host(tmp_path)
+    host.open_refinement([_hit("card_3_已精化", "skill", "2026-08-14", "2026-09-01")], "skill")
+    dialog = host._pages["refinement"].widget
+    assert dialog._current.block_id == "card_3_已精化"
+
+    dialog._confirm_still_valid()
+    host.open_refinement([])  # 重新审计：这条已不在命中里
+    assert host._pages["refinement"].widget is dialog
+
+    host.open_refinement([_hit("card_3_已精化", "skill", "2026-08-14", "2026-12-30")])
+    assert host._pages["refinement"].widget is not dialog
+    _close(host, workspace)
+
+
 def test_refinement_close_confirms_discard(tmp_path: Path, monkeypatch) -> None:
     """精化窗口「关闭」沿用未保存确认：选否窗口留着，选是关闭并回到进入前的对象面板。"""
     host, workspace = _host(tmp_path)

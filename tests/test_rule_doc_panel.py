@@ -94,6 +94,51 @@ def test_to_proposal_updates_combo(tmp_path):
     assert panel._proposal_tab._combo.count() == 2
 
 
+def test_to_proposal_again_warns_and_keeps_reviewed_proposal(tmp_path, monkeypatch):
+    """已转提案的疑难再点「转为 FAQ 提案」：提示并保持原提案——同日再转会用同名文件
+    覆盖掉已写回的审阅结论。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    from src.business.rag import rule_doc_service as rds
+    path = rds.pending_to_proposal(root, 1)
+    reviewed = json.loads(path.read_text(encoding="utf-8"))
+    reviewed["items"][0]["status"] = "approved"
+    path.write_text(json.dumps(reviewed, ensure_ascii=False), encoding="utf-8")
+    panel._pending_tab._table.selectRow(0)
+    warned = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.pending_tab.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a[2]))
+    created = []
+    panel._pending_tab.proposal_created.connect(lambda: created.append(1))
+
+    panel._pending_tab._to_proposal()
+
+    assert len(warned) == 1 and "已转提案" in warned[0] and created == []
+    assert json.loads(path.read_text(encoding="utf-8"))["items"][0]["status"] == "approved"
+
+
+def test_to_proposal_write_failure_is_reported(tmp_path, monkeypatch):
+    """转提案写盘失败：弹「转换失败」而不是在槽内抛 traceback（同新增登记的写失败处理）。"""
+    _app()
+    root = _make_root(tmp_path)
+    panel = RuleDocPanel(root)
+    from src.business.rag import rule_doc_service as rds
+
+    def _disk_full(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rds, "pending_to_proposal", _disk_full)
+    panel._pending_tab._table.selectRow(0)
+    shown = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.pending_tab.QMessageBox.critical",
+                        lambda *a, **k: shown.append(a[2]))
+
+    panel._pending_tab._to_proposal()
+
+    assert len(shown) == 1 and "disk full" in shown[0]
+
+
 def test_sync_sentinel_exit_code(tmp_path):
     """sync_rule_stats 退出码 1 = 检测到差异（哨兵），不显示执行失败；退出码不面向用户。"""
     _app()

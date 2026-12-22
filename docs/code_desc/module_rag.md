@@ -180,7 +180,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 1. **规则抽取**（`build_rag_corpus.py`）—— `TIMING_PATTERNS` 三段正则抽时机、`FIXED_TRIGGER_PATTERNS` 固定句式 + `FIXED_TRIGGER_REGEXES` 抽触发条件、`TERMS`（按长度降序避免短词先命中）抽关键词、`RULE_MAP` + 牌名扫描抽关联引用。
 2. **人工精化 / 大模型精化**（`refinement_service.py`，见 3.5）。
 
-**精化成果不被重建冲掉**：`rag_curated.merge_curated(blocks, old_json_path)` 在 build 脚本写文件前调用，把旧语料中同 `block_id` 的 `curated` 覆盖回新生成块的顶层索引字段并保留 `curated` 字段。带 BOM 的旧语料按 `utf-8-sig` 照常读出。旧语料存在却读不出（JSON 半截 / 不是 UTF-8 / 根不是数组）时中止构建——打印原因与文件位置、退出码 1，不覆盖该文件（2026-12-22；此前静默当作「没有精化」接着写盘，精化结果的唯一副本被冲掉而任务仍显示成功）。
+**精化成果不被重建冲掉**：`rag_curated.merge_curated(blocks, old_json_path)` 在 build 脚本写文件前调用，把旧语料中同 `block_id` 的 `curated` 覆盖回新生成块的顶层索引字段并保留 `curated` 字段。带 BOM 的旧语料按 `utf-8-sig` 照常读出。旧语料存在却读不出（JSON 半截 / 不是 UTF-8 / 根不是数组）时中止构建——打印原因与文件位置、退出码 1，不覆盖该文件（2026-12-22；此前静默当作「没有精化」接着写盘，精化结果的唯一副本被冲掉而任务仍显示成功）。武将 / 卡牌两个脚本的 `.md` 伴文件在合并之后渲染（2026-12-22；此前先渲染 `.md` 再合并，语料查看器优先读的伴文件是合并前的规则抽取值，与入索引的 json 不一致）。
 
 **语料块版本戳（时间轴接入）**：版本元数据唯一事实源是 `data/mjs_adjustments.json`，由 `import_hero_adjustments.py` 一次性导入外部抓取的 A 类全量快照（`source=init`）后回填 `data/announcements.json` 中快照截止日（`init_source_last_updated`）之后的 `hero_related` 公告（`source=announcement`，经 `build_timeline_events()` 提取）；运行期由公告捕获增量追加，按 `ref` / `(date, hero)` 幂等去重。`CORPUS_BASE_DATE`（人工推进的时间基线，当前 `2026-08-28`）是全量语料块的默认 `as_of`。两类打戳规则不同：
 

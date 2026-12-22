@@ -114,6 +114,20 @@ def test_add_pending_and_to_proposal(tmp_path):
     assert rds.load_pending(tmp_path)[0]["status"] == "proposed"
 
 
+def test_to_proposal_rejects_already_converted_and_keeps_proposal(tmp_path):
+    """已转过的疑难不能再转：同日再转会覆盖同名提案文件，把已写回的审阅结论一并抹掉。"""
+    rds.add_pending(tmp_path, "组合结算盲点", "张华+主父偃", "实战")
+    path = rds.pending_to_proposal(tmp_path, 1)
+    reviewed = json.loads(Path(path).read_text(encoding="utf-8"))
+    reviewed["items"][0]["status"] = "approved"  # 审阅结论已写回提案
+    Path(path).write_text(json.dumps(reviewed, ensure_ascii=False), encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        rds.pending_to_proposal(tmp_path, 1)
+
+    assert json.loads(Path(path).read_text(encoding="utf-8"))["items"][0]["status"] == "approved"
+
+
 def _write_doc(tmp_path) -> Path:
     doc = tmp_path / "元规则整理-完整版.md"
     _write(doc, """### 5.2 武将类裁定（15 条）

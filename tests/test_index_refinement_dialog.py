@@ -539,6 +539,24 @@ def test_clear_curated_moves_back_to_pending(tmp_path: Path, monkeypatch) -> Non
     dialog.close()
 
 
+def test_save_all_and_clear_curated_emit_corpus_written(tmp_path: Path, monkeypatch) -> None:
+    """保存全部与取消精化同样发 corpus_written（保存 / 确认仍有效两条由宿主用例经真实操作覆盖）：
+    宿主靠这个信号区分「页面自己写的」与「语料在别处被改写」；一块都没写成时不发。"""
+    _app()
+    dialog = IndexRefinementDialog(_curated_corpus(tmp_path))
+    written = []
+    dialog.corpus_written.connect(lambda: written.append(1))
+    _answer_yes(monkeypatch)
+
+    dialog._save_all()  # 没有建议也没编辑：一块都没写
+    dialog._session.record_llm_baseline("card_1_测试牌", {"timing": "出牌阶段"})
+    dialog._save_all()
+    _click_scope(dialog, "已精化")
+    dialog._clear_curated()
+    assert written == [1, 1]
+    dialog.close()
+
+
 def test_item_actions_visibility_by_scope(tmp_path: Path) -> None:
     """按钮按模式显隐：批量行/跳过仅待精化；取消精化仅已精化/全部；保存/LLM 当前全模式可用。"""
     _app()

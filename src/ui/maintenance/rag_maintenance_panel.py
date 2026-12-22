@@ -312,6 +312,7 @@ class RagMaintenancePanel(QWidget):
         self._set_busy(True)
         self._workspace.expand_log()
         self._workspace.set_log_meta(self._task.header_text())
+        self._log.clear()  # 与语料路径一致：日志只显示当前执行，上一次的输出与结论行经历史下拉回看
         # 历史条目先用占位名，封口时从快照正文首行解析（见 _finish_log_run）
         self._begin_log_run("元规则脚本")
 

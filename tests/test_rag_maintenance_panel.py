@@ -660,9 +660,27 @@ def test_rule_doc_output_forwards_to_workspace_log(tmp_path: Path) -> None:
     panel._rule_doc._clear_script_output()
     panel._rule_doc._append_log("$ python -m src.scripts.audit_rule_doc.py\n✔ 完成".encode("utf-8"))
     log_text = panel._workspace.log.toPlainText()
-    assert "$ python -m src.scripts.audit_rule_doc.py" in log_text
+    assert "$ python -m src.scripts.audit_rule_doc" in log_text
     assert "✔ 完成" in log_text
     panel.close()
+
+
+def test_rule_doc_script_start_clears_previous_run_from_workbench_log(
+        tmp_path: Path, monkeypatch) -> None:
+    """元规则脚本启动即清空工作台日志（与语料路径一致）：日志只显示当前执行——
+    上一次任务的输出与结论行不留在上方，经历史下拉回看。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    panel._workspace.log.appendPlainText("$ python -m src.scripts.maintain_rag --force")
+    panel._workspace.log.appendPlainText("✔ 执行完成")
+    monkeypatch.setattr(panel._rule_doc, "_runner", _StubRunner())
+
+    assert panel._rule_doc._run_script(["audit_rule_doc.py"], on_finished=lambda: None)
+
+    assert [line.strip() for line in panel._workspace.log.toPlainText().splitlines()] == [
+        "$ python -m src.scripts.audit_rule_doc"]
+    panel.close()
+
 
 
 def test_nav_task_names_cover_all_tasks() -> None:

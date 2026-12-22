@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDialog,
@@ -78,6 +78,8 @@ _FIELD_STATE_TONES = FIELD_STATE_TONES
 
 class IndexRefinementDialog(QDialog):
     """索引精化工作台对话框。"""
+
+    corpus_written = Signal()  # 精化语料已写盘：宿主据此刷新实例的快照依据，不当成语料在别处被改写而重建
 
     def __init__(self, corpus_dir: Path = DEFAULT_CORPUS_DIR, parent=None,
                  *, review_hits: list[dict] | None = None, review_focus: str = ""):
@@ -848,6 +850,7 @@ class IndexRefinementDialog(QDialog):
         if errors:
             QMessageBox.critical(self, "保存失败", errors[block.corpus])
             return
+        self.corpus_written.emit()
         logger.info("保存精化 %s（%s）", block.label, update.method)
         self._dirty = False
         self._current = None
@@ -876,6 +879,7 @@ class IndexRefinementDialog(QDialog):
         if errors:
             QMessageBox.critical(self, "保存失败", errors[block.corpus])
             return
+        self.corpus_written.emit()
         logger.info("确认精化仍有效 %s（%s）", block.label, block.block_id)
         self._refresh_table()  # 当前块仍在清单：选中行不变，行状态与说明列回到已精化
         if self._current is block:  # 当前块未被筛选挤出可见清单
@@ -919,6 +923,8 @@ class IndexRefinementDialog(QDialog):
         saved, errors = self._session.apply_updates(updates_by_file)
         for fname, error in errors.items():
             QMessageBox.critical(self, "保存失败", f"{fname}：{error}")
+        if saved:
+            self.corpus_written.emit()
         self._dirty = False
         self._current = None
         self._refresh_table()
@@ -966,6 +972,7 @@ class IndexRefinementDialog(QDialog):
             logger.error("取消精化失败 %s: %s", block.block_id, error)
             QMessageBox.critical(self, "取消精化失败", str(error))
             return
+        self.corpus_written.emit()
         self._dirty = False
         self._current = None
         self._refresh_table()

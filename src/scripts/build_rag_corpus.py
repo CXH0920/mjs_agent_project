@@ -162,6 +162,7 @@ md_lines = ['# 武将 RAG 语料', '',
             '> 时机/触发条件/关联可后续用大模型精化。', '']
 
 hero_counter = 0  # 有技能武将数 = 实际生成的总览块数
+hero_md = []  # 各武将的标题与总览行；技能块的行等合并精化值后再渲染（见下方 .md 渲染）
 for h in heroes:
     sk = h.get('skills', [])
     if not sk:
@@ -178,37 +179,44 @@ for h in heroes:
         'description': f'{h["name"]}：{h["faction"]}，定位{h["position"]}，{h["max_hp"]}体力，手牌上限{h["max_hand"]}，技能：{sk_names}。',
         'related': [f'技能:{s["name"]}' for s in sk],
     }, h['name'], timeline))
-    md_lines.append(f'## 武将 {h["id"]} {h["name"]}')
-    md_lines.append(f'### hero_{h["id"]}_overview 武将总览')
-    md_lines.append(f'【武将】{h["name"]} | {h["faction"]} | {h["position"]} | {h["max_hp"]}体力 | 手牌上限{h["max_hand"]}')
-    md_lines.append(f'【技能】{sk_names}')
-    md_lines.append('')
+    hero_md.append([
+        f'## 武将 {h["id"]} {h["name"]}',
+        f'### hero_{h["id"]}_overview 武将总览',
+        f'【武将】{h["name"]} | {h["faction"]} | {h["position"]} | {h["max_hp"]}体力 | 手牌上限{h["max_hand"]}',
+        f'【技能】{sk_names}',
+        '',
+    ])
     for s in sk:
-        b = stamp_hero_block(skill_block(h, s), h['name'], timeline)
-        blocks.append(b)
-        md_lines += [
-            f'### {b["block_id"]} {b["skill"]}',
-            f'【武将】{b["hero"]} | {b["faction"]} | {b["position"]} | {b["max_hp"]}体力',
-            f'【技能】{b["skill"]}',
-            f'【时机】{" / ".join(b["timing"]) if b["timing"] else "（待精化）"}',
-            f'【触发条件】{" / ".join(b["trigger_condition"]) if b["trigger_condition"] else "（待精化）"}',
-            f'【目标】{" / ".join(b["target"]) if b["target"] else "（待精化）"}',
-            f'【关键词】{" | ".join(b["keywords"]) if b["keywords"] else "（待精化）"}',
-            f'【描述】{b["description"]}',
-            f'【结算说明】{b["settlement"] if b["settlement"] else "（无）"}',
-            f'【关联】{" / ".join(b["related"]) if b["related"] else "（待精化）"}',
-            '',
-        ]
+        blocks.append(stamp_hero_block(skill_block(h, s), h['name'], timeline))
 
 md_path = CORPUS / '武将RAG语料.md'
 json_path = CORPUS / '武将RAG语料.json'
-with open(md_path, 'w', encoding='utf-8', newline='\n') as f:
-    f.write('\n'.join(md_lines))
 from src.scripts import rag_curated
 
 _merged = rag_curated.merge_curated(blocks, json_path)
 if _merged:
     print('已保留 curated 精化块:', _merged)
+# .md 伴文件在合并精化值之后渲染：语料查看器优先读它，显示的须是真正入索引的内容
+heads = iter(hero_md)  # 总览块后面紧跟它的技能块，与 hero_md 的次序一致
+for b in blocks:
+    if b.get('block_type') == 'overview':
+        md_lines += next(heads)
+        continue
+    md_lines += [
+        f'### {b["block_id"]} {b["skill"]}',
+        f'【武将】{b["hero"]} | {b["faction"]} | {b["position"]} | {b["max_hp"]}体力',
+        f'【技能】{b["skill"]}',
+        f'【时机】{" / ".join(b["timing"]) if b["timing"] else "（待精化）"}',
+        f'【触发条件】{" / ".join(b["trigger_condition"]) if b["trigger_condition"] else "（待精化）"}',
+        f'【目标】{" / ".join(b["target"]) if b["target"] else "（待精化）"}',
+        f'【关键词】{" | ".join(b["keywords"]) if b["keywords"] else "（待精化）"}',
+        f'【描述】{b["description"]}',
+        f'【结算说明】{b["settlement"] if b["settlement"] else "（无）"}',
+        f'【关联】{" / ".join(b["related"]) if b["related"] else "（待精化）"}',
+        '',
+    ]
+with open(md_path, 'w', encoding='utf-8', newline='\n') as f:
+    f.write('\n'.join(md_lines))
 save_json(json_path, blocks)
 
 # 统计摘要

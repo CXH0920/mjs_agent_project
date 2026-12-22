@@ -156,9 +156,8 @@ class MaintenanceWorkbenchHost(QObject):
         self._collect_zoom("refinement")
         page = self._pages.get("refinement")
         hits = list(review_hits or [])
-        if page and not page.widget.task_block_reason() and (
-                page.stamp != self._refined_stamp() or page.hits != hits):
-            # 快照过期（语料在别处被改写、审计的时效命中变了）：重建实例。
+        if page and not page.widget.task_block_reason() and self._snapshot_stale(page, hits):
+            # 快照过期（语料在别处被改写、审计出现页面不知道的时效命中）：重建实例。
             # 有未保存修改 / 建议进行中时不动它——那正是用户要回来处理的内容
             self._drop(page)
             page = None
@@ -166,6 +165,7 @@ class MaintenanceWorkbenchHost(QObject):
         if page is None:
             page = self._create("refinement", _WRITTEN_BY[0], lambda: IndexRefinementDialog(
                 self._corpus_dir, review_hits=hits, review_focus=review_focus))
+            page.widget.corpus_written.connect(lambda p=page: self._note_written(p))
             page.stamp, page.hits = self._refined_stamp(), hits
         self._enter(page)
         if reused and review_focus and not page.widget.task_block_reason():
@@ -370,6 +370,19 @@ class MaintenanceWorkbenchHost(QObject):
 
     def _snapshot(self) -> tuple[tuple[float, ...], ...]:
         return (self._refined_stamp(), corpus_stamp(self._corpus_dir, tuple(CORPUS_FILES.values())))
+
+    def _snapshot_stale(self, page: _Page, hits: list[dict]) -> bool:
+        """精化页的创建依据是否已过期（页面自己写盘、自己复核掉的命中都不算，见 _note_written）。"""
+        if page.stamp != self._refined_stamp():
+            return True
+        # 页面里复核过的块会从审计命中里退场（精化日期已不早于官方调整），这类消失不是新情况；
+        # 新出现或内容变了的命中才是页面不知道的官方调整
+        return any(hit not in page.hits for hit in hits)
+
+    def _note_written(self, page: _Page) -> None:
+        """精化页自己写盘：修改时间跟着走，下次进入不当成语料在别处被改写而重建实例
+        （会话里其它块的 LLM 建议、筛选与选中只存在于这个实例里）。"""
+        page.stamp = self._refined_stamp()
 
     def _report_corpus_change(self) -> None:
         """去抖到点：真有文件变了才上报；只有一组语料变了、且写它的那个工作台开着，才归到它名下。"""

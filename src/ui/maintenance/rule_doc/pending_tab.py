@@ -115,6 +115,11 @@ class PendingTab(QWidget):
         except ValueError as exc:
             QMessageBox.warning(self, "失败", str(exc))
             return
+        except OSError as exc:
+            # atomic_write_json 失败原样抛出：在槽内接住并提示，不让 traceback 逃逸（同新增登记）
+            logger.exception("疑难转提案写盘失败")
+            QMessageBox.critical(self, "转换失败", "无法写入提案或疑难登记文件：%s" % exc)
+            return
         self.refresh()
         self.proposal_created.emit()
         QMessageBox.information(self, "已生成", "提案已生成：%s" % path)

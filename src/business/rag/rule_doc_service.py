@@ -463,11 +463,12 @@ def add_pending(root: Path, description: str, involved: str = "",
 
 
 def pending_to_proposal(root: Path, pending_id: int) -> Path:
-    """把一条 open 疑难转成 FAQ 新增提案（status=pending），返回提案 JSON 路径。"""
+    """把一条 open 疑难转成 FAQ 新增提案（status=pending），返回提案 JSON 路径；不存在或已转过的抛 ValueError。"""
     items = load_pending(root)
     item = next((i for i in items if i.get("id") == pending_id), None)
-    if item is None:
-        raise ValueError("找不到疑难登记 id=%d" % pending_id)
+    if item is None or item.get("status") != "open":
+        raise ValueError("疑难登记 id=%d 不存在或已转提案，不能转换（重复转换会覆盖原提案与审阅结论）"
+                         % pending_id)
     proposal_id = "CP-%s-P%03d" % (date.today().isoformat(), pending_id)
     proposal = {
         "proposal_id": proposal_id,
