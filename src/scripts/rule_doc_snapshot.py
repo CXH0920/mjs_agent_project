@@ -16,6 +16,7 @@ import json
 import os
 import re
 
+from src.config.atomic_write import atomic_write_json
 from src.scripts import build_rule_corpus as brc
 from src.scripts.rag_script_io import get_script_logger
 
@@ -113,5 +114,6 @@ def build_snapshot(doc_path, root):
 
 
 def write_snapshot(snap, path):
-    with open(path, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(snap, f, ensure_ascii=False, indent=2)
+    # 原子写：写到一半被杀（看门狗超时 / 断电）不会留下截断的快照——读侧把读不出的快照当「无快照」，
+    # 基线校验会静默跳过
+    atomic_write_json(path, snap)

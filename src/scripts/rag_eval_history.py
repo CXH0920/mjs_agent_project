@@ -37,14 +37,15 @@ def _embedding_meta() -> dict:
 
     meta = {"backend": getattr(config, "EMBEDDING_BACKEND", "st"), "model_sha256": None}
     sidecar = ROOT / "data" / "rag_models" / "onnx" / "sha256.json"
-    try:
-        data = json.loads(sidecar.read_text(encoding="utf-8"))
-        entry = data.get("model.onnx")
-        sha = entry.get("sha256") if isinstance(entry, dict) else entry
-        if isinstance(sha, str) and sha:
-            meta["model_sha256"] = sha[:12]
-    except (OSError, ValueError):
-        pass
+    if sidecar.exists():  # 没有侧车是常态（st 档 / 未导出 ONNX），指纹按 None 记，不算异常
+        try:
+            data = json.loads(sidecar.read_text(encoding="utf-8"))
+            entry = data.get("model.onnx")
+            sha = entry.get("sha256") if isinstance(entry, dict) else entry
+            if isinstance(sha, str) and sha:
+                meta["model_sha256"] = sha[:12]
+        except (OSError, ValueError) as error:
+            logger.warning("编码器指纹读取失败，本次评估记录的 model_sha256 留空: %s", error)
     return meta
 
 

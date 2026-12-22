@@ -765,8 +765,9 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # （主窗口关闭时中止在途的 LLM 建议并释放生成器，由宿主经承载者调用）；
     # 995 → 1003：show_review（已打开的页面里切到「待复核」并定位，方法 68 → 69）；
     # 1003 → 1010：corpus_written 信号（四条写盘路径各发一次——宿主据此回写实例的修改时间
-    # 快照，精化页自己保存后再次打开不再被重建；方法数不变）
-    "ui/maintenance/index_refinement_dialog.py": 1010,
+    # 快照，精化页自己保存后再次打开不再被重建；方法数不变）；
+    # 1010 → 1015：「保存全部」当前块所在文件写失败时保留脏标记与当前块（此前照常清掉，编辑无声丢失）
+    "ui/maintenance/index_refinement_dialog.py": 1015,
     # 911 → 492：两刀绞杀——4.6a 名称证据解析与页面消歧出仓 name_resolution.py，
     # 4.6b 批量画布三函数出仓 batch_canvas.py（审计 G3）
     # 492 → 498：B1 修复批——team 徽记归一化失败后的主/复核引擎链式单条重试

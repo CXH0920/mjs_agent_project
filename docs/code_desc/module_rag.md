@@ -83,7 +83,7 @@ mart（AI 生成产物，只写不读，绝不反喂 DWD）
 | `data/rag_index/` | 向量索引（ChromaDB 持久化），**不入 git** |
 | `data/rag_models/` | 嵌入模型缓存，**不入 git** |
 | `data/raw_guides/jinxia/guides/` | 社区侧攻略 45 篇，已被 `build_guide_corpus.py` 加工成检索块 |
-| `data/raw_guides/jinxia/combos/` | 社区侧配队素材（4 个 md + 2 个 csv），已被 `build_combo_corpus.py` 加工 |
+| `data/raw_guides/jinxia/combos/` | 社区侧配队素材（4 个 md + 2 个 csv），已被 `build_combo_corpus.py` 加工（csv 按 `utf-8-sig` 读；2026-12-22 前按 `utf-8` 读，带 BOM 时系列 csv 的 BV 号整列读空、手录 csv 解析出 0 行而任务显示成功——现系列 csv 读到数据行却 0 命中即构建失败） |
 | `data/hero_classification.json` | AI 全量修订产物（文件自述 `note`：基于 `heroes.json` 技能文本逐将核对；`source` 指向 `data/武将分类20260724.md`，标注"2026-08-15 AI 全量修订"），`hero_categories` 200 键、`categories` 16 类（2026-11-18 快照；`a5fde97` 起分类条目不再携带 `typical_heroes` 字段） |
 
 > **入库 ≠ ODS**：`hero_classification.json` 虽在 `data/` 下，但它是 AI 修订成果，权威性不成立，故归 DWD。链路为 `heroes.json`(ODS) → 分类快照 MD → `hero_classification.json` → `武将分类语料.json`(检索块)。
@@ -312,7 +312,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | `load_snapshot(path)` | 加载快照（不存在或解析失败返回 `None`，按无快照处理） |
 | `snapshot_counts(path)` | 供 `maintain_rag.py` 使用：返回语料文件名 → 快照期望块数 |
 | `build_snapshot(doc_path, root)` | 构建快照：解析文档生成章节/块/FAQ/术语计数 |
-| `write_snapshot(snap, path)` | 写入快照 JSON（UTF-8 / LF / indent=2） |
+| `write_snapshot(snap, path)` | 写入快照 JSON（UTF-8 / LF / indent=2；2026-12-22 起经 `atomic_write_json` 原子写，写到一半被杀不留截断快照） |
 
 ### 3.7 数据源编辑与原子写回
 
@@ -375,7 +375,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 **检索诊断**（`src/business/rag/retrieval_diagnostic.py` + `src/ui/maintenance/retrieval_diagnostic_dialog.py`）是只读定位工具：在"语料/索引维护前后召回为什么变了"的场景下，把每次检索的候选去向摆到桌面上。业务层 `diagnose(query, top_k, heroes)` 纯 dict 输出、不碰 Qt（函数内惰性 import Retriever），返回 `{query, heroes, top_k, items, trace, backend, elapsed_ms}`；`DiagnosticWorker(QThread)` 把检索搬出 GUI 线程，模块级 `LIVE_WORKERS: set` 兜底持有运行中线程——对话框销毁后 Python 引用丢失也不会连带析构运行中 QThread（Qt6 对 running QThread 析构是 qFatal），线程结束自移除。UI 层抽屉呈现 9 列候选去向表（block_id / 类型 / 武将 / 得分 / 来源 / rrf / 当前版 / as_of / 剔除原因），剔除原因经 `DROP_LABELS` 中文映射（与 retriever 五个丢弃点一一对应，有测试防新增丢弃点漏映射）；`below_threshold` 行的 rrf 列显示占位符"—"（RRF 融合前被丢弃，无融合分）。一个 Qt 细节：表格填充前必须 `setSortingEnabled(False)`、填完恢复——排序开启下逐 `setItem` 即时重排会错位后续按坐标写入（实测丢列/串行）。入口在知识库维护页「检索诊断」按钮（只读，关闭不触发 `refresh()`）。
 
-**评估历史**（`src/scripts/rag_eval_history.py`，纯库无 CLI）：`eval_rule_faqs` / `eval_guide_quality` 每次运行默认追加 `logs/rag/eval_history.jsonl`，entry 含 `ts / script / 各自指标 / backend / model_sha256（侧车前 12 位）/ corpus_blocks / index_mb`，用于观察编码器切换与语料重建前后的指标漂移；`--no-record` 逃生，落盘失败只告警不影响评估结果，两个脚本的退出码契约不变（FAQ 命中 exit 0 / 未中 exit 1）。doctor 侧配套「RAG索引」检查组（12 组之一）：索引目录存在性、体积 ≤25MB、集合段目录唯一性（多组即历次孤立段残留）、ONNX 三件套哈希（st 回滚档 SKIP）——全部只读，不打开 chroma 数据库。
+**评估历史**（`src/scripts/rag_eval_history.py`，纯库无 CLI）：`eval_rule_faqs` / `eval_guide_quality` 每次运行默认追加 `logs/rag/eval_history.jsonl`，entry 含 `ts / script / 各自指标 / backend / model_sha256（侧车前 12 位；没有侧车是常态不告警，侧车在却读不出时告警并留空）/ corpus_blocks / index_mb`，用于观察编码器切换与语料重建前后的指标漂移；`--no-record` 逃生，落盘失败只告警不影响评估结果，两个脚本的退出码契约不变（FAQ 命中 exit 0 / 未中 exit 1）。doctor 侧配套「RAG索引」检查组（12 组之一）：索引目录存在性、体积 ≤25MB、集合段目录唯一性（多组即历次孤立段残留）、ONNX 三件套哈希（st 回滚档 SKIP）——全部只读，不打开 chroma 数据库。
 
 ### 3.10 语料新鲜度判定与维护台执行回看（eab529d / 6db5355 / 1acaa76）
 

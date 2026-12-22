@@ -146,6 +146,15 @@ def test_doc_target_line_faq(tmp_path):
     assert rds.doc_target_line(doc, item).startswith("| 61 |")
 
 
+def test_doc_target_line_accepts_zero_padded_faq_no(tmp_path):
+    """faq_061 与 faq_61 指同一行：校验和合入都按整数处理，取证定位不能拿原串去匹配——
+    否则审阅窗口显示「未找到目标行：文档可能已变化」而合入却正常。"""
+    doc = _write_doc(tmp_path)
+    item = {"type": "faq_revise", "target": "faq_061", "suggested_text": "x"}
+    assert rds.doc_target_line(doc, item).startswith("| 61 |")
+    assert "| 61 |" in rds.doc_section_context(doc, "faq_061")
+
+
 def test_doc_target_line_row_revise(tmp_path):
     doc = _write_doc(tmp_path)
     old = "| 61 | 限定技=本局限1次，描述以\"限定，\"开头（31个技能） | 数据统计 |"

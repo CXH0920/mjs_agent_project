@@ -925,6 +925,11 @@ class IndexRefinementDialog(QDialog):
             QMessageBox.critical(self, "保存失败", f"{fname}：{error}")
         if saved:
             self.corpus_written.emit()
+        if self._current is not None and self._current.corpus in errors:
+            # 当前块所在文件没写成：编辑器里的修改还在，保留脏标记与当前块（切换条目时照常确认），
+            # 不随下面的收尾一起清掉；其它文件里保存成功的块照常迁移
+            self._refresh_table()
+            return
         self._dirty = False
         self._current = None
         self._refresh_table()

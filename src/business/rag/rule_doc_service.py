@@ -191,9 +191,9 @@ def doc_target_line(doc_path: Path | str, item: dict) -> str | None:
         return None
     m = re.match(r"faq_(\d+)", str(item.get("target", "")))
     if m:
-        no = m.group(1)
+        no = int(m.group(1))  # 与校验、合入同口径按整数找：faq_017 与 faq_17 是同一行
         for ln in lines:
-            if re.match(r"^\|\s*%s\s*\|" % no, ln):
+            if re.match(r"^\|\s*%d\s*\|" % no, ln):
                 return ln
         return None
     if item.get("type") == "row_revise":
@@ -215,8 +215,8 @@ def doc_section_context(doc_path: Path | str, target: str, radius: int = 3) -> s
         return None
     m = re.match(r"faq_(\d+)", str(target))
     if m:
-        no = m.group(1)
-        idx = next((i for i, ln in enumerate(lines) if re.match(r"^\|\s*%s\s*\|" % no, ln)), None)
+        no = int(m.group(1))
+        idx = next((i for i, ln in enumerate(lines) if re.match(r"^\|\s*%d\s*\|" % no, ln)), None)
         if idx is None:
             return None
         start, end = max(0, idx - radius), min(len(lines), idx + radius + 1)

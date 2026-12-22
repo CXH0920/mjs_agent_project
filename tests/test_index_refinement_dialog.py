@@ -557,6 +557,46 @@ def test_save_all_and_clear_curated_emit_corpus_written(tmp_path: Path, monkeypa
     dialog.close()
 
 
+def test_clear_curated_then_pending_scope_shows_non_negative_processed(tmp_path, monkeypatch) -> None:
+    """取消精化把块退回待精化池后，总览不出现「已处理 -1 块」：退回的块计入进度分母，不算已处理。"""
+    _app()
+    dialog = IndexRefinementDialog(_curated_corpus(tmp_path))
+    _answer_yes(monkeypatch)
+
+    _click_scope(dialog, "已精化")
+    dialog._clear_curated()
+    _click_scope(dialog, "待精化")
+
+    assert dialog._overview_label.text() == "待精化 2 块 · 已处理 0 块"
+    dialog.close()
+
+
+def test_save_all_write_failure_keeps_current_edit(tmp_path, monkeypatch) -> None:
+    """「保存全部」写盘失败后当前块的修改不能无声丢失：脏标记与当前块保留（此前照常清掉，
+    之后切换条目不再提示，编辑框里的修改就没了），切换条目时照常确认放弃。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    dialog._table.selectRow(0)
+    dialog._field_editors["timing"].setPlainText("人工填写")
+    # 依次回答：「保存全部」确认 → 是；切换条目时的「放弃修改」→ 否
+    answers = iter([dialog_module.QMessageBox.StandardButton.Yes, dialog_module.QMessageBox.StandardButton.No])
+    monkeypatch.setattr(dialog_module.QMessageBox, "question", lambda *_a, **_k: next(answers))
+    failures = []
+    monkeypatch.setattr(dialog_module.QMessageBox, "critical", lambda _parent, _title, text: failures.append(text))
+    monkeypatch.setattr(dialog._session, "apply_updates", lambda _updates: (0, {"卡牌RAG语料.json": "磁盘已满"}))
+
+    dialog._save_all()
+
+    assert failures and "磁盘已满" in failures[0]
+    assert dialog._dirty and dialog._current.block_id == "card_1_测试牌"
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写"
+    dialog._table.selectRow(1)  # 切换条目：有未保存修改，照常确认；拒绝放弃后停在原块
+    assert dialog._current.block_id == "card_1_测试牌"
+    assert dialog._field_editors["timing"].toPlainText() == "人工填写"
+    dialog._dirty = False
+    dialog.close()
+
+
 def test_item_actions_visibility_by_scope(tmp_path: Path) -> None:
     """按钮按模式显隐：批量行/跳过仅待精化；取消精化仅已精化/全部；保存/LLM 当前全模式可用。"""
     _app()

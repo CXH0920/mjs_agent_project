@@ -37,7 +37,7 @@ class RefinementSession:
         self._pending: list[PendingBlock] = blocks["pending"]  # 待精化（现状语义）
         self._curated: list[PendingBlock] = blocks["curated"]  # 已精化（curated 块）
         self._normal: list[PendingBlock] = blocks["normal"]    # 普通块（字段已满，未精化）
-        self._total = len(self._pending)  # 初始待精化总数（进度条分母，不随保存/跳过变化）
+        self._total = len(self._pending)  # 进度条分母：保存/跳过不变；取消精化退回待精化的块计入（见 clear_curated_block）
         # 块类型字段集（card 2 字段 / skill 4 字段），collect_update 按其收集编辑器文本
         self._fields_by_id: dict[str, tuple[str, ...]] = {
             b.block_id: fields_for(b.kind)
@@ -287,6 +287,7 @@ class RefinementSession:
         block.updated_at = ""
         if block.missing:
             self._pending.append(block)
+            self._total += 1  # 退回的块不是已处理：计入分母，已处理 = 分母 − 剩余 才不会成负数或倒扣
             self._row_states[block.block_id] = "pending"
         else:
             self._normal.append(block)

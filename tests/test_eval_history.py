@@ -48,6 +48,22 @@ def test_append_failure_does_not_raise(tmp_path, monkeypatch, caplog):
     assert "eval 历史追加失败" in caplog.text
 
 
+def test_embedding_meta_logs_unreadable_sidecar(tmp_path, monkeypatch, caplog):
+    """模型指纹读取不再静默：侧车在却读不出时告警（评估记录里指纹缺省的原因可追溯）；
+    没有侧车是常态（st 档 / 未导出 ONNX），不告警。"""
+    monkeypatch.setattr(rag_eval_history, "ROOT", tmp_path)
+    sidecar = tmp_path / "data" / "rag_models" / "onnx" / "sha256.json"
+
+    with caplog.at_level("WARNING", logger="src.scripts.rag_eval_history"):
+        assert rag_eval_history._embedding_meta()["model_sha256"] is None
+        assert "指纹" not in caplog.text  # 无侧车：常态
+        sidecar.parent.mkdir(parents=True)
+        sidecar.write_text('{"model.onnx": ', encoding="utf-8")  # 半截 JSON
+        assert rag_eval_history._embedding_meta()["model_sha256"] is None
+
+    assert "指纹" in caplog.text
+
+
 # ---------------------------------------------------------------
 # eval_rule_faqs.main：--no-record 与退出码契约（周更步骤 7 依赖）
 # ---------------------------------------------------------------

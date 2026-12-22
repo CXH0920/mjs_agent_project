@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from src.scripts.audit_rule_doc import audit, build_snapshot, load_snapshot, write_snapshot
 
 BASE_DOC = [
@@ -209,3 +210,20 @@ def test_update_snapshot_preserves_corpus_counts(tmp_path) -> None:
     # 快照确已按新文档重建（而非未动的旧文件）
     assert after["doc_md5"] != data["doc_md5"]
     assert "追加" in after["blocks"]["rule_section_01_01"]["content"]
+
+
+def test_write_snapshot_is_atomic(tmp_path, monkeypatch) -> None:
+    """快照原子写：写到一半失败时旧快照原样保留。此前直接覆盖写，写快照途中进程被杀会留下
+    截断的快照，被当成「无快照」后基线校验静默跳过。"""
+    snap = tmp_path / "snap.json"
+    write_snapshot({"version": 1, "blocks": {"a": "旧基线"}}, snap)
+
+    def _half_write(_data, stream, **_kwargs):
+        stream.write('{"version": 1, "blocks": {"a": "')
+        raise OSError("disk full")
+    monkeypatch.setattr(json, "dump", _half_write)
+    with pytest.raises(OSError, match="disk full"):
+        write_snapshot({"version": 1, "blocks": {"a": "新基线"}}, snap)
+
+    assert load_snapshot(snap) == {"version": 1, "blocks": {"a": "旧基线"}}
+    assert [p.name for p in tmp_path.iterdir()] == ["snap.json"]  # 半截的临时文件已清理

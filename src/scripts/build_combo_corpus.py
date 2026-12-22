@@ -11,6 +11,7 @@
 """
 import csv
 import re
+import sys
 from pathlib import Path
 
 from src.data.hero_timeline import stamp_combo_block
@@ -59,8 +60,11 @@ def split_table(line):
 # 1. csv 亮点
 # ============================================================
 csv_data = {}  # key -> {highlight, bv, pub_date}
-with open(COMBOS / 'bilibili_videos_weijiang.csv', encoding='utf-8') as f:
+csv_rows = 0  # 读到的数据行数（不含表头）
+# 手工维护的 csv 可能带 BOM（Excel「CSV UTF-8」另存）：BOM 粘在首列名上，按 utf-8 读会让该列整列读不到
+with open(COMBOS / 'bilibili_videos_weijiang.csv', encoding='utf-8-sig') as f:
     for r in csv.DictReader(f):
+        csv_rows += 1
         a = (r.get('武將1') or r.get('武将1') or '').strip()
         b = (r.get('武將2') or r.get('武将2') or '').strip()
         if a not in NAMES or b not in NAMES:
@@ -72,12 +76,17 @@ with open(COMBOS / 'bilibili_videos_weijiang.csv', encoding='utf-8') as f:
             'pub_date': (r.get('发布时间') or '').strip(),
         }
 print('csv 组合:', len(csv_data))
+if csv_rows and not csv_data:
+    # 读到了数据行却一条亮点都没对上（如列头改名）：亮点全丢而任务照样显示成功，不如直接失败
+    print(f'❌ 系列 csv 读到 {csv_rows} 行数据却没有一行对上武将名，亮点会全部丢失，已中止构建；'
+          f'请检查列头（需含「武将1」「武将2」）: {COMBOS / "bilibili_videos_weijiang.csv"}')
+    sys.exit(1)
 
 # 手录导入（combos_import.csv：实战配队确认纳入、无视频来源，列头与系列 csv 对齐）
 import_data = {}  # key -> {highlight}
 import_csv = COMBOS / 'combos_import.csv'
 if import_csv.exists():
-    with open(import_csv, encoding='utf-8') as f:
+    with open(import_csv, encoding='utf-8-sig') as f:  # 首列就是武将名：带 BOM 时整行都对不上
         for r in csv.DictReader(f):
             a = (r.get('武將1') or r.get('武将1') or '').strip()
             b = (r.get('武將2') or r.get('武将2') or '').strip()

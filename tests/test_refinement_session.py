@@ -212,6 +212,18 @@ def test_clear_curated_block_returns_to_pending_when_fields_missing(tmp_path: Pa
     assert session.saved_baseline["card_3_已精化"]["timing"] == "出牌阶段"  # 顶层字段未变，基线保留
 
 
+def test_clear_curated_block_counts_returned_block_in_progress_total(tmp_path: Path) -> None:
+    """退回待精化池的块计入进度分母：已处理 = 分母 − 剩余不会成负数（此前总览出现「已处理 -1 块」），
+    先前已处理的块也不会被倒扣。"""
+    session = RefinementSession(_curated_corpus(tmp_path))
+    assert session.total == 0
+
+    session.clear_curated_block(session.curated[0])
+
+    assert session.total == 1 and len(session.pending) == 1
+    assert session.total - len(session.pending) == 0  # 已处理 0 块
+
+
 def test_clear_curated_block_returns_to_normal_when_fields_complete(tmp_path: Path) -> None:
     root = tmp_path / "rag_corpus"
     _write(root / "卡牌RAG语料.json", [
