@@ -91,7 +91,7 @@ def apply_confirmed(confirmed: list[dict], doc_text: str) -> tuple[str, list[dic
 - 「操作」列每行一个「审阅」按钮（`setCellWidget`，双击行等同）→ 打开审阅窗口（见 3.2；2026-12-19 起原 `[查看] [确认]` 两按钮合并）；
 - 新增 `_proposal_summary_label`：`待确认 N · 已确认 N · 已驳回 N`；
 - 保存当前提案路径 `self._current_proposal_path`（对话框写回用）；
-- 页签内结果条 `_result_bar`：分诊 / 合入结束后留一条结论 + 至多一个「下一步」，直到下一次操作（见 3.5）；页签标题带「提案工作台（N）」（N = 待处理条数，`RuleDocPanel.refresh()` 回写）。
+- 页签内结果条 `_result_bar`：分诊 / 合入结束后留一条结论 + 至多一个「下一步」，直到下一次操作（见 3.5）；页签标题带「提案工作台（N）」（N = 待处理条数；待处理数一变即回写——`ProposalTab.pending_count_changed` → `RuleDocPanel._on_pending_changed`，已检查过时一并重算「下一步建议」，2026-12-22 起；此前只在 `RuleDocPanel.refresh()` 里写，分诊 / 审阅后不点「刷新状态」就一直是旧数字）。
 
 ### 3.2 审阅窗口（`ProposalItemConfirmDialog`，2026-12-19 重写）
 

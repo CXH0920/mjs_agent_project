@@ -850,6 +850,43 @@ def test_tab_title_carries_pending_count(tmp_path):
     assert panel._tabs.tabText(2) == "提案工作台（1）"
 
 
+def test_tab_title_and_next_step_follow_pending_changes_without_manual_refresh(tmp_path, monkeypatch):
+    """分诊完成、审阅落盘之后不点「刷新状态」：页签角标与下一步建议也跟着待处理数变——
+    此前标题只在 refresh() 里写，与左栏角标、下一步建议互相矛盾，审完全部待办后仍带旧数字。"""
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    root = _make_root(tmp_path)
+    _write_faq_doc(root)
+    panel = RuleDocPanel(root)
+    panel._checked = True  # 已检查过：操作栏显示的是下一步建议，而不是「尚未检查」的指引
+    tab = panel._proposal_tab
+    status = panel._action_bar.status_label
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda parent, message, tone=None: None)
+    # 审阅窗口一打开就点「驳回」：只决定当前这一条，不接着审下一条
+    monkeypatch.setattr(ProposalItemConfirmDialog, "exec", lambda self: (self._choose("rejected"), 1)[1])
+    _triage_proposal(root)  # 模拟分诊脚本完成落盘：2 条待处理（P-02、P-03）
+
+    def review_next_pending() -> None:
+        """审阅清单里下一条「待确认」的条目（展示顺序由类型定，已驳回的不会沉底）。"""
+        row = next(r for r in range(tab._table.rowCount()) if tab._table.item(r, 4).text() == "待确认")
+        tab._open_confirm_dialog(row)
+
+    panel._proposal_ids_before_generate = tab.proposal_ids()
+    panel._on_finished(0, None, panel._on_generate_done)
+
+    assert panel._tabs.tabText(2) == "提案工作台（2）"
+    assert "提案 2 条待确认" in status.text()
+
+    review_next_pending()
+    assert panel._tabs.tabText(2) == "提案工作台（1）"
+    review_next_pending()
+    assert panel._tabs.tabText(2) == "提案工作台"
+    assert "提案" not in status.text()
+    QApplication.processEvents()  # 审阅窗口载入条目时挂的延时回调当场消化，不留给后面的用例
+
+
 def test_legacy_proposal_hides_triage_summary(tmp_path):
     _app()
     root = _make_root(tmp_path)
@@ -1321,6 +1358,52 @@ def test_confirm_dialog_failed_item_cannot_be_approved_as_is(tmp_path, monkeypat
     assert warned == ["请先选择改判类型"] and dialog._status == ""
     dialog._choose("rejected")
     assert dialog.choice() == ("rejected", None)
+
+
+def test_rejecting_failed_item_at_placeholder_keeps_its_type(monkeypatch) -> None:
+    """判定失败条目停在占位项上直接驳回：回调拿到的改判类型是条目原类型，不是占位项的空串——
+    此前 ("", 目标) 被写回，条目类型清成空串、提案单的分诊结论失真。"""
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    decisions: list = []
+
+    def on_decide(status, edited, reclassified):
+        decisions.append((status, reclassified))
+        return None
+
+    dialog = ProposalItemConfirmDialog(
+        {"id": "P-01", "type": "triage_failed", "target": "-", "suggested_text": ""}, on_decide=on_decide)
+    assert dialog._type_combo.currentData() == ""  # 判定失败不在可选类型里：停在占位项
+
+    dialog._choose("rejected")
+
+    assert decisions == [("rejected", ("triage_failed", "-"))]
+    assert dialog.reclassified() is None  # 类型和目标都没有变
+
+
+def test_rejecting_failed_item_through_review_keeps_type_in_json(tmp_path, monkeypatch) -> None:
+    """经提案工作台的审阅落盘：判定失败条目驳回后类型仍是判定失败，表格「类型」列不空白。"""
+    from src.ui.maintenance.rule_doc.proposal_confirm_dialog import ProposalItemConfirmDialog
+
+    _app()
+    root = _make_root(tmp_path)
+    path = root / "docs" / "archive" / "proposals" / "CP-2026-12-17-01.json"
+    _write_proposal(root, "CP-2026-12-17-01", [
+        {"id": "P-01", "type": "triage_failed", "target": "-", "suggested_text": "", "status": "pending"}])
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+    assert tab._table.item(0, 1).text() == "判定失败"
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.proposal_tab.show_toast",
+                        lambda parent, message, tone=None: None)
+    monkeypatch.setattr(ProposalItemConfirmDialog, "exec", lambda self: (self._choose("rejected"), 1)[1])
+
+    tab._open_confirm_dialog(0)
+
+    item = json.loads(Path(path).read_text(encoding="utf-8"))["items"][0]
+    assert (item["status"], item["type"]) == ("rejected", "triage_failed")
+    assert tab._table.item(0, 1).text() == "判定失败"
+    QApplication.processEvents()  # 审阅窗口载入条目时挂的延时回调当场消化，不留给后面的用例
 
 
 def test_review_dialog_evidence_tab_and_default_page(tmp_path):

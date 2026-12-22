@@ -68,6 +68,7 @@ class ProposalTab(QWidget):
     generate_requested = Signal()  # 请求宿主执行 propose_rule_changes.py
     apply_requested = Signal(str)  # 请求宿主执行 apply_rule_proposal.py（提案路径）
     next_step_requested = Signal(str)  # 结果条「下一步」意图键（见 rule_doc/script_feedback）
+    pending_count_changed = Signal(int)  # 待处理条数变化（宿主据此同步页签角标与下一步建议）
 
     def __init__(self, root: Path, parent=None):
         super().__init__(parent)
@@ -147,6 +148,7 @@ class ProposalTab(QWidget):
         # 无需动母本的判定记录不是待办：计入会让平静周永远显示"提案 N 条待确认"
         # （待处理数由 list_proposals 按条目计数，标签与这里的合计同口径）
         self._proposal_pending = sum(p["pending"] for p in proposals)
+        self.pending_count_changed.emit(self._proposal_pending)
         # 按路径恢复选中：标签里的「已确认 / 待处理」计数会随审阅变化，
         # 按整串标签 findText 必然落空（下拉会静默跳回第 0 项，与详情表错位）
         current = self._combo.currentData()

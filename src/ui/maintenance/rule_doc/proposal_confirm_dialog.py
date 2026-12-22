@@ -283,6 +283,11 @@ class ProposalItemConfirmDialog(QDialog):
             if problem:
                 QMessageBox.warning(self, "校验失败", problem)
                 return
+        if reclassified and not reclassified[0]:
+            # 判定失败条目停在占位项上直接驳回（通过已被上面的校验拦下）：占位项不是类型，按条目
+            # 原类型写回——否则 ("", 目标) 被当作改判结果落盘，条目类型清成空串
+            self._type = str(self._item.get("type", ""))
+            reclassified = (self._type, self._target)
         original = (self._item.get("edited_text") or self._item.get("suggested_text") or "").strip()
         # 合入文本有改动才记 edited_text；「无需动母本」条目的文本框没有文档语义，不记
         edited = text if (

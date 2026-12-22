@@ -735,8 +735,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 结局判定与结果文案本体在 maintenance_task_state / script_feedback；
     # 393 → 392：需留意的结论行统一为「⚠ + 原因」（不再拼「执行完成：」前缀），文案对齐需求 5.1
     # 392 → 402：脚本崩溃的退出码是 1，与「无基线」「检测到差异」等业务码撞码——按输出里的
-    # 崩溃标记行识别并按失败收尾；哨兵说明改为按码取（合入 4/5、应用差异 3 同为「已写入但需留意」）
-    "ui/maintenance/rule_doc_panel.py": 402,
+    # 崩溃标记行识别并按失败收尾；哨兵说明改为按码取（合入 4/5、应用差异 3 同为「已写入但需留意」）；
+    # 402 → 407：提案工作台的待处理数一变就同步页签角标与下一步建议（ProposalTab.pending_count_changed
+    # → _on_pending_changed）——此前标题只在 refresh() 里写，分诊 / 审阅后不点「刷新状态」就一直是旧数字
+    "ui/maintenance/rule_doc_panel.py": 407,
     # 953 → 781：清单/编辑构建与纯渲染拆入 refinement_list_pane / refinement_editor_pane
     # （审计 G4 切片 4.3；字段 34 → 12，方法数经 property 桥说明见 CLASS_BUDGETS 注释）
     # 790 → 806：构造加 focus_query 参数与 _apply_focus_query 定位（P1-1 审计

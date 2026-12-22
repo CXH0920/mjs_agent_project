@@ -126,6 +126,7 @@ class RuleDocPanel(QWidget):
         self._proposal_tab.generate_requested.connect(self._generate_proposal)
         self._proposal_tab.apply_requested.connect(self._apply_proposal)
         self._proposal_tab.next_step_requested.connect(self._on_next_step)
+        self._proposal_tab.pending_count_changed.connect(self._on_pending_changed)
         self._tabs.addTab(self._proposal_tab, "提案工作台")
         self._pending_tab = PendingTab(self._root, self)
         self._pending_tab.proposal_created.connect(self._proposal_tab.refresh_proposals)  # 疑难转提案后刷新清单
@@ -140,9 +141,6 @@ class RuleDocPanel(QWidget):
         self._proposal_tab.refresh_proposals()
         self._pending_tab.refresh()
         self._proposal_tab.load_detail()
-        # 页签角标：提案工作台（待处理条数）——不必进页签也知道还有多少没审
-        pending = self._proposal_tab.pending_count
-        self._tabs.setTabText(2, f"提案工作台（{pending}）" if pending else "提案工作台")
         if not self._checked:
             # A2：打开页面尚未检查时给出明确的第一步指引
             self._action_bar.set_status("尚未检查，点击「刷新状态」开始检查文档", TONE_INFO)
@@ -213,6 +211,13 @@ class RuleDocPanel(QWidget):
         # 结果条先落：随后的 refresh_diffs 会清空输出缓冲，条数要从本次输出取
         self._diff_tab.show_result(apply_json_result(self._last_exit_code, self._last_output()))
         self.refresh_diffs()
+
+    def _on_pending_changed(self, pending: int) -> None:
+        # 待处理数一变就同步页签角标与下一步建议（分诊 / 合入 / 审阅都经 refresh_proposals 到这里）：
+        # 此前标题只在 refresh() 里写，不点「刷新状态」就一直是旧数字；没检查过时保留「尚未检查」的指引
+        self._tabs.setTabText(2, f"提案工作台（{pending}）" if pending else "提案工作台")
+        if self._checked:
+            self._action_bar.set_status(*self._compose_next_step(self._diff_tab.diffs))
 
     def _on_generate_done(self) -> None:
         self._proposal_tab.show_result(
