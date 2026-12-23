@@ -767,7 +767,10 @@ FILE_LINE_BUDGETS: dict[str, int] = {
     # 1003 → 1010：corpus_written 信号（四条写盘路径各发一次——宿主据此回写实例的修改时间
     # 快照，精化页自己保存后再次打开不再被重建；方法数不变）；
     # 1010 → 1015：「保存全部」当前块所在文件写失败时保留脏标记与当前块（此前照常清掉，编辑无声丢失）
-    "ui/maintenance/index_refinement_dialog.py": 1015,
+    # 1015 → 1029：批量 LLM 建议失败可定位——失败块的行状态记「建议失败」、批量行加
+    # 「重试失败项（N）」（_suggest_all 增 blocks 参数，复用同一条启动链），失败汇总由模态框
+    # 改为提示条并补全部成功的汇总（方法数不变：重试按钮经 _list_pane 直连，不加 property 桥）
+    "ui/maintenance/index_refinement_dialog.py": 1029,
     # 911 → 492：两刀绞杀——4.6a 名称证据解析与页面消歧出仓 name_resolution.py，
     # 4.6b 批量画布三函数出仓 batch_canvas.py（审计 G3）
     # 492 → 498：B1 修复批——team 徽记归一化失败后的主/复核引擎链式单条重试

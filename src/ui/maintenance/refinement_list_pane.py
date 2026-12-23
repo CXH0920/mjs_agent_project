@@ -133,6 +133,11 @@ class RefinementListPane(QFrame):
         self.suggest_all_button = QPushButton("LLM 建议（全部）")
         set_ui_role(self.suggest_all_button, ROLE_SECONDARY)
         batch_layout.addWidget(self.suggest_all_button)
+        # 只在清单里有建议失败的块时出现（显隐由对话框按会话状态控制）
+        self.retry_failed_button = QPushButton("重试失败项")
+        set_ui_role(self.retry_failed_button, ROLE_SECONDARY)
+        self.retry_failed_button.setVisible(False)
+        batch_layout.addWidget(self.retry_failed_button)
         self.save_all_button = QPushButton("保存全部")
         batch_layout.addWidget(self.save_all_button)
         batch_layout.addStretch(1)

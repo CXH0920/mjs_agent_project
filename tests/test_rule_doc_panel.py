@@ -341,6 +341,66 @@ def test_collect_confirmed_rows_rejects_invalid(monkeypatch, tmp_path):
     assert len(warned) == 2
 
 
+def test_collect_confirmed_rows_reports_all_errors(tmp_path, monkeypatch):
+    """多行确认值出错：一次报全并定位到第一条出错行（此前只报第一条，行号还是表格序号）。"""
+    _app()
+    root = _make_root(tmp_path)
+    _write_sync_report(root)
+    panel = RuleDocPanel(root)
+    panel._on_sync_done()
+    tab = panel._diff_tab
+    tab._table.cellWidget(1, 0).setChecked(True)
+    tab._table.item(0, 5).setText("")
+    tab._table.item(1, 5).setText("出牌阶段 130")
+    tab._kind_filter.setCurrentIndex(1)  # 仅全自动：出错的候选行此刻被藏着
+    warned = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.diff_tab.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a))
+
+    assert tab._collect_confirmed_rows() is None
+
+    assert len(warned) == 1
+    # 行号是文档行号（与表格「行号」列一致），不是表格序号
+    assert "第 30 行：确认值为空" in warned[0][2]
+    assert "第 159 行：确认值不是完整表格行" in warned[0][2]
+    assert tab._kind_filter.currentIndex() == 0   # 出错行不再被筛掉
+    assert not tab._table.isRowHidden(1)
+    assert tab._table.selectionModel().selectedRows()[0].row() == 0   # 第一条出错行被选中
+
+
+def test_diff_kind_filter_hides_rows_without_changing_checks(tmp_path):
+    """类型筛选只藏行：勾选与「应用」仍按整表计；全选 / 全不选只动看得见、可勾选的行。"""
+    _app()
+    root = _make_root(tmp_path)
+    _write_sync_report(root)
+    panel = RuleDocPanel(root)
+    panel._on_sync_done()
+    tab = panel._diff_tab
+
+    def states():
+        return [tab._table.cellWidget(row, 0).isChecked() for row in range(3)]
+
+    tab._kind_filter.setCurrentIndex(2)  # 仅候选
+    assert [tab._table.isRowHidden(row) for row in range(3)] == [True, False, True]
+    assert "已勾选 1 项可应用" in tab._summary_label.text()  # 被藏起来的全自动行仍计入
+    tab._select_all_button.click()
+    assert states() == [True, True, False]
+    tab._deselect_all_button.click()
+    assert states() == [True, False, False]   # 藏起来的行不动
+    tab._kind_filter.setCurrentIndex(3)  # 仅校验点：看得见的行都不可勾选
+    assert not tab._select_all_button.isEnabled() and not tab._deselect_all_button.isEnabled()
+    tab._kind_filter.setCurrentIndex(0)
+    tab._select_all_button.click()
+    assert states() == [True, True, False]   # 校验点不参与
+    assert tab._apply_button.text() == "应用已确认差异（2）"
+    tab._deselect_all_button.click()
+    assert states() == [False, False, False]
+    assert not tab._apply_button.isEnabled()
+    tab._kind_filter.setCurrentIndex(1)  # 仅全自动
+    tab.apply_diff_result()              # 刷新整表重建后筛选仍在
+    assert [tab._table.isRowHidden(row) for row in range(3)] == [False, True, True]
+
+
 # ---------------------------------------------------------------------------
 # B3：提案确认工作台
 # ---------------------------------------------------------------------------
@@ -488,6 +548,46 @@ def test_diff_detail_checkpoint(tmp_path):
             "message": "每种牌限1次处数：文档 5 vs 数据 6"}
     dialog = DiffDetailDialog(root, diff)
     assert "无自动建议值" in dialog._diff_browser.toPlainText()
+    assert "打开文档" in dialog._diff_browser.toPlainText()
+    dialog.close()
+
+
+def test_diff_detail_open_doc_uses_system_default(tmp_path, monkeypatch):
+    """详情弹窗「打开文档」：交给系统默认程序打开规则母本；文档不存在时按钮置灰。"""
+    _app()
+    root = _make_root(tmp_path)
+    from src.ui.maintenance.rule_doc.diff_tab import DiffDetailDialog
+    diff = {"section": "3.5", "line_no": 0, "kind": "checkpoint", "old": "x", "new": None,
+            "message": "m"}
+    dialog = DiffDetailDialog(root, diff)
+    opened = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.diff_tab.QDesktopServices.openUrl",
+                        lambda url: opened.append(url.toLocalFile()) or True)
+    assert dialog._open_doc_button.isEnabled()
+    dialog._open_doc_button.click()
+    assert [Path(p) for p in opened] == [root / "docs" / "元规则整理-完整版.md"]
+    dialog.close()
+
+    missing = DiffDetailDialog(tmp_path / "nowhere", diff)
+    assert not missing._open_doc_button.isEnabled()
+    missing.close()
+
+
+def test_diff_detail_open_doc_without_association_shows_path(tmp_path, monkeypatch):
+    """系统没给 .md 关联程序：提示里给出文档路径，由用户自行用编辑器打开。"""
+    _app()
+    root = _make_root(tmp_path)
+    from src.ui.maintenance.rule_doc.diff_tab import DiffDetailDialog
+    diff = {"section": "3.5", "line_no": 0, "kind": "checkpoint", "old": "x", "new": None,
+            "message": "m"}
+    dialog = DiffDetailDialog(root, diff)
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.diff_tab.QDesktopServices.openUrl",
+                        lambda url: False)
+    shown = []
+    monkeypatch.setattr("src.ui.maintenance.rule_doc.diff_tab.QMessageBox.information",
+                        lambda *a, **k: shown.append(a[2]))
+    dialog._open_doc_button.click()
+    assert len(shown) == 1 and str(root / "docs" / "元规则整理-完整版.md") in shown[0]
     dialog.close()
 
 
@@ -642,66 +742,66 @@ def test_failure_codes_still_invoke_callback(tmp_path):
     assert called == [True]
 
 
-def test_refresh_all_cancel_keeps_edits(tmp_path, monkeypatch):
-    """刷新前检测未应用的勾选/确认值编辑；答「否」不启动刷新。"""
-    from PySide6.QtWidgets import QMessageBox
-
-    _app()
-    root = _make_root(tmp_path)
-    _write_sync_report(root)
-    panel = RuleDocPanel(root)
-    panel._on_sync_done()
-    # 宽检测两种偏离：手动勾选候选行（未改值）+ 修改确认值
-    panel._diff_tab._table.cellWidget(1, 0).setChecked(True)
-    panel._diff_tab._table.item(0, 5).setText("| 武将数 | 200 |")
-    asked = []
-    monkeypatch.setattr(
-        "src.ui.maintenance.rule_doc_panel.QMessageBox.question",
-        lambda *a, **k: (asked.append(a), QMessageBox.StandardButton.No)[1])
-    started = []
-    monkeypatch.setattr(panel, "refresh_audit", lambda: started.append(True))
-    panel.refresh_all()
-    assert asked and "2 处" in asked[0][2]
-    assert not started
-    assert panel._pending_sync is False  # 取消时串行链未启动
-
-
-def test_refresh_all_confirm_proceeds(tmp_path, monkeypatch):
-    """有未应用编辑但用户确认刷新：照常启动 audit。"""
-    from PySide6.QtWidgets import QMessageBox
-
+def test_refresh_all_starts_without_discard_confirm(tmp_path, monkeypatch):
+    """带着未应用的勾选/确认值直接刷新：不再弹「刷新后将被丢弃」的确认（编辑由差异表按行身份保留）。"""
     _app()
     root = _make_root(tmp_path)
     _write_sync_report(root)
     panel = RuleDocPanel(root)
     panel._on_sync_done()
     panel._diff_tab._table.item(0, 5).setText("| 武将数 | 200 |")
-    monkeypatch.setattr(
-        "src.ui.maintenance.rule_doc_panel.QMessageBox.question",
-        lambda *a, **k: QMessageBox.StandardButton.Yes)
-    started = []
-    monkeypatch.setattr(panel, "refresh_audit", lambda: started.append(True))
-    panel.refresh_all()
-    assert started == [True]
-    assert panel._pending_sync is True
-
-
-def test_refresh_all_without_edits_skips_confirm(tmp_path, monkeypatch):
-    """差异表全为默认状态时刷新不弹确认。"""
-    _app()
-    root = _make_root(tmp_path)
-    _write_sync_report(root)
-    panel = RuleDocPanel(root)
-    panel._on_sync_done()
     asked = []
-    monkeypatch.setattr(
-        "src.ui.maintenance.rule_doc_panel.QMessageBox.question",
-        lambda *a, **k: asked.append(a))
+    monkeypatch.setattr("src.ui.maintenance.rule_doc_panel.QMessageBox.question",
+                        lambda *a, **k: asked.append(a))
     started = []
     monkeypatch.setattr(panel, "refresh_audit", lambda: started.append(True))
     panel.refresh_all()
     assert not asked
     assert started == [True]
+    assert panel._pending_sync is True
+
+
+def test_diff_rerender_keeps_user_edits(tmp_path):
+    """刷新后差异表整表重建：勾选与改过的确认值按行身份还原（此前点「刷新状态」即全丢）。"""
+    _app()
+    root = _make_root(tmp_path)
+    _write_sync_report(root)
+    panel = RuleDocPanel(root)
+    panel._on_sync_done()
+    tab = panel._diff_tab
+    tab._table.cellWidget(0, 0).setChecked(False)           # 取消全自动行
+    tab._table.cellWidget(1, 0).setChecked(True)            # 勾选候选行
+    tab._table.item(0, 5).setText("| 武将数 | 200 |")    # 改确认值
+
+    tab.apply_diff_result()
+
+    assert not tab._table.cellWidget(0, 0).isChecked()
+    assert tab._table.item(0, 5).text() == "| 武将数 | 200 |"
+    assert tab._table.cellWidget(1, 0).isChecked()
+
+
+def test_diff_rerender_follows_new_suggestion_for_untouched_value(tmp_path):
+    """没改过的确认值不算用户输入：建议值变了就跟新建议走；文档行快照变了的差异按新行给默认值。"""
+    _app()
+    root = _make_root(tmp_path)
+    _write_sync_report(root)
+    panel = RuleDocPanel(root)
+    panel._on_sync_done()
+    tab = panel._diff_tab
+    tab._table.cellWidget(0, 0).setChecked(False)   # 全自动行：稍后让它的文档快照（old）变化
+    tab._table.cellWidget(1, 0).setChecked(True)    # 候选行：勾选但没改确认值
+    from src.business.rag import rule_doc_service as rds
+    report = rds.sync_json_path(root)
+    data = json.loads(report.read_text(encoding="utf-8"))
+    data[0]["old"] = "| 武将数 | 170 |"   # 文档那一行已被改写
+    data[1]["new"] = "| 出牌阶段 | 131 |"  # 数据源更新，建议值变了
+    report.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    tab.apply_diff_result()
+
+    assert tab._table.cellWidget(0, 0).isChecked()   # 对不上的旧编辑不还原，回默认
+    assert tab._table.cellWidget(1, 0).isChecked()
+    assert tab._table.item(1, 5).text() == "| 出牌阶段 | 131 |"   # 跟新建议，而不是旧建议
 
 
 def test_confirm_dialog_rejects_empty_approved_text(monkeypatch):

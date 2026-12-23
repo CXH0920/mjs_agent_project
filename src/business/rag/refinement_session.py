@@ -27,7 +27,8 @@ class RefinementSession:
     """一次索引精化工作台会话的清单状态与持久化。
 
     行状态取值：pending 未处理 / suggested 已建议 / modified 已修改 /
-    refined 已精化 / generated 已生成 / stale 待复核（精化早于官方调整）；
+    refined 已精化 / generated 已生成 / stale 待复核（精化早于官方调整）/
+    failed 建议失败（批量建议没出结果，待重试或人工填写）；
     文案与颜色映射归 UI 层。
     """
 
@@ -155,6 +156,14 @@ class RefinementSession:
                     for field in fields_for(block.kind)}
         self._llm_baseline[block.block_id] = baseline
         self._row_states[block.block_id] = "suggested"
+
+    def note_failed(self, block: PendingBlock) -> None:
+        """批量建议没出结果的块：行状态置 failed（清单标出，「重试失败项」据此取回）。"""
+        self._row_states[block.block_id] = "failed"
+
+    def failed_blocks(self) -> list[PendingBlock]:
+        """建议失败、仍在待精化池的块（按清单顺序）。"""
+        return [b for b in self._pending if self._row_states.get(b.block_id) == "failed"]
 
     def record_llm_baseline(self, block_id: str, baseline: dict[str, str]) -> None:
         """单块建议回填编辑器时同步基线（不改行状态）。"""

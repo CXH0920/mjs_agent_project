@@ -146,19 +146,10 @@ class RuleDocPanel(QWidget):
             self._action_bar.set_status("尚未检查，点击「刷新状态」开始检查文档", TONE_INFO)
 
     def refresh_all(self) -> None:
-        """串行刷新：先 audit，完成后 sync（避免并发 QProcess 冲突）。"""
-        pending = self._diff_tab.unsaved_edit_count()
-        if pending:
-            # 勾选与「确认值」都是用户输入，audit+sync 完成后差异表整表重建会
-            # 丢弃；刷新前必须确认（与编辑器类控件的脏确认同等保护）
-            answer = QMessageBox.question(
-                self, "未应用的差异编辑",
-                "检测到 %d 处未应用的勾选/确认值修改，刷新后将被丢弃。仍要刷新？" % pending,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
+        """串行刷新：先 audit，完成后 sync（避免并发 QProcess 冲突）。
+
+        差异表里未应用的勾选/确认值由 DiffTab.apply_diff_result 按行身份保留，刷新不再丢弃。
+        """
         self._pending_sync = True
         self.refresh_audit()
 

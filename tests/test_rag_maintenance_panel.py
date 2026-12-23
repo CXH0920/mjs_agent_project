@@ -1082,6 +1082,20 @@ def test_source_panel_rebuild_button_follows_corpus_state(tmp_path: Path, monkey
     panel.close()
 
 
+def test_busy_state_resets_nav_row_cursor(tmp_path: Path) -> None:
+    """任务期间左栏整体禁用：行名已由样式置灰，行上的手形光标须换回箭头，任务结束恢复。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    item = panel._workspace.nav._items["武将分类"]
+    assert item.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    panel._set_busy(True)
+    assert not item.isEnabled()
+    assert item.cursor().shape() == Qt.CursorShape.ArrowCursor
+    panel._set_busy(False)
+    assert item.cursor().shape() == Qt.CursorShape.PointingHandCursor
+    panel.close()
+
+
 # ---------------------------------------------------------------
 # 长任务反馈：进度 / 取消 / 结局（maintenance_task_state 接线）
 # ---------------------------------------------------------------

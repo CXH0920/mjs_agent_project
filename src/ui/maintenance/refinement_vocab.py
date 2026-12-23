@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Mapping
 
-from src.ui.shared.style import MUTED_TEXT, PRIMARY, SUCCESS, TONE_INFO, TONE_NEUTRAL, TONE_SUCCESS, WARNING
+from src.ui.shared.style import DANGER, MUTED_TEXT, PRIMARY, SUCCESS, TONE_INFO, TONE_NEUTRAL, TONE_SUCCESS, WARNING
 
 FIELD_LABELS = {
     "timing": "时机",
@@ -38,9 +38,10 @@ FIELD_STATE_TONES = {"empty": TONE_NEUTRAL, "llm": TONE_INFO, "saved": TONE_SUCC
 
 # 清单行状态
 ROW_STATE_TEXT = {"pending": "○ 未处理", "suggested": "◉ 已建议", "modified": "✎ 已修改",
-                  "refined": "✓ 已精化", "generated": "○ 已生成", "stale": "⚠ 待复核"}
+                  "refined": "✓ 已精化", "generated": "○ 已生成", "stale": "⚠ 待复核",
+                  "failed": "✕ 建议失败"}
 ROW_STATE_COLOR = {"pending": MUTED_TEXT, "suggested": PRIMARY, "modified": SUCCESS,
-                   "refined": SUCCESS, "generated": MUTED_TEXT, "stale": WARNING}
+                   "refined": SUCCESS, "generated": MUTED_TEXT, "stale": WARNING, "failed": DANGER}
 
 # 时效复核：命中级别 → 展示词（skill=公告点名该技能的确证；hero=公告未注明技能的存疑）
 REVIEW_LEVEL_LABELS = (("skill", "确证"), ("hero", "存疑"), ("card", "卡牌"))

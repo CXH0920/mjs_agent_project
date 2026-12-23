@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -85,6 +85,13 @@ class _NavItem(QFrame):
         self.rebuild_button.setVisible(False)
         layout.addWidget(self.rebuild_button)
         self.set_status("—")
+
+    def changeEvent(self, event) -> None:  # noqa: N802 — Qt 命名
+        # 左栏随维护任务整体禁用时子行同收 EnabledChange：行名已置灰（样式表），手形光标却仍像可点
+        if event.type() == QEvent.Type.EnabledChange:
+            self.setCursor(Qt.CursorShape.PointingHandCursor if self.isEnabled()
+                           else Qt.CursorShape.ArrowCursor)
+        super().changeEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         # 只读语料与维护对象共用整行点击；子控件（↻ 按钮）自行消费点击不触发行切换

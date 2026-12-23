@@ -198,6 +198,22 @@ def test_skip_block_drops_state_and_counts(tmp_path: Path) -> None:
     assert session.skipped_count == 1
 
 
+def test_failed_blocks_track_suggestion_failures(tmp_path: Path) -> None:
+    """建议失败的块留在待精化池并记行状态 failed；重试成功、跳过后都不再算失败块。"""
+    session = RefinementSession(_corpus(tmp_path))
+    card, hero = session.pending
+    assert session.failed_blocks() == []
+
+    session.note_failed(card)
+    session.note_failed(hero)
+    session.skip_block(hero)
+
+    assert session.failed_blocks() == [card]   # 已跳过的块不再以失败名义出现
+    session.note_suggested(card, _update())    # 重试成功
+    assert session.failed_blocks() == []
+    assert session.row_states["card_1_测试牌"] == "suggested"
+
+
 def test_clear_curated_block_returns_to_pending_when_fields_missing(tmp_path: Path) -> None:
     session = RefinementSession(_curated_corpus(tmp_path))
     block = session.curated[0]

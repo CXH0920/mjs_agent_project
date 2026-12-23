@@ -58,6 +58,7 @@ from src.ui.shared.style import (
     TONE_INFO,
     TONE_NEUTRAL,
     TONE_SUCCESS,
+    TONE_WARNING,
     set_style_property,
     set_tone,
     set_ui_role,
@@ -210,7 +211,9 @@ class IndexRefinementDialog(QDialog):
 
         self._list_pane.table.currentCellChanged.connect(lambda *_: self._on_table_selected())
         self._list_pane.filter_changed.connect(self._refresh_table)
-        self._list_pane.suggest_all_button.clicked.connect(self._suggest_all)
+        self._list_pane.suggest_all_button.clicked.connect(lambda _=False: self._suggest_all())
+        self._list_pane.retry_failed_button.clicked.connect(
+            lambda _=False: self._suggest_all(self._session.failed_blocks()))
         self._list_pane.save_all_button.clicked.connect(self._save_all)
         self._editor_pane.field_edited.connect(self._on_field_edited)
         self._editor_pane.suggest_one_button.clicked.connect(self._suggest_current)
@@ -619,7 +622,7 @@ class IndexRefinementDialog(QDialog):
     def _update_overview_buttons(self) -> None:
         """按范围与后台任务态刷新按钮显隐/可用。"""
         # 按钮按模式显隐（隐藏而非禁用，避免灰按钮堆积）：
-        # - 批量行（LLM 全部/保存全部）仅待精化模式
+        # - 批量行（LLM 全部/重试失败项/保存全部）仅待精化模式
         # - 跳过仅待精化模式；取消精化仅已精化/全部模式（且当前块有 curated）
         # - 保存当前/LLM 建议（当前）所有模式可用，未选中条目时禁用
         # 批量建议运行期间，会改动清单归属的操作（跳过/保存/保存全部）一律禁用：
@@ -646,6 +649,11 @@ class IndexRefinementDialog(QDialog):
             is_pending and bool(self._pending) and not batch_running)
         self._save_all_button.setEnabled(
             is_pending and bool(self._pending) and not batch_running)
+        # 「重试失败项」只在清单里有建议失败的块时出现（批量建议逐块失败由 _on_suggest_result 记账）
+        failed = self._session.failed_blocks()
+        self._list_pane.retry_failed_button.setVisible(bool(failed))
+        self._list_pane.retry_failed_button.setText(f"重试失败项（{len(failed)}）")
+        self._list_pane.retry_failed_button.setEnabled(not batch_running)
         # 待复核范围：「下一条待复核」仅在有剩余时出现；「确认仍有效」只对仍待复核、且编辑器
         # 无未保存内容（无人工修改、未填入 LLM 建议）的当前块出现——有内容待落盘时走
         # 「保存当前」，保存本身即刷新精化日期
@@ -701,13 +709,15 @@ class IndexRefinementDialog(QDialog):
         # finished/取消两路径都经 _update_overview 到此恢复
         self._update_overview()
 
-    def _suggest_all(self) -> None:
+    def _suggest_all(self, blocks: list[PendingBlock] | None = None) -> None:
         """批量生成建议：LLM 调用放后台线程，窗口不冻结；覆盖全部块（含当前选中）。
 
+        blocks 省略时覆盖全部待精化块；「重试失败项」传入上次失败的块，只跑这些。
         测试通过注入同步替身替换 SuggestWorker，start() 内联产出结果并直接发
         信号，与本方法共用同一条状态链。
         """
-        if self._controller.is_running or not self._pending or self._scope != "pending":
+        blocks = self._pending if blocks is None else blocks
+        if self._controller.is_running or not blocks or self._scope != "pending":
             return
         if self._dirty and self._current is not None:
             if not self._confirm_discard():
@@ -715,16 +725,17 @@ class IndexRefinementDialog(QDialog):
         generator = self._generator()
         if generator is None:
             return
-        logger.info("批量建议启动：%d 块", len(self._pending))
+        logger.info("批量建议启动：%d 块", len(blocks))
         self._suggest_one_button.setEnabled(False)
         self._suggest_all_button.setEnabled(False)
+        self._list_pane.retry_failed_button.setEnabled(False)
         # 进度小窗先建后启动：同步替身在 start() 内跑完全程并经
         # _on_suggest_finished 关闭小窗（置 None），身份比对防已关闭的窗复活
-        total = len(self._pending)
+        total = len(blocks)
         progress = SuggestProgressDialog(total, self)
         progress.cancelled.connect(self._cancel_suggest)
         self._suggest_progress_dialog = progress
-        self._controller.start(self._pending, generator)
+        self._controller.start(blocks, generator)
         if self._suggest_progress_dialog is progress:
             progress.update_progress(0, total, 0, None)
             progress.show()
@@ -764,13 +775,17 @@ class IndexRefinementDialog(QDialog):
             QMessageBox.warning(
                 self, "建议失败",
                 f"无法为「{block.label}」生成建议（API 失败或解析失败），请重试或人工填写。")
+        else:
+            # 批量失败不逐块弹窗：清单行标「建议失败」，结束后的提示条给出重试入口
+            self._session.note_failed(block)
+            self._refresh_row_state(block)
         self._update_overview()
 
     def _on_suggest_finished(self, is_single: bool) -> None:
         # finished 仅在正常结束时发出（取消路径由 cancel_and_shutdown 复位 _running，
         # 不发 finished）；按钮恢复统一走 _update_overview：手写条件曾与按钮区不一致，
         # "已精化/全部"范围下 _pending 为空时单块建议按钮被永久禁用
-        # 小窗随任务结束关闭，结果反馈交给 _finish_suggest_all 汇总弹窗，不重复
+        # 小窗随任务结束关闭，结果反馈交给 _finish_suggest_all 的提示条，不重复
         self._close_suggest_progress()
         if not is_single:
             self._finish_suggest_all()
@@ -810,15 +825,14 @@ class IndexRefinementDialog(QDialog):
                   if self._session.is_pending(block.block_id)]
         total = self._controller.total
         if failed:
-            names = "、".join(block.label for block in failed[:8])
             logger.warning("批量建议完成：成功 %d 块，失败 %d 块",
                            total - len(failed), len(failed))
-            QMessageBox.warning(
-                self, "建议生成完成（部分失败）",
-                f"成功 {total - len(failed)} 块，"
-                f"失败 {len(failed)} 块：{names}，可重试或人工填写。")
+            # 提示条而非模态框：失败块已在清单标出，不用对着弹窗里的名字逐个找
+            show_toast(self, f"建议完成：成功 {total - len(failed)} 块，失败 {len(failed)} 块"
+                             "（清单中标「建议失败」，可点「重试失败项」）", tone=TONE_WARNING, duration=4000)
         else:
             logger.info("批量建议完成：%d 块全部成功", total)
+            show_toast(self, f"已为 {total} 块生成建议", duration=4000)
 
     # ---------------------------------------------------------------
     # 保存 / 跳过 / 取消精化

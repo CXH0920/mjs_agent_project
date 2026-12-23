@@ -597,6 +597,22 @@ QPushButton[uiRole="danger"]:hover, QToolButton[uiRole="danger"]:hover {{
     background-color: {DANGER_HOVER};
     border-color: {DANGER_HOVER};
 }}
+/* 角色按钮的禁用态：角色规则写在前面的基础 :disabled 之后、优先级又更高，带 uiRole 的
+   按钮置灰后仍按角色配色渲染，与可用态无从区分。实心角色沿用基础禁用态的三项配色；
+   文字按钮保持无边框，只把文字调淡。须排在各角色的 :hover / :pressed / :checked 之后
+   （优先级相同、后写的生效），置灰后不被这些状态的规则盖回角色配色 */
+QPushButton[uiRole="primary"]:disabled, QToolButton[uiRole="primary"]:disabled,
+QPushButton[uiRole="secondary"]:disabled, QToolButton[uiRole="secondary"]:disabled,
+QPushButton[uiRole="danger"]:disabled, QToolButton[uiRole="danger"]:disabled {{
+    background-color: {SUBTLE_SURFACE};
+    color: {BORDER_STRONG};
+    border-color: {BORDER};
+}}
+QPushButton[uiRole="ghost"]:disabled, QToolButton[uiRole="ghost"]:disabled {{
+    background-color: transparent;
+    border-color: transparent;
+    color: {BORDER_STRONG};
+}}
 
 QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     min-height: {CONTROL_HEIGHT_COMPACT}px;
@@ -1249,6 +1265,13 @@ QLabel#maintenanceItemName {{
 QFrame#maintenanceNavItem[selected="true"] QLabel#maintenanceItemName {{
     color: {PRIMARY};
     font-weight: bold;
+}}
+/* 左栏随维护任务整体禁用时行名置灰（选中行的主色与加粗一并让位）；状态点与状态词保留
+   色调——任务期间仍要靠它们看各项语料状态。按行名自身的 :disabled 匹配：父级整体禁用时
+   子控件同收启用状态变化，配色随之刷新。须排在选中行规则之后（优先级相同、后写的生效） */
+QFrame#maintenanceNavItem QLabel#maintenanceItemName:disabled {{
+    color: {MUTED_TEXT};
+    font-weight: normal;
 }}
 QLabel#maintenanceStatusDot {{
     min-width: 8px;

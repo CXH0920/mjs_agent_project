@@ -709,6 +709,67 @@ def test_suggest_result_dropped_for_skipped_block(tmp_path: Path, monkeypatch) -
     dialog.close()
 
 
+def test_suggest_all_failure_is_marked_and_retryable(tmp_path: Path, monkeypatch) -> None:
+    """批量建议部分失败：不弹模态框，失败行标「建议失败」、批量行出「重试失败项（N）」；
+    重试只跑失败的块，成功后入口消失。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    _fake_generator(monkeypatch)
+    failed_block = dialog._pending[1]
+    monkeypatch.setattr(sc_module, "suggest_one", lambda block, gen: None if block is failed_block else
+                        RefinementUpdate(timing=["出牌阶段"], trigger_condition=[], method="llm"))
+    warnings: list = []
+    monkeypatch.setattr(dialog_module.QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
+    toasts: list[tuple] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda *a, **k: toasts.append((a[1], k)))
+    retry = dialog._list_pane.retry_failed_button
+    assert retry.isHidden()
+
+    _suggest_all_sync(dialog, monkeypatch)
+
+    assert warnings == []   # 失败汇总不再是模态框
+    assert dialog._row_states[failed_block.block_id] == "failed"
+    assert dialog._table.item(1, 3).text() == "✕ 建议失败"
+    assert not retry.isHidden() and retry.text() == "重试失败项（1）" and retry.isEnabled()
+    assert toasts[-1] == ("建议完成：成功 1 块，失败 1 块（清单中标「建议失败」，可点「重试失败项」）",
+                          {"tone": dialog_module.TONE_WARNING, "duration": 4000})
+
+    dialog._controller._running = True   # 建议进行中：重试入口置灰
+    dialog._update_overview()
+    assert not retry.isEnabled()
+    dialog._controller._running = False
+    dialog._update_overview()
+
+    ran: list = []
+    monkeypatch.setattr(sc_module, "suggest_one", lambda block, gen: ran.append(block) or RefinementUpdate(
+        timing=["弃牌阶段"], trigger_condition=[], method="llm"))
+    retry.click()
+
+    assert ran == [failed_block]          # 只重试失败的块
+    assert dialog._row_states[failed_block.block_id] == "suggested"
+    assert retry.isHidden()
+    assert toasts[-1] == ("已为 1 块生成建议", {"duration": 4000})
+    dialog.close()
+
+
+def test_suggest_all_success_is_summarized(tmp_path: Path, monkeypatch) -> None:
+    """全部成功也给一条汇总提示（此前只有失败才有结论，成功时没有任何交代）。"""
+    _app()
+    dialog = IndexRefinementDialog(_corpus(tmp_path))
+    _fake_generator(monkeypatch)
+    _install_sync_suggest_worker(monkeypatch)
+    monkeypatch.setattr(sc_module, "suggest_one", lambda block, gen: RefinementUpdate(
+        timing=["出牌阶段"], trigger_condition=[], method="llm"))
+    toasts: list[str] = []
+    monkeypatch.setattr(dialog_module, "show_toast", lambda *a, **k: toasts.append(a[1]))
+
+    dialog._suggest_all()
+
+    assert toasts == ["已为 2 块生成建议"]
+    assert dialog._list_pane.retry_failed_button.isHidden()
+    dialog.close()
+
+
 def test_reject_cancels_running_suggest_and_releases_generator(tmp_path: Path) -> None:
     """建议进行中关闭对话框：worker 置取消、generator cancel+close 释放、无僵线程残留。"""
     _app()
