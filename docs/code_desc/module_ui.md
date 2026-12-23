@@ -114,7 +114,7 @@ src/ui/
 
 ### 2.1 UI 设计系统基础
 
-`src.ui.shared.style` 集中定义颜色、字号、间距、圆角、控件高度和图标尺寸。按钮通过 `uiRole` 动态属性区分 `primary`、`secondary`、`ghost`、`danger`；展示状态通过 `tone` 区分 `neutral`、`info`、`success`、`warning`、`danger`。`set_ui_role()` 和 `set_tone()` 会在运行时刷新 QSS，适用于状态变化后的即时反馈。资料库二级页签（librarySectionTabs）与页面内分区页签（sectionTabs）共用的四条下划线页签 QSS 规则（pane / tab / :hover:!selected / :selected）由 `_section_tabs_qss(object_name)` 参数化生成（b5e8e4f），等价性由 `tests/test_style.py` 锁定。
+`src.ui.shared.style` 集中定义颜色、字号、间距、圆角、控件高度和图标尺寸。按钮通过 `uiRole` 动态属性区分 `primary`、`secondary`、`ghost`、`danger`；展示状态通过 `tone` 区分 `neutral`、`info`、`success`、`warning`、`danger`。`set_ui_role()` 和 `set_tone()` 会在运行时刷新 QSS，适用于状态变化后的即时反馈。资料库二级页签（librarySectionTabs）与页面内分区页签（sectionTabs）共用的四条下划线页签 QSS 规则（pane / tab / :hover:!selected / :selected）由 `_section_tabs_qss(object_name)` 参数化生成（b5e8e4f），等价性由 `tests/test_style.py` 锁定。角色按钮（primary/secondary/danger/ghost）各自有 `:disabled` 配色规则，且**须排在各角色的 `:hover / :pressed / :checked` 之后**——角色规则优先级高于写在之前的基础 `:disabled`，后写的才能在置灰时压过状态规则（2026-12-23 补齐，此前禁用的主按钮外观与可用态一致；守护测试含规则顺序断言与离屏渲染）。
 
 `src.ui.shared.widgets` 提供 `PageHeader`、`PageActionBar`、`EmptyState`、`StatusBadge`、`NoticeBanner`、`DialogFooter`、`ToastOverlay` 和 `show_toast()`；`ScriptRunner` 由 UI 层直连 `src.business.execution.script_runner` 使用（原 #A3 迁移期的 widgets 再导出已移除）。这些组件只负责稳定的布局与语义属性，不持有业务服务，也不读写数据。`DialogFooter.set_busy()` 统一提交中的按钮禁用与文案恢复；同一父窗口复用一个 Toast 并重置隐藏计时器。`PageActionBar` 已用于选将推荐和对局攻略，避免在应用外壳标题下重复页面标题。`close_after_toast()` 用于三个配置对话框（模拟器 / API / 数据管理）的保存成功路径，先弹 Toast 再延迟关闭，避免立即关闭丢失提示；延迟到点先经 `shiboken6.isValid` 判活（与 checkable_combo 弹层同款守卫），对话框在延迟窗口内被销毁时跳过关闭不触碰已亡对象。
 
@@ -1028,3 +1028,10 @@ def update_recommendations(self, data: list[dict]) -> None:
 - **AI 生成前欠账预检补强**（`b10e546`，见 §3.6.1 预检段按新口径理解）：`AiGenerationWorkflow._rag_stale_hint()` 在原「语料待重建 / 索引待同步」黄字知情分支前新增**索引不可用分支**——`corpus_freshness.stale_summary().index_status ∈ {未构建, 未完成}` 时提示「本次生成不使用语料增强」并指路「知识库维护 → 重建语料+索引」（这两种状态检索拒绝服务，性质是「不可用」而非「可能过时」）；其余分支（待同步含编码器指纹不符 → 黄字知情提示，不阻断生成）口径延续
 - **实战配队导入「按武将导入」页签**（`7bcaa6e`，见 §3.10）：`CombosImportDialog` 分「全量导入」（默认，本地有源中无会被移除）/「按武将导入」（不删除任何已有配队）双页签，源文件行在页签外共用；按武将页签复用 `BaseHeroSelectDialog` 选人、已选标签可移除、未选置灰禁用「执行导入」；导入在 `_ImportWorker(QThread)` 后台执行（`_LIVE_WORKERS` 防 GC 析构），启动时定下模式并锁页签；`_on_browse` 补写 QSettings `combos_import/last_dir`（此前只读不写、目录记忆从未生效）；完成摘要框含「按指定武将导入（N 名）」+ 每武将命中数 +「本次导入未删除任何已有配队」。服务层合并语义见 [`./module_business.md`](./module_business.md)
 - 其余直属文件（推荐面板、武将浏览器、对话框基类、首启向导、备份恢复、公告确认框、数据新鲜度芯片）本轮无行为变更；行数与测试规模口径见代码规模台账
+
+
+## 本轮文档校准（2026-12-23 晚）
+
+`cfe06a4` + `cfa4453` 全部落在知识库维护域（交互细节记录于 [`./module_rag.md`](./module_rag.md) 2026-12-23 晚校准节），本模块直属文件仅一处行为相关变化：
+
+- **角色按钮禁用态配色**（`cfe06a4`，见 §2.1 已更新）：`style.py`（1286 → 1318 行）为四类角色按钮补各自 `:disabled` 配色（实心角色沿用基础禁用态三项配色、ghost 保持无边框只把文字调淡），规则排在各角色 `:hover / :pressed / :checked` 之后防被盖回角色配色——2026-12-19 校准登记的「主按钮禁用态」已知遗留根治；`test_style.py` 新增规则顺序与离屏渲染守护用例。知识库维护台左栏行禁用置灰与光标切换（`maintenance_workspace.py` 445 行）属 `src/ui/maintenance/`，见 module_rag.md

@@ -1,6 +1,6 @@
 # 名将杀 Agent — 项目细节文档
 
-> 代码基线：2026-12-23（`7bcaa6e`）
+> 代码基线：2026-12-23（`cfa4453`）
 > 项目路径：`G:\py_savepoint\test_project`  
 > 远程仓库：`gitee.com:chen-xianghao920/test_project.git`  
 > 文档日期：2026-12-23
@@ -38,13 +38,15 @@
 - [二十六、公告链路收口、技能拆分语义恢复与轮询探测去抖](#二十六公告链路收口技能拆分语义恢复与轮询探测去抖2026-12-01-基线新增)
 - [二十七、官网接口榜单导入、公告解析加固与发版门禁加固](#二十七官网接口榜单导入公告解析加固与发版门禁加固2026-12-07-基线新增)
 - [二十八、RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版](#二十八rag-生成链路加固元规则分诊起草语料有效性判定与知识库维护工作台改版2026-12-23-基线新增)
+- [二十九、维护交互体验三项与提案重复合入防护、检索诊断补课](#二十九维护交互体验三项与提案重复合入防护检索诊断补课2026-12-23-基线新增)
 
 ---
 
 ## 当前代码基线与业务不变量（2026-12-07）
 
 > 本节的粗体小节按提交时间倒序追加；2026-10-11（`2081b5b`）之前的描述对应历史基线，
-> **RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版
+> **维护交互体验三项与提案重复合入防护、检索诊断补课（cfe06a4 / cfa4453）** 为
+> 2026-12-23 晚新增，**RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版
 >（a2c3a29 / 90e1fba / fc632f7 / b10e546 / 6d61f88 / 2caeed2 / 6257f0e / 1cad258 / 4e2146b / 7bcaa6e）** 为
 > 2026-12-11 至 12-23 新增，
 > **公告全不勾零消费与维护台双运行器互斥（2448bc7 / 6a9a35d / f27dfe3）** 及其后各小节为
@@ -100,6 +102,8 @@ OCR 工作由一个 `OcrWorker` 串行队列执行。`OcrService` 管理轮询�
 **OCR 双套件引擎（B1，2026-10 切换）**：主引擎为 RapidOCR/PP-OCRv6-small（ONNX，随 rapidocr wheel 内置）；对未决识别槽位，`GeneralRecognizer` 调用 `engine_loader.get_recheck_ocr_engine()` 惰性加载复核引擎——与主引擎互为异构（主 v6 时复核 v4-mobile，v4 三件套经 `src/scripts/fetch_recheck_models.py` 从官方清单预取），在候选闭包内做二次确认。设备固定 CPU（GPU 已否决），det 参数显式 `limit_type=max/limit_side_len=960` 与生产画布同口径，ORT 线程钉为 `MUMU_OCR_CPU_THREADS`。配置参数 `MUMU_OCR_RECHECK_ENABLED`（默认 false）控制复核开关、`MUMU_OCR_PRIMARY_ENGINE`（默认 v6，可切 v4 作回滚档）控制主引擎。paddle/paddleocr 已全量退役。设计文档：`docs/design/ocr_engine_upgrade_eval.md`。
 
 **轮询闲置自动暂停（2026-09 新增）**：`frame_fingerprint.py` 对整帧降采样为 32×18 灰度指纹（576 字节），MAD 阈值 3.0 判定画面是否变化。`PollCoordinator` 在闲置暂停 5 分钟（`IDLE_PAUSE_MINUTES=5`）后自动暂停轮询，用户交互（点击导航、打开配置等）触发恢复。配置参数 `MUMU_OCR_POLL_IDLE_PAUSE`（默认 true）控制开关。阈值校准工具：`src/scripts/calibrate_idle_threshold.py`。
+
+**维护交互体验三项与提案重复合入防护、检索诊断补课（2026-12-23 晚新增，cfe06a4 / cfa4453）**：① **禁用态可见**（cfe06a4）——`style.py` 为四类角色按钮（primary/secondary/danger/ghost）补各自 `:disabled` 配色且排在各角色 `:hover/:pressed/:checked` 之后（优先级相同后写的生效，置灰不被状态规则盖回角色配色；此前的「主按钮禁用态」已知遗留根治）；维护台左栏行随任务整体禁用时行名置灰（`maintenanceItemName:disabled`，状态点保留色调）且光标由手形换回箭头（`_NavItem.changeEvent` 捕 `EnabledChange`）。② **数据段差异页去三处卡点**（cfe06a4，`diff_tab.py` 326 → 420 行）——统计行加类型筛选（全部/仅全自动/仅候选/仅校验点，`_apply_kind_filter` 只藏行不改勾选，统计与应用按整表计）与「全选/全不选」（只作用于筛选后可见且可勾选的行）；差异详情弹窗加「打开文档」（`QDesktopServices.openUrl`，无 .md 关联时提示给路径）；「刷新状态」按行身份 `_edit_key`（段+行号+类型+old 快照）保留勾选与确认值、去掉「刷新后将被丢弃」确认框（`RuleDocPanel.refresh_all` 删除确认分支）；确认值校验一次报全并恢复筛选定位第一条出错行。③ **批量 LLM 建议失败可定位重试**（cfe06a4）——`RefinementSession` 行状态新增 `failed`（`note_failed`/`failed_blocks`），清单标红「✕ 建议失败」，批量行「重试失败项（N）」只重跑失败块（`_suggest_all(blocks)` 参数化），失败汇总由模态框改为页内提示条。④ **提案重复合入防护**（cfa4453，`apply_rule_proposal.py` 396 → 442 行）——`apply_proposal` 跳过带 `merged_at` 的条目、返回值扩为 `(new_text, applied, present, errors)`；追加前查重（FAQ 按裁定列/表格行按整行/小节按标题行），内容已在文档记 `present`；全部已在母本时零写入只补标记 exit 0「无需写入」；`archive_proposal(path, merged_ids)` 条目原位记 `merged_at` + `.merged` 整批副本；提案工作台状态列回显「已合入」、不计入「合入已确认提案（N）」，结果条新增「无需写入」结局。⑤ **检索诊断补课**（cfa4453）——武将过滤框（`parse_heroes` 顿号/逗号/空白分隔，`DiagnosticWorker(heroes=…)` 硬过滤；`diagnose` 返回新增 `known_heroes` 提示过滤名不在语料）；候选表 9 列 → 11 列——新增「正文」列（trace 逐候选带 `text`）与「对照」列（`compare_runs` 对照同一条件上一次结果 `_LAST_RUNS`，标出新增/丢失/保留与丢弃转变，`summarize_comparison` 汇总「保留块 +a · −b · 去向变化 n 处」）；对话框 880×560 → 1180×640。详见第二十九章。
 
 **RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版（2026-12-11 至 12-23 新增，a2c3a29 / 90e1fba / fc632f7 / b10e546 / 6d61f88 / 40aa67f / 2caeed2 / 6257f0e / 1cad258 / 4e2146b / 8a2bc43 / 7bcaa6e 及 12-21/22 修复批）**：① **RAG 生成链路加固**（a2c3a29）——检索器 `hero_blocks()` 过滤 `is_current=false` 过时块、`search()` 增 `exclude_kinds`（跨类检索不再让本将/分类块占槽位），注入层 `_drop_stale_skill_blocks` 按当前武将库剔除落后技能块、`_skill_lines` 完整 `[块id]` 匹配、运行时降级补注核心规则摘要；`embedder.indexed_encoder_fingerprint` 只读直查索引库指纹，`corpus_freshness.index_state` 指纹不符即「待同步」，`collect_stale_hero_corpus` 提供内容级语料落后审计。② **元规则周更分诊起草**（90e1fba）——`rule_doc_triage_service` 维护分诊基线快照（`data/backups/triage_baseline/heroes.json`），按「武将×技能」粒度收集变更，`propose_rule_changes` 重写为逐条大模型分诊起草器（判定口诀+母本全文进系统提示词；平静周只推进基线 exit 0；通道不可用 exit 3 不写提案不推进基线）；`validate_proposal_item` 提案校验前移到起草与确认阶段（禁落自动同步统计段）；合入前置 `audit --strict`（exit 2 拦截）与收尾失败 exit 5；新增 `start.bat`。③ **语料有效性人工判定**（fc632f7 → 6257f0e/1cad258）——`corpus_validity_service` 对照官方调整逐条确认攻略/配队语料仍有效或判失效，写回语料块 `validity` 并绑 `content_md5`（重建后文本变化判定自动作废）；失效写 `is_current=false` 排除注入、翻案即恢复；判定按被调整武将归并可整将判有效、措辞级调整（只改标点空白）自动豁免；**AI 预判**（`validity_prejudge_service` + `prejudge_validity.py`，退出码 0/2/3）预判官方调整影响、结论只写本地缓存，预判只是建议绝不自动判定；写盘后 `rag_prompt.reset_retriever()` 作废进程内 Retriever 单例。④ **知识库维护工作台改版**（b10e546/6d61f88/40aa67f/be2638f/2caeed2/3140a37/4e2146b）——脚本按结果返回退出码（`maintain_rag` 0/1/2、`apply_rule_proposal` 0~5）翻成「成功/完成需留意/失败/已取消」四类结局结果条；`index_build_marker` 中断标记 → 索引「未完成」态 → 检索拒绝服务；状态栏「知识库」任务胶囊跨页可见；审计横幅升格为**本周待办条**（六步 ①数据源维护→②重建语料→③有效性判定→④索引精化→⑤元规则母本→⑥同步向量索引，展开三列清单）；索引精化与有效性判定改**页内工作区**（放得下才页内、放不下独立窗口跟随主窗口；索引精化只开独立窗口）+ 索引精化「待复核」范围与「确认仍有效」主按钮；主窗口关闭前先问 `confirm_close()`。⑤ **索引重建让路**（8a2bc43）——`retriever_lifecycle` 在重建任务前后释放/恢复本进程索引连接（修复应用内检索过之后重建必然失败），`mark_building()` 先于任何写入动作。⑥ **实战配队导入「按武将导入」**（7bcaa6e）——`run_import(hero_ids=…)` 任一端命中才参与合并、只增改不删除。⑦ 12-21/22 修复批：预判末次失败不白等冷却、结果条按意图键不被刷新冲掉、精化页筛空/自写盘/保存全部/取消精化计入进度分母等、`snapshot_to_backups` 同名快照微秒顺延、`script_runner` 启动失败原因进界面日志、`rag_curated` 旧语料读不出拒绝覆盖、`heroes.json` 畸形逐条容错。详见第二十八章。
 
@@ -1153,10 +1157,10 @@ def apply_incremental_update(data_dir, update)
 | data_admin/hero_update_confirm_dialog.py | 279 | QDialog（武将更新确认；所见即所得勾选采集 + `official_ok` 降级提示条，e435cb0/4ff8d68） |
 | data_admin/data_management_dialog.py | 133 | QDialog（攻略/相性清空与恢复） |
 | data_admin/card_sync_dialog.py | ~160 | QDialog（卡牌百科更新确认：展示变更明细 + 确认后应用更新） |
-| maintenance/maintenance_workspace.py | 379 | QWidget（左栏 11 项维护对象导航 + 右侧工作区 + 底部折叠日志；头部执行历史下拉，6db5355） |
-| maintenance/rag_maintenance_panel.py | 645 | QWidget（知识库维护工作台业务逻辑：语料与索引状态 / 审计横幅展开收起 / 一键重建 / 执行历史快照 / 只读语料查看 / 时效定位导航站提取；判定已下沉 corpus_freshness，1acaa76） |
-| maintenance/rule_doc_panel.py | 927 | QWidget（元规则母本四子页签） |
-| maintenance/index_refinement_dialog.py | 899 | QDialog（索引精化工作台；时效复核定位与逐站导航 + 批量建议进度小窗，bd0ee62/c0ef7a8/dc377e6） |
+| maintenance/maintenance_workspace.py | 445 | QWidget（左栏 11 项维护对象导航 + 右侧工作区 + 底部折叠日志；头部执行历史下拉，6db5355；任务期间行禁用置灰与光标切换 changeEvent，2026-12-23） |
+| maintenance/rag_maintenance_panel.py | 749 | QWidget（知识库维护工作台业务逻辑：语料与索引状态 / 本周待办条与待办角标 / 一键重建 / 执行历史快照 / 只读语料查看 / 时效定位导航站提取 / 页内工作区承载与主窗口关闭前 confirm_close；判定已下沉 corpus_freshness，1acaa76；2026-12-19~22 改版后复测） |
+| maintenance/rule_doc_panel.py | 398 | QWidget（元规则维护装配壳：四子页签已拆分出仓 rule_doc/ 子包，脚本底座与跨页编排留壳；「刷新状态」不再弹丢弃确认——差异表编辑由 DiffTab 按行身份保留，2026-12-23） |
+| maintenance/index_refinement_dialog.py | 1029 | QDialog（索引精化工作台；时效复核定位与逐站导航 + 批量建议进度小窗 bd0ee62/c0ef7a8/dc377e6 + 失败块标红与「重试失败项（N）」2026-12-23） |
 | maintenance/readonly_viewer_dialog.py | 96 | QDialog（只读长文本查看器：元信息 + 全文 + 查找回绕续找，6db5355） |
 | maintenance/suggest_progress_dialog.py | 79 | QDialog（批量 LLM 建议非模态进度小窗，dc377e6） |
 | maintenance/card_points_panel.py | 481 | QWidget（卡牌点数维护） |
@@ -1627,11 +1631,13 @@ _start_import()
 
 联动机制：任一子面板保存 → `data_changed` 信号 → `refresh()` 重算任务状态并标记“待重建” → 用户点击“重建全部语料 / 重建语料+索引”调用 `maintain_rag.py`。脚本执行统一走 `ScriptRunner`（QProcess 公共封装，`output(bytes)` / `finished(int)` 信号 + `is_running()` 防并发）；语料块数读取带 `(mtime, size)` 缓存。**语料与索引新鲜度判定已下沉业务层**（1acaa76，P0-2）：`src/business/rag/corpus_freshness.py`（163 行）为 `task_states()` / `index_state()` / `stale_summary()` / `rag_generation_enabled()` 单一事实源，面板顶部 re-export 保持模块级名字兼容；三个消费方同源共用（面板 + 数据新鲜度芯片菜单 + AI 生成前预检）。**左栏「向量索引」第 11 项**（eab529d）：`index_state()` 以段目录（`chroma/<uuid>/`）文件 mtime 为构建时间（`chroma.sqlite3` 的 mtime 会被查询路径触碰，不可作判定信号）判最新/待同步/未构建；待同步时 ↻ 经 `_on_rebuild_requested()` 分派 `python -m src.rag.indexer` 全量重建（`_run` / `_run_index` 抽出公共 `_run_module()` 承载忙守卫/日志编排/启动失败复位）；状态摘要落后时追加「索引待同步/未构建」警示。**执行日志历史回看**（6db5355）：执行历史内存快照（上限 10 条丢最旧、单次正文 10 万字符截断），语料/索引重建与元规则脚本两路输出各留一条执行记录（元规则侧友好名由快照正文首行解析：文档检查/数据同步/提案生成/提案合入），底部日志头部历史下拉（最新在上、仅用户点选上报）弹 `readonly_viewer_dialog.ReadonlyViewerDialog` 回看完整输出；**只读语料左栏行点击**由 QMessageBox 升级为内容查看器（优先 `.md` 伴文件全文，缺失降级 json 前 50 块摘要，武将攻略语料如实标注「前 150 字预览（构建截断）」），**向量索引行点击**弹索引元信息与段文件清单（修复此前 `READONLY_TASK_BY_KEY` 缺 key 静默无反应）。审计由 `AuditIssue`（kind/message/severity/target_tab/target）结构化驱动，覆盖：未归类武将、**分类表引用未知武将（`orphan_category_key` 反向校验）**、special_cards 引用未知武将、卡牌点数花色/张数=162、装备件数/字段、专属牌结算回填率（死士豁免）、索引字段待精化（排第一位）；`audit_summary()` 可接收同一轮已算好的 `list_pending()` 清单避免重复读语料。每条可点「跳转」定位到对应维护页签（`HeroClassificationPanel.focus_unclassified()` / `SpecialCardsPanel.focus_item()` / 打开索引精化——**三类时效条目自 bd0ee62 起 `target` 挂结构化命中清单，跳转直接定位到具体精化块并可「过期复核 i/N」逐站环形导航（c0ef7a8）**；审计横幅超 3 条时「展开全部（还有 N 条）」按钮展开/收起、展开状态跨刷新保留（eab529d））。数据安全：四个维护仓库继承 `JsonRepository`（原子写 + 加锁 + 写盘失败内存回滚）；装备属性表格一次性分配行并恢复滚动位置；卡牌点数 xlsx 导入改异步执行；`mark_recommendation_index_stale()` 记录调用来源 traceback 日志。
 
-语料层「索引精化」对话框（`IndexRefinementDialog`，两段式尺寸）2026-08 重设计：对卡牌/武将语料中无 curated 且索引字段为空的块补 `timing / trigger_condition / keywords / related` 四个字段；顶部总览条（进度 + 待精化/已精化/全部模式切换）、清单区（搜索与类型筛选同行、4 列表格固定列宽，行状态 ○/◉/✎/✓/○，说明列按范围显示缺失字段/来源·时间，批量行 LLM 建议（全部）/保存全部仅待精化模式可见）、工作区（左原文卡片占满高度 + 右字段状态卡片 empty/llm/saved/manual 着色 + 来源/时间徽标 + 底部条目操作行：LLM 建议（当前）/跳过当前/取消精化/保存当前 PRIMARY）、底部仅「关闭」。2026-09 下沉为业务层三层架构（F2）：纯函数服务 `refinement_service.py`（`scan_blocks` 三分类、`apply_curated`/`clear_curated` 原子读写、`suggest_one` 单块 LLM 建议、`build_generator` 构造器）+ 纯 Python 状态层 `RefinementSession`（三池清单 pending/curated/normal、磁盘/LLM 双基线、行状态；`collect_update` 与磁盘基线比对判改动并与 LLM 基线比对判定 method=llm/manual，`apply_updates` 按语料文件分组批量写回且失败文件不迁移其任何块，`sync_saved` 写回并迁移池，`skip_block`/`clear_curated_block` 跳过与取消精化）+ `SuggestController`(QObject) 线程编排（`SuggestWorker`(QThread) 逐块建议，`LIVE_WORKERS` 全局持有与 `_zombies` 列表防 dialog 销毁后线程析构，`cancel_and_shutdown` 善后，`is_single` property 供宿主区分单块/批量渲染）；`IndexRefinementDialog` 仅负责渲染与交互确认，不持清单本体。入口按钮无待办时仍可用（`索引精化 ✓`）。2026-11-19 三笔增量：**时效复核定位**（bd0ee62）——构造参数 `focus_queries` 携带审计时效命中清单的定位搜索词列表，构造时 `_apply_focus_query()` 自动切「全部」范围（回写按钮高亮防视觉错位）并立即过滤（不等 250ms 防抖），复用渲染链自动选中目标块加载右侧工作区，无匹配时保留搜索词显示空态；**过期复核逐站导航**（c0ef7a8，P1-1 ii）——总览条「过期复核 i/N [下一条 ▸]」导航组环形循环定位（循环中自动重置手动改过的搜索词与范围筛选），无导航目标整组隐藏；**批量 LLM 建议进度小窗**（dc377e6，P1-2）——新增 `suggest_progress_dialog.SuggestProgressDialog`（79 行）非模态小窗（进度条「建议中 %v/%m」+ 状态行「失败 N · 最新完成：X」失败块不冲掉成功记录 + 去掉标题栏关闭按钮只留「取消」），`_suggest_all` 先建小窗后启动（身份比对守卫防同步替身链路下已关闭小窗复活）、`_on_suggest_result` 逐块喂进度（丢弃守卫之前喂数，被丢弃块计数照走）、`_cancel_suggest` 取消后留在对话框恢复按钮（已返回建议保留在清单）、`reject` 先行关闭小窗，关闭善后三路径（任务结束/取消/宿主关闭）收口 `_close_suggest_progress()`；单块建议按钮运行中「建议中…」文字反馈与可用性统一收口 `_update_overview_buttons`。
+语料层「索引精化」对话框（`IndexRefinementDialog`，两段式尺寸）2026-08 重设计：对卡牌/武将语料中无 curated 且索引字段为空的块补 `timing / trigger_condition / keywords / related` 四个字段；顶部总览条（进度 + 待精化/已精化/全部模式切换）、清单区（搜索与类型筛选同行、4 列表格固定列宽，行状态 ○/◉/✎/✓/○，说明列按范围显示缺失字段/来源·时间，批量行 LLM 建议（全部）/保存全部仅待精化模式可见）、工作区（左原文卡片占满高度 + 右字段状态卡片 empty/llm/saved/manual 着色 + 来源/时间徽标 + 底部条目操作行：LLM 建议（当前）/跳过当前/取消精化/保存当前 PRIMARY）、底部仅「关闭」。2026-09 下沉为业务层三层架构（F2）：纯函数服务 `refinement_service.py`（`scan_blocks` 三分类、`apply_curated`/`clear_curated` 原子读写、`suggest_one` 单块 LLM 建议、`build_generator` 构造器）+ 纯 Python 状态层 `RefinementSession`（三池清单 pending/curated/normal、磁盘/LLM 双基线、行状态；`collect_update` 与磁盘基线比对判改动并与 LLM 基线比对判定 method=llm/manual，`apply_updates` 按语料文件分组批量写回且失败文件不迁移其任何块，`sync_saved` 写回并迁移池，`skip_block`/`clear_curated_block` 跳过与取消精化）+ `SuggestController`(QObject) 线程编排（`SuggestWorker`(QThread) 逐块建议，`LIVE_WORKERS` 全局持有与 `_zombies` 列表防 dialog 销毁后线程析构，`cancel_and_shutdown` 善后，`is_single` property 供宿主区分单块/批量渲染）；`IndexRefinementDialog` 仅负责渲染与交互确认，不持清单本体。入口按钮无待办时仍可用（`索引精化 ✓`）。2026-11-19 三笔增量：**时效复核定位**（bd0ee62）——构造参数 `focus_queries` 携带审计时效命中清单的定位搜索词列表，构造时 `_apply_focus_query()` 自动切「全部」范围（回写按钮高亮防视觉错位）并立即过滤（不等 250ms 防抖），复用渲染链自动选中目标块加载右侧工作区，无匹配时保留搜索词显示空态；**过期复核逐站导航**（c0ef7a8，P1-1 ii）——总览条「过期复核 i/N [下一条 ▸]」导航组环形循环定位（循环中自动重置手动改过的搜索词与范围筛选），无导航目标整组隐藏；**批量 LLM 建议进度小窗**（dc377e6，P1-2）——新增 `suggest_progress_dialog.SuggestProgressDialog`（79 行）非模态小窗（进度条「建议中 %v/%m」+ 状态行「失败 N · 最新完成：X」失败块不冲掉成功记录 + 去掉标题栏关闭按钮只留「取消」），`_suggest_all` 先建小窗后启动（身份比对守卫防同步替身链路下已关闭小窗复活）、`_on_suggest_result` 逐块喂进度（丢弃守卫之前喂数，被丢弃块计数照走）、`_cancel_suggest` 取消后留在对话框恢复按钮（已返回建议保留在清单）、`reject` 先行关闭小窗，关闭善后三路径（任务结束/取消/宿主关闭）收口 `_close_suggest_progress()`；单块建议按钮运行中「建议中…」文字反馈与可用性统一收口 `_update_overview_buttons`。2026-12-23 三笔（cfe06a4）：**建议失败可定位重试**——行状态新增 `failed`（`RefinementSession.note_failed()` / `failed_blocks()`），批量建议没出结果的块清单标红「✕ 建议失败」且不再逐块弹窗；批量行出现「重试失败项（N）」按钮（仅在清单里有失败块时可见），`_suggest_all(blocks)` 参数化后传入失败块只重跑这些；批量结束汇总由模态框改为页内提示条（`show_toast` warning「成功 X 块，失败 N 块（清单中标「建议失败」，可点「重试失败项」）」，全部成功也提示「已为 N 块生成建议」）。
 
 #### 5.13.1 元规则维护页签（RuleDocPanel）
 
 维护对象为规则知识库 T0 母本（只增不删、机器校验），四个子页签与建议流程：① 刷新检查（`audit_rule_doc.py`）→ ② 应用数据段差异（`sync_rule_stats.py --json` 预览、勾选 + 确认值后 `--apply-json`）→ ③ 生成/合入提案（`propose_rule_changes.py --no-llm` / `apply_rule_proposal.py --proposal`）→ ④ 登记疑难（`docs/rule_doc_pending.json`，可转 FAQ 提案）；改动完成后回「语料状态」重建语料+索引。`rule_doc_service.py` 提供 audit 输出解析、差异解析、提案读写（含原子更新）、疑难登记等纯函数；所有脚本经 QProcess 执行，输出统一汇入底部可折叠日志区，顶部状态栏按 ERROR/全自动差异/WARN/候选/校验点/待确认提案/待消化疑难给出下一步建议。
+
+2026-12-23 两笔交互加固（cfe06a4 / cfa4453）：**数据段差异页**——统计行加类型筛选下拉（全部/仅全自动/仅候选/仅校验点，`_apply_kind_filter` 只藏行不改勾选，统计与「应用已确认差异」仍按整表计）与「全选/全不选」（只作用于筛选后可见且可勾选的行）；差异详情弹窗加「打开文档」（`QDesktopServices.openUrl` 用系统默认程序打开母本，校验点核对后手改文档；无 .md 关联时提示给出路径）；「刷新状态」不再弹「刷新后将被丢弃」确认——`apply_diff_result()` 重建前 `_collect_edits()` 按行身份 `_edit_key`（段+行号+类型+old 快照）认回勾选与确认值（确认值仍等于旧建议值的记空串跟新建议走）；确认值校验一次报全并恢复「全部类型」筛选定位到第一条出错行（行号用文档行号与表格列一致）。**提案重复合入防护**——合入器 `apply_proposal()` 跳过带 `merged_at` 的条目、追加前查重（FAQ 按裁定列 `_faq_ruling`、表格行按整行、小节按标题行），内容早已在文档里的条目记「已在文档中」不再报错；全部条目都已在母本里时母本一字不动、不跑校验与语料重建，只补条目与整批「已合入」标记退出 0 输出「无需写入：N 条已在文档中」；`archive_proposal(proposal_path, merged_ids)` 条目原位记 `merged_at`（`atomic_write_json`）并另存 `.merged` 整批副本。提案工作台侧：已合入条目状态列显示「已合入」、汇总条追加「· 已合入 N」且不计入「合入已确认提案（N）」（`_sync_apply_button` 与合入器同口径），确认框说明「已合入的条目不会重复写入」，结果条新增「无需写入」结局、正常合入顺带写明未重复写入的条数（`script_feedback.py` 的 `_NOOP_RE` / `_SKIPPED_RE`）。
 
 ---
 
@@ -2588,7 +2594,7 @@ python -m pytest tests/ -v
 
 开发环境与 CI 统一使用 Ruff 0.12.0（`select = ["F", "T201", "I", "B905"]`，`per-file-ignores` 对 `src/main.py` 与 `src/rag/**`、`src/scraper/**`、`src/scripts/**`、`tests/**` 放宽 T201，因这些目录混有 CLI `print` 进度通道）。CI 执行 `python -m pytest -q -n auto --timeout=60 --timeout-method=thread`，并收集 `logs/pytest-timeout-*.log`。
 
-当前仓库有 **194 个含 `test_*` 函数的测试文件 / 2397 个 `test_*` 函数**（grep 静态计数，未计入 `parametrize` 展开；`tests/` 下 py 文件共 198 个，其余为夹具/辅助模块）；实际收集项以 `pytest --collect-only -q` 为准。基线 2026-10-11（`2081b5b`）为 145 / 1626，2026-11-06（`65dff21`）为 156 / 2042，2026-11-14（`d1ff679`）为 191 / 2306，2026-11-20（`1acaa76`）为 194 / 2375，2026-11-21（`e7e59b0`）为 194 / 2397。定向修改默认只运行受影响测试文件；完整套件是否通过应以实际执行结果为准。
+当前仓库有 **215 个含 `test_*` 函数的测试文件 / 2919 个 `test_*` 函数**（grep 静态计数，未计入 `parametrize` 展开；`tests/` 下 py 文件共 219 个，其余为夹具/辅助模块）；实际收集项以 `pytest --collect-only -q` 为准（2026-12-23 基线收集 3058 项）。基线 2026-10-11（`2081b5b`）为 145 / 1626，2026-11-06（`65dff21`）为 156 / 2042，2026-11-14（`d1ff679`）为 191 / 2306，2026-11-20（`1acaa76`）为 194 / 2375，2026-11-21（`e7e59b0`）为 194 / 2397，2026-12-23（`cfa4453`）为 215 / 2919。定向修改默认只运行受影响测试文件；完整套件是否通过应以实际执行结果为准。
 
 > 本机 `Temp` 目录访问受限，跑测试需加 `--basetemp=.tmp_test/pytest-tmp`。
 
@@ -4082,3 +4088,50 @@ ProposalTab._generate()（「分诊并起草」；未配 API 直接落结果条�
 | `VERSION` | 1.2.1 | 1.3.0（`8ff72f2`） |
 | 新增源码文件 | — | `rule_doc_triage_service.py`（282 行）/ `corpus_validity_service.py`（474）/ `validity_prejudge_service.py`（293）/ `source_data_lexicon.py`（35）/ `retriever_lifecycle.py`（32）/ `index_build_marker.py`（58）/ `prejudge_validity.py`（156）/ `maintenance_task_state.py` / `maintenance_todo_badges.py` / `maintenance_workbench_host.py`（389）/ `maintenance_workspace.py` / `weekly_todo_banner.py`（220）/ `script_result_bar.py` / `corpus_meta_viewer.py` / `corpus_validity_dialog.py` 与判定 pane 四件 / `refinement_list_pane` / `refinement_editor_pane` / `refinement_vocab` / `rule_doc/`（`proposal_confirm_dialog` / `proposal_evidence` / `pending_add_dialog` / `script_feedback`）；仓库根 `start.bat` |
 | 架构棘轮要点 | `rag_maintenance_panel` 645 | `rag_maintenance_panel` 749、`index_refinement_dialog` 1003、`main_window` 651、`audit_service` 650、`rule_doc_panel` 392（详见 `tests/test_architecture.py` `FILE_LINE_BUDGETS` 与 `docs/代码规模台账.md`） |
+
+---
+
+## 二十九、维护交互体验三项与提案重复合入防护、检索诊断补课（2026-12-23 基线新增）
+
+自 `7bcaa6e`（2026-12-23 早）以来共 2 个提交（`cfe06a4` 18:52 与 `cfa4453` 19:56），全部落在知识库维护（RAG）域；无新增源码文件。
+
+### 29.1 禁用态可见（cfe06a4）
+
+- **角色按钮禁用态配色**（`src/ui/shared/style.py` 1286 → 1318 行）：带 `uiRole`（primary/secondary/danger/ghost）的按钮此前置灰后仍按角色配色渲染——角色规则优先级高于写在之前的基础 `:disabled` 规则，与可用态无从区分（`module_rag.md` 上一版「已知遗留」问题）。新增四类角色各自的 `:disabled` 规则：实心角色（primary/secondary/danger）沿用基础禁用态三项配色，ghost 保持无边框只把文字调淡；**规则须排在各角色 `:hover / :pressed / :checked` 之后**（优先级相同、后写的生效），否则置灰后被状态规则盖回角色配色。守护测试：`test_style.py` 新增禁用态规则顺序断言与离屏渲染用例。
+- **左栏行禁用置灰与光标**（`src/ui/maintenance/maintenance_workspace.py` 438 → 445 行）：维护任务进行中左栏整体 `setEnabled(False)` 时，行名（`QLabel#maintenanceItemName`）新增 `:disabled` 规则置灰（选中行的主色与加粗一并让位；状态点与状态词保留色调——任务期间仍要靠它们看语料状态）；`_NavItem.changeEvent()` 捕 `QEvent.Type.EnabledChange`，禁用时手形光标换回箭头（父级整体禁用时子控件同收 EnabledChange，配色随样式表自动刷新）。
+
+### 29.2 数据段差异页去三处卡点（cfe06a4，`rule_doc/diff_tab.py` 326 → 420 行）
+
+- **类型筛选与全选/全不选**：统计行加类型下拉（`_KIND_FILTERS`：全部类型 / 仅全自动 / 仅候选 / 仅校验点），`_apply_kind_filter()` 只藏行（`setRowHidden`）不改勾选——统计与「应用已确认差异（N）」仍按整表计；「全选 / 全不选」（`_set_all_checked`）只作用于筛选后可见且可勾选的行（checkpoint 行勾选天然不可改），无可操作的行时相应按钮置灰（`_refresh_summary` 统计可见可勾行的 on/off）。
+- **详情弹窗「打开文档」**：`DiffDetailDialog._open_doc()` 用 `QDesktopServices.openUrl(QUrl.fromLocalFile(...))` 以系统默认程序打开规则母本——校验点没有建议值，核对后只能手改文档；系统未关联 .md 时 `openUrl` 返回 False，提示里给出文档路径。按钮仅在文档文件存在时可用。
+- **刷新保留编辑**：`apply_diff_result()` 重建前 `_collect_edits()` 按行身份 `_edit_key` =（段, 行号, 类型, old 快照）记下各行的（勾选, 确认值），重建后认回——「刷新状态」不再丢弃用户输入，`RuleDocPanel.refresh_all()` 相应删除「刷新后将被丢弃」确认框分支（398 行复测）。两个语义细节：确认值仍等于建议值的记空串（重建时取新建议值，而不是把旧建议当成用户输入还原）；old 变了说明文档那一行已被改写，旧确认值对不上，按新差异给默认值。
+- **校验一次报全**：`_collect_confirmed_rows()` 此前遇第一条校验失败就 `QMessageBox.warning` 中断（改一处才发现下一处），现收集全部出错行一次报出；报错前恢复「全部类型」筛选并 `selectRow` + `scrollToItem` 定位到第一条出错行；行号改用文档行号（`d["line_no"] + 1`）与表格「行号」列一致（此前用表格行号）。
+
+### 29.3 批量 LLM 建议失败可定位重试（cfe06a4）
+
+- `RefinementSession`（303 行）行状态新增 `failed`：`note_failed(block)` 把批量建议没出结果的块置 failed，`failed_blocks()` 按清单顺序取回建议失败、仍在待精化池的块；行状态文案与颜色映射（`refinement_vocab.py`）增 `failed` →「✕ 建议失败」红色。
+- `index_refinement_dialog.py`（行数预算 1015 → 1029 带理由上调）：`_on_suggest_result` 批量失败分支不再 `QMessageBox.warning` 逐块弹窗，改 `note_failed` 记账 + 刷新行状态；`_suggest_all(blocks=None)` 参数化——省略时覆盖全部待精化块，「重试失败项」传 `self._session.failed_blocks()` 只重跑失败块；批量行新增「重试失败项（N）」按钮（`refinement_list_pane.py`，仅在清单里有失败块时出现，批量运行中禁用），按钮文案与显隐统一在 `_update_overview_buttons` 按 `failed_blocks()` 刷新。
+- `_finish_suggest_all` 失败汇总由模态框改为页内提示条（`show_toast` warning 4000ms：「成功 X 块，失败 N 块（清单中标「建议失败」，可点「重试失败项」）」），全部成功也提示「已为 N 块生成建议」——失败块已在清单标出，不用对着弹窗里的名字逐个找。
+
+### 29.4 提案重复合入防护（cfa4453，`apply_rule_proposal.py` 396 → 442 行）
+
+- **缺陷形态**：此前合入留痕只有整批 `.merged` 副本而合入器不读它——先合 3 条、再通过几条合第二次时，前 3 条会再写一遍（追加类再写就是重复行，文档校验查不出来）。
+- **三层防护**：① `apply_proposal()` 跳过带 `merged_at` 的条目，返回值扩为 `(new_text, applied, present, errors)`——applied 是本次写入文档的条目，present 是内容早已在文档里、无需再写的条目；② 追加前查重：FAQ 按裁定列（`_faq_ruling()` 解析表格第 2 列比对裁定文本）、表格行按整行、小节按标题行，同文已在文档里记 `present` 不再追加；原位修订的目标行已是新内容时同样记 `present`，不再报「找不到原行」「未产生任何修改」；③ 全部条目都已在母本里时（同文草案、标记机制上线前合入过的批次）母本一字不动、不跑校验与语料重建，只补条目与整批「已合入」标记，退出 0 并输出「无需写入：N 条已在文档中」——标记写失败仍 exit 1（母本未动如实报因）。
+- `archive_proposal(proposal_path, merged_ids)`：条目原位记 `merged_at`（`atomic_write_json`）并另存 `.merged` 整批副本；正常合入时 `applied + present` 一并标记。退出码 0 语义扩为「已合入（含无需写入）」。
+- **提案工作台**（`proposal_tab.py` 359 → 367 行）：条目状态列按 `merged_at` 回显「已合入」、汇总条追加「· 已合入 N」且已合入不计入待确认/已确认/已驳回三态统计；`_sync_apply_button()` 与合入器同口径（approved/revised、非 `NON_MERGE_TYPES`、且未合入过）计数——合入完成后按钮回到（0）并禁用；合入确认框说明改「已合入的条目不会重复写入，本次只合入新通过的条目」。结果条（`script_feedback.py` 146 → 192 行）新增「无需写入」结局（`_NOOP_RE`）与正常合入附注「另有 N 条已在文档中，未重复写入」（`_SKIPPED_RE`）。
+- `rule_doc_service.list_proposals()` 的 `approved` 计数排除已合入条目（下拉与待办角标口径一致）。
+
+### 29.5 检索诊断补课（cfa4453，`retrieval_diagnostic_dialog.py` 880×560 → 1180×640）
+
+- **武将过滤框**：`parse_heroes()`（模块级函数）把过滤框文本按顿号/逗号/空白分隔、去重保序，`_run_query()` 传 `DiagnosticWorker(heroes=…)` 走检索的 heroes 硬过滤——服务层此前已支持但界面无入口；`diagnose()` 返回新增 `known_heroes`（语料全部武将名，从已加载语料块收集，不额外读盘），按语料里没有的武将名过滤时状态栏点明「按这些名字过滤不会命中任何块」。
+- **候选表 9 列 → 11 列**：新增「正文」列——`Retriever._trace_append()` 逐候选带 `text` 语料正文（trace 字段契约同步加 `text`），表格单行预览、悬停 tooltip 看保留换行的全文；新增「对照」列——`compare_runs()` 对照同一条件（查询+top_k+武将过滤）的上一次结果，标出新增 / 丢失 / 保留与丢弃之间的转变（着色：变成保留绿、不再保留红、丢弃原因之间变化黄），上次保留而本次没有的块补灰色「丢失」行在表尾（否则「保留块变少」在表里无从看到），`summarize_comparison()` 状态栏汇总「保留块 +a · −b · 去向变化 n 处」。基线存模块级 `_LAST_RUNS`（dict，程序运行期间保留、关对话框不丢——重建语料/索引要几分钟且期间诊断不可用，「重建前后各跑一次」必然跨一次对话框开关）；条件不同不对照。调用链更新见 `call_graph_rag.md` §12.1 与第十一章函数表。
+
+### 29.6 本轮基线数字口径（2026-12-23 早 → 2026-12-23 晚）
+
+| 项 | 2026-12-23 早（`7bcaa6e`） | 2026-12-23 晚（`cfa4453`） |
+|---|---|---|
+| 提交数 | 基线 | +2（`cfe06a4` / `cfa4453`） |
+| 测试文件 / `test_*` 函数 | 216 / 2894（旧文件数口径未注明） | 215 / 2919（可复现口径：`find tests -name 'test_*.py'` + `grep -c 'def test_'`；净增 25 例，3 条刷新确认用例改写为不弹确认） |
+| `src` 规模 | 328 py / 约 71639 行 | 328 py / 71972 行 |
+| 架构棘轮要点 | `index_refinement_dialog` 1003、`rule_doc_panel` 392 | `index_refinement_dialog` 1029（带理由上调）、`rule_doc_panel` 398、`maintenance_workspace` 445、`refinement_session` 303、`diff_tab` 420、`proposal_tab` 367、`script_feedback` 192、`apply_rule_proposal` 442、`retrieval_diagnostic_dialog` 267 |
+| 新增配置键 / env 键元表 | 39 键 | 无变化 |
