@@ -205,12 +205,16 @@ class ProposalTab(QWidget):
         # 展示顺序：需处理在前、无需动母本沉底；JSON 条目顺序不变（合入按原序）
         self._items = [items[i] for i in triage.display_order(items)]
         self._table.setRowCount(len(self._items))
-        pending = confirmed = rejected = 0
+        pending = confirmed = rejected = merged = 0
         for row, it in enumerate(self._items):
             status = it.get("status", "pending")
             muted = it.get("type") == rds.NONE_TYPE
+            # 已合入（合入器回写的 merged_at）：内容已在母本里，不再参与合入，状态列如实显示
+            done = bool(it.get("merged_at"))
             # 无需动母本且未经人工确认：只是判定记录、不是待办，状态列不显示"待确认"
-            status_text = "已判定" if muted and status == "pending" else _STATUS_LABELS.get(status, status)
+            status_text = ("已合入" if done
+                           else "已判定" if muted and status == "pending"
+                           else _STATUS_LABELS.get(status, status))
             values = (it.get("id", ""), _type_label(it), it.get("target", ""),
                       str(it.get("suggested_text", ""))[:80], status_text)
             for col, v in enumerate(values):
@@ -222,14 +226,17 @@ class ProposalTab(QWidget):
             self._table.setCellWidget(row, 5, review_button)
             if muted:
                 continue  # 判定记录只供复核，不进入待确认/已确认/已驳回统计
-            if status == "pending":
+            if done:
+                merged += 1
+            elif status == "pending":
                 pending += 1
             elif status in ("approved", "revised"):
                 confirmed += 1
             elif status == "rejected":
                 rejected += 1
         self._summary_label.setText(
-            "待确认 %d · 已确认 %d · 已驳回 %d" % (pending, confirmed, rejected))
+            "待确认 %d · 已确认 %d · 已驳回 %d" % (pending, confirmed, rejected)
+            + (" · 已合入 %d" % merged if merged else ""))
         self._sync_apply_button()
         summary = triage.summarize_text(proposal)
         self._triage_label.setText(summary)
@@ -270,10 +277,11 @@ class ProposalTab(QWidget):
 
     def _sync_apply_button(self, merging: bool = False) -> None:
         """合入按钮随可合入条数启停：没有已确认的可落盘条目时，点下去只会空跑一次脚本。"""
-        # 与合入器同口径：status=approved/revised，且不是只审阅、不落文档的类型
+        # 与合入器同口径：status=approved/revised、不是只审阅不落文档的类型、且未合入过
         self._mergeable = sum(
             1 for it in self._items
-            if it.get("status") in ("approved", "revised") and it.get("type") not in rds.NON_MERGE_TYPES)
+            if it.get("status") in ("approved", "revised") and it.get("type") not in rds.NON_MERGE_TYPES
+            and not it.get("merged_at"))
         self._apply_button.setText(
             "合入中…" if merging else "合入已确认提案（%d）" % self._mergeable)
         self._apply_button.setEnabled(self._mergeable > 0 and not self._busy)
@@ -351,8 +359,8 @@ class ProposalTab(QWidget):
                    "写入前后都会做文档校验，校验不通过会回滚、不改动文档。"
                    % (self._proposal.get("proposal_id", ""), self._mergeable))
         if Path(path + ".merged").is_file():
-            # 部分合入后再合入是正常操作；整批都已合入时再点只会白跑一次，确认前点明
-            message += "\n\n该批次此前已合入过：请确认本次有新通过的条目。"
+            # 部分合入后再合入是正常操作：已合入的条目不会再写一遍，本次只落新通过的条目
+            message += "\n\n该批次此前已合入过：已合入的条目不会重复写入，本次只合入新通过的条目。"
         answer = QMessageBox.question(self, "合入提案", message)
         if answer != QMessageBox.StandardButton.Yes:
             return

@@ -138,7 +138,7 @@ src/ui/maintenance/               # 维护工作台 UI（全部）
 │                                 #   转发判定页的 AI 预判请求并在预判结束后刷新判定页，2026-12-20）
 ├── readonly_viewer_dialog.py     # 只读文本查看对话框（语料内容查看 + 执行历史回看共用，6db5355 新增）
 ├── suggest_progress_dialog.py    # 批量 LLM 建议非模态进度小窗（dc377e6 新增）
-├── retrieval_diagnostic_dialog.py # 检索诊断只读抽屉（9 列候选去向表）
+├── retrieval_diagnostic_dialog.py # 检索诊断只读抽屉（11 列候选去向表 + 武将过滤 + 与上次结果对照）
 ├── index_refinement_dialog.py    # 索引精化工作台（范围/选中/保存编排 + 时效复核定位导航 + 建议进度小窗；由 workbench_host 承载为页内工作区）
 ├── refinement_vocab.py           # 索引精化渲染词汇表（字段标签/提示/状态色，对话框与 pane 共用）
 ├── refinement_list_pane.py       # 清单区 pane（搜索/筛选/表格填充，纯渲染）
@@ -224,7 +224,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 **融合后的统一补齐**：关键词兜底走内存索引，绕过了向量侧的 `where` 过滤，因此融合后统一补回 `heroes` 硬过滤与 `is_current` 剔除，再对纯关键词块施加 `MAX_KEYWORD_ONLY=3` 的数量上限（RRF 单边分天然靠后，此上限仅防数量失控），最后 `_apply_kind_quota()` 按 `KIND_MAX` 类型配额截取 `top_k`。
 
-**检索 trace 可观测（2081b5b）**：`search(query, heroes, top_k, trace=None)` 新增可选 trace 参数——传列表时逐候选记录 `block_id / kind / hero / score(4位) / source / rrf(5位) / is_current / as_of / dropped`，覆盖五个丢弃点：`below_threshold`（向量分低于阈值）、`not_current`（非当前版本，优先于 hero_filter 判定）、`hero_filter`（武将过滤）、`max_keyword_only`（纯关键词超限）、`kind_quota`（类型配额）；保留块 `dropped=None`。`trace=None`（默认）零开销，返回结构与旧版逐块一致（有专门测试锁定）。CLI 侧 `python -m src.rag.retriever --query … --explain` 打印每条候选去向与保留/丢弃计数，用于定位语料/索引变动前后的召回差异。
+**检索 trace 可观测（2081b5b）**：`search(query, heroes, top_k, trace=None)` 新增可选 trace 参数——传列表时逐候选记录 `block_id / kind / hero / score(4位) / source / rrf(5位) / is_current / as_of / dropped / text`（text 为语料正文，2026-12-23），覆盖五个丢弃点：`below_threshold`（向量分低于阈值）、`not_current`（非当前版本，优先于 hero_filter 判定）、`hero_filter`（武将过滤）、`max_keyword_only`（纯关键词超限）、`kind_quota`（类型配额）；保留块 `dropped=None`。`trace=None`（默认）零开销，返回结构与旧版逐块一致（有专门测试锁定）。CLI 侧 `python -m src.rag.retriever --query … --explain` 打印每条候选去向与保留/丢弃计数，用于定位语料/索引变动前后的召回差异。
 
 ### 3.4 RAG 注入 AI 生成
 
@@ -373,7 +373,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 ### 3.9 检索诊断与评估历史（2081b5b）
 
-**检索诊断**（`src/business/rag/retrieval_diagnostic.py` + `src/ui/maintenance/retrieval_diagnostic_dialog.py`）是只读定位工具：在"语料/索引维护前后召回为什么变了"的场景下，把每次检索的候选去向摆到桌面上。业务层 `diagnose(query, top_k, heroes)` 纯 dict 输出、不碰 Qt（函数内惰性 import Retriever），返回 `{query, heroes, top_k, items, trace, backend, elapsed_ms}`；`DiagnosticWorker(QThread)` 把检索搬出 GUI 线程，模块级 `LIVE_WORKERS: set` 兜底持有运行中线程——对话框销毁后 Python 引用丢失也不会连带析构运行中 QThread（Qt6 对 running QThread 析构是 qFatal），线程结束自移除。UI 层抽屉呈现 9 列候选去向表（block_id / 类型 / 武将 / 得分 / 来源 / rrf / 当前版 / as_of / 剔除原因），剔除原因经 `DROP_LABELS` 中文映射（与 retriever 五个丢弃点一一对应，有测试防新增丢弃点漏映射）；`below_threshold` 行的 rrf 列显示占位符"—"（RRF 融合前被丢弃，无融合分）。一个 Qt 细节：表格填充前必须 `setSortingEnabled(False)`、填完恢复——排序开启下逐 `setItem` 即时重排会错位后续按坐标写入（实测丢列/串行）。入口在知识库维护页「检索诊断」按钮（只读，关闭不触发 `refresh()`）。
+**检索诊断**（`src/business/rag/retrieval_diagnostic.py` + `src/ui/maintenance/retrieval_diagnostic_dialog.py`）是只读定位工具：在"语料/索引维护前后召回为什么变了"的场景下，把每次检索的候选去向摆到桌面上。业务层 `diagnose(query, top_k, heroes)` 纯 dict 输出、不碰 Qt（函数内惰性 import Retriever），返回 `{query, heroes, top_k, items, trace, known_heroes, backend, elapsed_ms}`；`DiagnosticWorker(QThread)` 把检索搬出 GUI 线程，模块级 `LIVE_WORKERS: set` 兜底持有运行中线程——对话框销毁后 Python 引用丢失也不会连带析构运行中 QThread（Qt6 对 running QThread 析构是 qFatal），线程结束自移除。UI 层抽屉呈现 11 列候选去向表（block_id / 类型 / 武将 / 得分 / 来源 / rrf / 当前版 / as_of / 剔除原因 / 对照 / 正文；2026-12-23 加武将过滤框、正文列与「对照」列——同一条件的上一次结果在程序运行期间留作基线，再跑一次标出新增 / 丢失 / 保留与丢弃之间的转变，`known_heroes` 用于提示过滤的武将名不在语料里），剔除原因经 `DROP_LABELS` 中文映射（与 retriever 五个丢弃点一一对应，有测试防新增丢弃点漏映射）；`below_threshold` 行的 rrf 列显示占位符"—"（RRF 融合前被丢弃，无融合分）。一个 Qt 细节：表格填充前必须 `setSortingEnabled(False)`、填完恢复——排序开启下逐 `setItem` 即时重排会错位后续按坐标写入（实测丢列/串行）。入口在知识库维护页「检索诊断」按钮（只读，关闭不触发 `refresh()`）。
 
 **评估历史**（`src/scripts/rag_eval_history.py`，纯库无 CLI）：`eval_rule_faqs` / `eval_guide_quality` 每次运行默认追加 `logs/rag/eval_history.jsonl`，entry 含 `ts / script / 各自指标 / backend / model_sha256（侧车前 12 位；没有侧车是常态不告警，侧车在却读不出时告警并留空）/ corpus_blocks / index_mb`，用于观察编码器切换与语料重建前后的指标漂移；`--no-record` 逃生，落盘失败只告警不影响评估结果，两个脚本的退出码契约不变（FAQ 命中 exit 0 / 未中 exit 1）。doctor 侧配套「RAG索引」检查组（12 组之一）：索引目录存在性、体积 ≤25MB、集合段目录唯一性（多组即历次孤立段残留）、ONNX 三件套哈希（st 回滚档 SKIP）——全部只读，不打开 chroma 数据库。
 
@@ -661,7 +661,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 
 | 接口 | 说明 |
 |------|------|
-| `diagnose(query, top_k=12, heroes=None) -> dict` | 纯 dict 输出、不碰 Qt；函数内惰性 import Retriever。返回 `{query, heroes, top_k, items, trace, backend, elapsed_ms}`，items 行含 `block_id / kind / hero / score(4位) / source / rrf(5位) / is_current / as_of / dropped / text[:160]` |
+| `diagnose(query, top_k=12, heroes=None) -> dict` | 纯 dict 输出、不碰 Qt；函数内惰性 import Retriever。返回 `{query, heroes, top_k, items, trace, known_heroes, backend, elapsed_ms}`，items 行含 `block_id / kind / hero / score(4位) / source / rrf(5位) / is_current / as_of / dropped / text[:160]` |
 | `DiagnosticWorker(QThread)` | 信号 `result_ready = Signal(object)` / `failed = Signal(str)`；`run()` 中 `LIVE_WORKERS.add(self)` … `finally: discard(self)`，异常经 `failed` 回 GUI |
 | `LIVE_WORKERS` | 模块级 `set`，兜底持有运行中线程防对话框销毁连带析构（Qt6 running QThread 析构 = qFatal） |
 
@@ -725,7 +725,7 @@ src/scripts/                      # 语料构建与维护脚本（见 4.5 参数
 | `sync_rule_stats.py` | 元规则数据段同步（六个数据段） | `--only 0.1` 等只处理指定段；`--apply` 应用差异（默认仅报告）；`--apply-candidates` 同时应用候选段；`--apply-json` 应用确认清单（退出码 0=成功/1=预检失败/2=前置失败/3=已写入但收尾未完成）；`--doc`；`--json` 差异报告输出路径 | ODS（可写） |
 | `propose_rule_changes.py` | 变更提案起草器 | `--changes-json` 变更清单 JSON；`--no-llm` 不调用 LLM 生成占位提案；`--out-dir`；`--doc`。退出码 0 / 1 无分诊基线 / 3 判定通道不可用（不写提案、不推进基线） | ODS（只读）+ 提案档案 |
 | `prejudge_validity.py` | 语料有效性 AI 预判（2026-12-20）：按被调整武将逐名调用大模型，结论写本地缓存 `data/validity_prejudge_cache.json`（不入库）；不写语料、不改判定 | `--kind guide\|combo\|all`（默认 all = 两种语料类型各自归并）。退出码 0 完成 / 2 没有待判定的武将 / 3 大模型通道不可用（未配置档案，或开头连续调用失败；已完成的预判保留） | 本地缓存（`data/`，不入 git） |
-| `apply_rule_proposal.py` | 提案合入器 | `--proposal`（必填）；`--doc`；`--skip-maintain`；`--skip-audit`。**退出码**（2026-12-19 补全）：0 已合入 / 1 未写入（条目有误或已回滚）/ 2 前置校验未过 / 3 回滚写入失败 / 4 文档已合入但元规则语料重建失败（变更记录与 `.merged` 标记先于语料重建落盘，故 4 不重复合入）/ 5 文档已合入但变更记录或 `.merged` 标记写失败（收尾未完成，本批次不可再合入；2026-12-22 补，此前崩溃的退出码 1 会被界面报成「已回滚」） | ODS（可写）+ DWD |
+| `apply_rule_proposal.py` | 提案合入器 | `--proposal`（必填）；`--doc`；`--skip-maintain`；`--skip-audit`。**退出码**（2026-12-19 补全）：0 已合入 / 1 未写入（条目有误或已回滚）/ 2 前置校验未过 / 3 回滚写入失败 / 4 文档已合入但元规则语料重建失败（变更记录与 `.merged` 标记先于语料重建落盘，故 4 不重复合入）/ 5 文档已合入但变更记录或 `.merged` 标记写失败（收尾未完成，本批次不可再合入；2026-12-22 补，此前崩溃的退出码 1 会被界面报成「已回滚」）。重复合入防护（2026-12-23）：条目落文档后原位记 `merged_at`，之后的合入跳过它；追加前查重（FAQ 按裁定列、表格行按整行、小节按标题行），内容早已在文档里的条目记为「已在文档中」并同样补标记，全部如此时母本不动、退出 0「无需写入」 | ODS（可写）+ DWD |
 | `eval_rule_faqs.py` | FAQ 裁定回归评估 | `--generate` 生成/重建评估集后退出；`--dataset`（默认 `data/rag_evals/rule_faq_eval.json`）；`--top-k`；`--limit`；`--no-record` 不追加评估历史 | 只读（评测非检索）；每次运行默认追加 `logs/rag/eval_history.jsonl` |
 | `eval_guide_quality.py` | 攻略/相性生成质量评估 | `--pick-sample` 采样 20 武将 + 10 对；`--stats`；`--guides`；`--synergies`（可多个）；`--attempts`；`--no-record` | 只读；同上追加评估历史 |
 | `export_embedding_onnx.py` | ONNX 编码器导出链（dev，依赖 torch/onnx）：fp32 导出（opset 18 + 动态轴）→ 权重内联 → 侧车 sha256.json；`--int8` 追加动态量化（产物不入包）；`--check` 只校验三件套就位；幂等（产物哈希与侧车一致即跳过） | `--int8` / `--check` | `data/rag_models/onnx`（不入 git） |
@@ -985,7 +985,7 @@ TASKS: list[dict] = [
 **检索与索引**
 - `Retriever.search` 新增 `trace` 插桩（五个丢弃点，默认 None 零开销）与 `--explain` CLI（3.3/5.1）
 - `build_index(rebuild=True)` 改整目录 `rmtree` + 新建（孤立段根除，80.9→14.8MB），删除失败 `RuntimeError` 中止
-- 检索诊断：`retrieval_diagnostic.py`（diagnose 纯 dict + DiagnosticWorker + LIVE_WORKERS 兜底）+ `retrieval_diagnostic_dialog.py`（9 列去向表、DROP_LABELS 中文映射、填充前禁排序防串行）+ 维护页「检索诊断」按钮（3.9）
+- 检索诊断：`retrieval_diagnostic.py`（diagnose 纯 dict + DiagnosticWorker + LIVE_WORKERS 兜底）+ `retrieval_diagnostic_dialog.py`（11 列去向表：含对照与正文；武将过滤框；DROP_LABELS 中文映射、填充前禁排序防串行）+ 维护页「检索诊断」按钮（3.9）
 - `config.py` 新增 `EMBEDDING_BACKEND` / `ONNX_MODEL_DIR` / `RAG_EMBED_THREADS`（4.1）
 
 **评估与体检**

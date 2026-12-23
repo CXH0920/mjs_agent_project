@@ -60,6 +60,7 @@ def _trace_append(trace, item, dropped):
         'is_current': meta.get('is_current', 'true'),
         'as_of': meta.get('as_of', ''),
         'dropped': dropped,
+        'text': item.get('text') or '',  # 诊断表据此显示每条候选的正文
     })
 
 

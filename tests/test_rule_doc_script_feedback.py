@@ -80,6 +80,18 @@ def test_apply_proposal_result_covers_every_merge_outcome() -> None:
     assert set(APPLY_NOTICE_NOTES) == {4, 5}
 
 
+def test_apply_proposal_result_distinguishes_nothing_written() -> None:
+    """条目内容早已在母本里（同文草案 / 标记机制上线前合入过的批次）：母本未动、语料未重建，
+    不能报成「合入完成」；正常合入时顺带说明有几条未重复写入。"""
+    tone, title, message, action = apply_proposal_result(0, "无需写入：5 条已在文档中，已标记为已合入。")
+    assert (tone, title, action) == (TONE_INFO, "无需写入", None)
+    assert "5 条" in message and "不会再重复写入" in message and "语料已重建" not in message
+
+    message = apply_proposal_result(
+        0, "已合入 2 项：P-01、P-02\n另有 3 条已在文档中，未重复写入：P-03、P-04、P-05")[2]
+    assert "2 项已写入母本" in message and "另有 3 条已在文档中，未重复写入" in message
+
+
 def test_apply_json_result_offers_rebuild_and_retry() -> None:
     tone, title, message, action = apply_json_result(0, "已应用 2 处确认差异（0.1、3.2）")
     assert (tone, title, action) == (TONE_SUCCESS, "已更新数据段", ("重建元规则语料", REBUILD_RULE_CORPUS))

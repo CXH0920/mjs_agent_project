@@ -47,7 +47,7 @@ def test_faq_new_appends_with_next_number():
         {"id": "P-01", "type": "faq_new", "target": "5.2", "status": "approved",
          "suggested_text": "酒与怒气连用计数独立", "source": "人工确认"}
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == ["P-01"]
     assert errors == []
     assert "| 19 | 酒与怒气连用计数独立 | 人工确认 |" in new_text
@@ -59,7 +59,7 @@ def test_faq_revise_in_place():
         {"id": "P-01", "type": "faq_revise", "target": "faq_017", "status": "revised",
          "suggested_text": "新获得的技能是全新技能（修订）", "source": "人工确认"}
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == ["P-01"]
     assert "| 17 | 新获得的技能是全新技能（修订） | 人工确认 |" in new_text
     assert "王元姬躬执纺绩" not in new_text
@@ -70,7 +70,7 @@ def test_term_new_appends_to_table_end():
         {"id": "P-01", "type": "term_new", "target": "1.1", "status": "approved",
          "suggested_text": "| 新牌型 | 定义 | 人工确认 |"}
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == ["P-01"]
     assert "| 行动牌 | 杀、闪避、蟠桃、怒气、易 | 已确认 |\n| 新牌型 | 定义 | 人工确认 |" in new_text
 
@@ -81,7 +81,7 @@ def test_row_revise_replaces_exact_line():
          "old_text": "| 行动牌 | 杀、闪避、蟠桃、怒气、易 | 已确认 |",
          "suggested_text": "| 行动牌 | 杀、闪避、蟠桃、怒气、易、新 | 已确认 |"}
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == ["P-01"]
     assert "| 行动牌 | 杀、闪避、蟠桃、怒气、易、新 | 已确认 |" in new_text
 
@@ -91,7 +91,7 @@ def test_section_new_appended_to_chapter_end():
         {"id": "P-01", "type": "section_new", "target": "4", "status": "approved",
          "suggested_text": "### 4.11 新机制 X\n\n- 新机制描述"}
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == ["P-01"]
     assert "### 4.11 新机制 X" in new_text
     # 插在 4.1 之后、## 5 之前
@@ -105,7 +105,7 @@ def test_rejected_and_pending_skipped():
         {"id": "P-02", "type": "faq_new", "target": "5.2", "status": "pending",
          "suggested_text": "也不应合入"}
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == []
     assert new_text == DOC
 
@@ -114,7 +114,7 @@ def test_unknown_type_reports_error():
     proposal = {"items": [
         {"id": "P-01", "type": "bogus", "status": "approved", "suggested_text": "x"}
     ]}
-    _, applied, errors = arp.apply_proposal(DOC, proposal)
+    _, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == []
     assert any("未知类型" in e for e in errors)
 
@@ -595,6 +595,149 @@ def test_main_bookkeeping_and_corpus_failure_still_exits_5(monkeypatch, tmp_path
     assert "changelog 追加没写成功" in out and "元规则语料重建失败" in out and "语料构建失败明细" in out
 
 
+# ---------------------------------------------------------------------------
+# 重复合入防护：条目「已合入」标记 + 追加前查重
+# ---------------------------------------------------------------------------
+
+def _write_proposal(tmp_path, items):
+    proposal = tmp_path / "CP-merge.json"
+    proposal.write_text(json.dumps({"proposal_id": "CP-merge", "items": items}, ensure_ascii=False),
+                        encoding="utf-8")
+    return proposal
+
+
+def _items_of(proposal):
+    return json.loads(proposal.read_text(encoding="utf-8"))["items"]
+
+
+def _merge_main(monkeypatch, proposal, doc):
+    """跑一次合入 main（跳过真实 audit 与语料重建；changelog 不落项目目录）。"""
+    monkeypatch.setattr(arp, "append_changelog", lambda *a, **k: None)
+    monkeypatch.setattr("sys.argv", ["apply_rule_proposal", "--proposal", str(proposal),
+                                     "--doc", str(doc), "--skip-audit", "--skip-maintain"])
+    try:
+        arp.main()
+    except SystemExit as exc:
+        assert exc.code == 0, exc.code  # 「无可合入」以 0 结束；其余退出码都是失败
+
+
+def test_main_second_merge_writes_nothing_and_marks_items(monkeypatch, tmp_path, capsys):
+    """合入成功后条目原位记 merged_at：同一批次再合一次不再写入（此前追加类会重复落行）。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    proposal = _write_proposal(tmp_path, [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "status": "approved", "suggested_text": "裁定甲"},
+        {"id": "P-02", "type": "term_new", "target": "1.1", "status": "approved",
+         "suggested_text": "| 新牌型 | 定义 | 人工确认 |"},
+    ])
+
+    _merge_main(monkeypatch, proposal, doc)
+
+    merged_doc = doc.read_text(encoding="utf-8")
+    assert "已合入 2 项" in capsys.readouterr().out
+    assert merged_doc.count("| 19 | 裁定甲 |") == 1
+    assert merged_doc.count("| 新牌型 | 定义 | 人工确认 |") == 1
+    assert all(item.get("merged_at") for item in _items_of(proposal))
+
+    _merge_main(monkeypatch, proposal, doc)
+
+    assert "无可合入" in capsys.readouterr().out
+    assert doc.read_text(encoding="utf-8") == merged_doc
+
+
+def test_main_partial_merge_then_newly_approved_only_writes_new_items(monkeypatch, tmp_path, capsys):
+    """先合 2 条、再审过 1 条合第二次：只写新通过的那条，前两条不再写一遍。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    proposal = _write_proposal(tmp_path, [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "status": "approved", "suggested_text": "裁定甲"},
+        {"id": "P-02", "type": "faq_new", "target": "5.2", "status": "approved", "suggested_text": "裁定乙"},
+        {"id": "P-03", "type": "faq_new", "target": "5.2", "status": "pending", "suggested_text": "裁定丙"},
+    ])
+    _merge_main(monkeypatch, proposal, doc)
+    assert "已合入 2 项" in capsys.readouterr().out
+
+    items = _items_of(proposal)
+    items[2]["status"] = "approved"  # 同界面审阅写回：只改状态，前两条的标记原样保留
+    proposal.write_text(json.dumps({"proposal_id": "CP-merge", "items": items}, ensure_ascii=False),
+                        encoding="utf-8")
+
+    _merge_main(monkeypatch, proposal, doc)
+
+    merged_doc = doc.read_text(encoding="utf-8")
+    assert "已合入 1 项" in capsys.readouterr().out
+    assert (merged_doc.count("裁定甲"), merged_doc.count("裁定乙"), merged_doc.count("裁定丙")) == (1, 1, 1)
+    assert all(item.get("merged_at") for item in _items_of(proposal))
+
+
+def test_apply_proposal_dedups_identical_append_drafts():
+    """同文草案（同一裁定 / 同一表格行 / 同一标题的小节出现多次）只落一行，其余记为已在文档中。"""
+    proposal = {"items": [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "status": "approved",
+         "suggested_text": "裁定甲", "source": "数据统计"},
+        {"id": "P-02", "type": "faq_new", "target": "5.2", "status": "approved",
+         "suggested_text": "裁定甲", "source": "人工确认"},
+        {"id": "P-03", "type": "term_new", "target": "1.1", "status": "approved",
+         "suggested_text": "| 新牌型 | 定义 | 来源 |"},
+        {"id": "P-04", "type": "term_new", "target": "1.1", "status": "approved",
+         "suggested_text": "| 新牌型 | 定义 | 来源 |"},
+        {"id": "P-05", "type": "section_new", "target": "4", "status": "approved",
+         "suggested_text": "### 4.11 新机制\n\n- 描述"},
+        {"id": "P-06", "type": "section_new", "target": "4", "status": "approved",
+         "suggested_text": "### 4.11 新机制\n\n- 另一种说法"},
+    ]}
+
+    new_text, applied, present, errors = arp.apply_proposal(DOC, proposal)
+
+    assert (applied, present, errors) == (["P-01", "P-03", "P-05"], ["P-02", "P-04", "P-06"], [])
+    assert new_text.count("裁定甲") == 1
+    assert new_text.count("| 新牌型 | 定义 | 来源 |") == 1
+    assert new_text.count("### 4.11 新机制") == 1
+
+
+def test_apply_proposal_treats_already_landed_items_as_present():
+    """条目没有「已合入」标记、内容却早已在文档里（标记机制上线前合入的批次）：不写、不算错，
+    记为已在文档中——原位修订类同样认（此前重跑会报「找不到原行」「未产生任何修改」）。"""
+    proposal = {"items": [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "status": "approved",
+         "suggested_text": "新获得的技能是全新技能"},
+        {"id": "P-02", "type": "faq_revise", "target": "faq_018", "status": "revised",
+         "suggested_text": "增益效果在下个出牌阶段开始时才生效"},
+        {"id": "P-03", "type": "row_revise", "status": "approved",
+         "old_text": "| 行动牌 | 旧内容 | 已确认 |",
+         "suggested_text": "| 行动牌 | 杀、闪避、蟠桃、怒气、易 | 已确认 |"},
+    ]}
+
+    new_text, applied, present, errors = arp.apply_proposal(DOC, proposal)
+
+    assert (new_text, applied, errors) == (DOC, [], [])
+    assert present == ["P-01", "P-02", "P-03"]
+
+
+def test_main_nothing_to_write_only_marks_items(monkeypatch, tmp_path, capsys):
+    """全部条目都已在文档里：母本一字不动、不跑校验与语料重建，只补条目标记与整批标记。"""
+    doc = tmp_path / "doc.md"
+    doc.write_text(DOC, encoding="utf-8")
+    proposal = _write_proposal(tmp_path, [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "status": "approved",
+         "suggested_text": "新获得的技能是全新技能"},
+        {"id": "P-02", "type": "row_revise", "status": "approved",
+         "old_text": "| 行动牌 | 旧内容 | 已确认 |",
+         "suggested_text": "| 行动牌 | 杀、闪避、蟠桃、怒气、易 | 已确认 |"},
+    ])
+    monkeypatch.setattr(arp, "run_audit_strict",
+                        lambda _p: pytest.fail("母本未改动，不应跑校验"))
+    monkeypatch.setattr(arp, "run_maintain_rules", lambda: pytest.fail("母本未改动，不应重建语料"))
+    writes = _spy_atomic_write(monkeypatch)
+
+    _merge_main(monkeypatch, proposal, doc)
+
+    assert "无需写入：2 条已在文档中，已标记为已合入" in capsys.readouterr().out
+    assert writes == [] and doc.read_text(encoding="utf-8") == DOC
+    assert all(item.get("merged_at") for item in _items_of(proposal))
+    assert (tmp_path / "CP-merge.json.merged").is_file()
+
+
 def test_non_merge_types_skipped_even_when_approved():
     """无需动母本 / 修订指引 / 判定失败的条目即使被确认也不落文档（旧行为报"未知类型"整单失败）。"""
     proposal = {"items": [
@@ -605,7 +748,7 @@ def test_non_merge_types_skipped_even_when_approved():
         {"id": "P-04", "type": "faq_new", "target": "5.2", "status": "approved",
          "suggested_text": "真实草案", "source": "人工确认"},
     ]}
-    new_text, applied, errors = arp.apply_proposal(DOC, proposal)
+    new_text, applied, _present, errors = arp.apply_proposal(DOC, proposal)
     assert applied == ["P-04"]
     assert errors == []
     assert "| 19 | 真实草案 | 人工确认 |" in new_text

@@ -35,6 +35,9 @@ Result = tuple | None
 _VIEW_LOG = ("查看日志", VIEW_LOG)
 _APPLIED_RE = re.compile(r"已合入 (\d+) 项")
 _APPLIED_DIFFS_RE = re.compile(r"已应用 (\d+) 处确认差异")
+# 合入器的两种附带结论：全部条目早已在母本里（只补标记）/ 部分条目早已在母本里（未重复写入）
+_NOOP_RE = re.compile(r"无需写入：(\d+) 条已在文档中")
+_SKIPPED_RE = re.compile(r"另有 (\d+) 条已在文档中")
 
 # 日志结论行用的说明（退出码 → 文案）：与下方结果条是同一个结论，不另写一套口径。
 # 宿主以 failure_codes / sentinel_codes 的形式交给 RuleDocPanel._run_script
@@ -133,10 +136,17 @@ def apply_proposal_result(code: int, output: str) -> Result:
         # 不套「已回滚、文档未被改动」：崩溃点若在母本写入之后，这句并不成立
         return _failure("合入失败", "脚本异常中止；请先按执行日志确认母本状态，再决定是否重试。")
     if code == 0:
+        noop = _NOOP_RE.search(output or "")
+        if noop:
+            # 母本未动、语料也未重建：不能套「合入完成」
+            return (TONE_INFO, "无需写入",
+                    f"{noop.group(1)} 条已确认项的内容此前已在母本中，已标记为已合入，不会再重复写入。", None)
         count = _APPLIED_RE.search(output or "")
         what = f"{count.group(1)} 项" if count else "已确认的条目"
+        skipped = _SKIPPED_RE.search(output or "")
+        note = f"另有 {skipped.group(1)} 条已在文档中，未重复写入。" if skipped else ""
         return (TONE_SUCCESS, "合入完成",
-                f"{what}已写入母本，元规则语料已重建。向量索引待同步后向量检索才跟上"
+                f"{what}已写入母本，{note}元规则语料已重建。向量索引待同步后向量检索才跟上"
                 "（知识库维护页顶部可立即同步）。", None)
     if code == 1:
         return _failure("未合入：条目有误，或合入后校验未过",

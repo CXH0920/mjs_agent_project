@@ -70,8 +70,9 @@ def test_trace_records_all_fields_and_matches_results():
     kept_ids = [t["block_id"] for t in trace if t["dropped"] is None]
     assert kept_ids == [it["block_id"] for it in res]
     fields = {"block_id", "kind", "hero", "score", "source",
-              "rrf", "is_current", "as_of", "dropped"}
+              "rrf", "is_current", "as_of", "dropped", "text"}  # text：检索诊断表显示候选正文
     assert all(set(t) == fields for t in trace)
+    assert all(t["text"] for t in trace)
     assert all(t["source"] in ("vector", "keyword", "vector+kw") for t in trace)
     assert all(t["rrf"] > 0 for t in trace if t["dropped"] != "below_threshold")
 

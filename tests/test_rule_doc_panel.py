@@ -1132,6 +1132,44 @@ def test_apply_button_follows_mergeable_items(tmp_path):
     assert not tab._apply_button.isEnabled()  # 清单为空/提案损坏降级为空态时同样禁用
 
 
+def test_merged_items_are_labelled_and_excluded_from_apply(tmp_path):
+    """合入完成的条目状态列显示「已合入」、不计入可合入条数：按钮回到（0）并禁用（此前仍显示 N 且可点）；
+    之后新通过的条目照常计入。"""
+    _app()
+    root = _make_root(tmp_path)
+    (root / "docs" / "archive" / "proposals" / "CP-2026-08-16-01.json").unlink()
+    items = [
+        {"id": "P-01", "type": "faq_new", "target": "5.2", "suggested_text": "裁定甲", "status": "approved",
+         "merged_at": "2026-12-23 10:00:00"},
+        {"id": "P-02", "type": "term_new", "target": "1.1", "suggested_text": "| 新牌型 | 定义 | 来源 |",
+         "status": "revised", "merged_at": "2026-12-23 10:00:00"},
+        {"id": "P-03", "type": "faq_new", "target": "5.2", "suggested_text": "裁定丙", "status": "pending"},
+    ]
+    _write_proposal(root, "CP-2026-12-01-01", items, merged=True)
+    panel = RuleDocPanel(root)
+    tab = panel._proposal_tab
+
+    def status_of(item_id: str) -> str:
+        row = next(r for r in range(tab._table.rowCount()) if tab._table.item(r, 0).text() == item_id)
+        return tab._table.item(row, 4).text()
+
+    assert (status_of("P-01"), status_of("P-02"), status_of("P-03")) == ("已合入", "已合入", "待确认")
+    assert "已合入 2" in tab._summary_label.text()
+    assert tab._apply_button.text() == "合入已确认提案（0）"
+    assert not tab._apply_button.isEnabled()
+    assert tab._combo.itemText(0) == "CP-2026-12-01-01（3 条，已确认 0） · 待处理 1 · 已合入"
+
+    items[2]["status"] = "approved"  # 合入之后又通过一条：只有它计入
+    _write_proposal(root, "CP-2026-12-01-01", items, merged=True)
+    tab.refresh_proposals()
+    tab.load_detail()
+
+    assert status_of("P-03") == "已确认"
+    assert tab._apply_button.text() == "合入已确认提案（1）"
+    assert tab._apply_button.isEnabled()
+    assert "已确认 1" in tab._combo.itemText(0)
+
+
 def test_proposal_combo_marks_pending_and_sinks_merged_batches(tmp_path):
     """清单标签带「待处理 N」「已合入」；已合入批次沉底，默认选中第一个未合入批次。"""
     _app()
@@ -1181,7 +1219,7 @@ def test_apply_confirm_text_states_count_and_previous_merge(tmp_path, monkeypatc
     _write(Path(str(tab._combo.currentData()) + ".merged"), {"merged_at": "2026-09-16 10:00:00"})
     tab._apply()
 
-    assert "此前已合入过" in asked[1][2]
+    assert "此前已合入过" in asked[1][2] and "不会重复写入" in asked[1][2]
     assert emitted == [tab._combo.currentData()] * 2
 
 

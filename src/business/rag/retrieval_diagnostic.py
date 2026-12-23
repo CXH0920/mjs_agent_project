@@ -51,6 +51,9 @@ def diagnose(query: str, top_k: int = 12, heroes: list[str] | None = None) -> di
         "top_k": top_k,
         "items": result_rows,
         "trace": trace,
+        # 语料里的全部武将名：界面据此提示过滤名字写错（检索时语料块已加载，此处不额外读盘）
+        "known_heroes": sorted({meta.get("hero") for _bid, _text, meta in getattr(retriever, "blocks", ())
+                                if meta.get("hero")}),
         "backend": config.EMBEDDING_BACKEND,
         "elapsed_ms": elapsed_ms,
     }

@@ -117,7 +117,7 @@ def list_proposals(root: Path) -> list[dict]:
             "created_at": data.get("created_at", ""),
             "total": len(items),
             "none": sum(1 for i in items if i.get("type") == NONE_TYPE),
-            "approved": sum(1 for i in items if i.get("status") in ("approved", "revised")),
+            "approved": sum(1 for i in items if i.get("status") in ("approved", "revised") and not i.get("merged_at")),
             "rejected": sum(1 for i in items if i.get("status") == "rejected"),
             # 待处理按条目计数：无需动母本的判定记录不算待办，但也不再从总数里扣一次——
             # 旧公式「总数 − none − approved − rejected」遇 none 且已驳回的条目会重复扣减成 -1

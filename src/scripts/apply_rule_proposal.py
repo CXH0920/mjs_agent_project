@@ -14,6 +14,13 @@ maintain_rag.py --only 元规则 → changelog 追加 → 提案归档。
 只审阅、不落文档的条目类型（none / revise_manual / triage_failed）即使被确认也跳过：
 它们是分诊判定与修订指引，没有可合入的文档内容。
 
+重复合入防护（追加类再写一遍就是重复行，文档校验查不出来）：
+- 条目落文档后原位记 merged_at，之后的合入跳过它——先合 3 条、再通过几条合第二次，
+  只写新通过的条目；
+- 追加前查重：同一裁定 / 同一表格行 / 同一标题的小节已在文档里就不再追加，记为
+  「已在文档中」；原位修订的目标行已是新内容时同样如此。同文草案、以及标记机制
+  上线前合入过的批次，再合一次也不会重复，只会把标记补齐。
+
 用法：
     python -m src.scripts.apply_rule_proposal --proposal docs/archive/proposals/CP-xxx.json
     python -m src.scripts.apply_rule_proposal --proposal xxx.json --doc docs/元规则整理-完整版.md
@@ -36,7 +43,7 @@ import sys
 
 from src.business.rag.rule_doc_service import NON_MERGE_TYPES, build_faq_revise_row
 from src.config.env import PROJECT_ROOT as ROOT
-from src.data.json_repository import atomic_write_text
+from src.data.json_repository import atomic_write_json, atomic_write_text
 from src.scripts.rag_script_io import HEADING_RE, SEPARATOR_RE, install_crash_logger, setup_stdout
 
 DEFAULT_DOC = os.path.join(ROOT, 'docs', '元规则整理-完整版.md')
@@ -88,21 +95,31 @@ def max_faq_no(lines):
     return mx
 
 
+def _faq_ruling(line):
+    """FAQ 行的裁定列（第 2 列）；不是 FAQ 行返回 None。"""
+    m = re.match(r'^\|\s*\d+\s*\|\s*([^|]+?)\s*\|', line)
+    return m.group(1) if m else None
+
+
 # ---------------------------------------------------------------------------
 # 合入动作
 # ---------------------------------------------------------------------------
 
-def _apply_faq_new(lines, item, errors):
+def _apply_faq_new(lines, item, errors, present):
     """FAQ 追加到 5.1/5.2 表末尾；target 形如 '5.1' / '5.2'。"""
     sec = find_section(lines, item.get('target', '5.2'))
     if not sec:
         errors.append('%s: 找不到章节 %s' % (item['id'], item['target']))
         return lines
-    no = max_faq_no(lines) + 1
     text = (item.get('edited_text') or item.get('suggested_text') or '').strip()
     if not text:
         errors.append('%s: 缺少裁定文本' % item['id'])
         return lines
+    if any(_faq_ruling(ln) == text for ln in lines):
+        # 同一裁定已在表里（同文草案 / 此前合入过）：再追加就是重复行
+        present.append(item['id'])
+        return lines
+    no = max_faq_no(lines) + 1
     source = item.get('source', '人工确认')
     new_line = '| %d | %s | %s |' % (no, text, source)
     # 在目标表数据行末尾插入（最后一个数据行之后）
@@ -116,7 +133,7 @@ def _apply_faq_new(lines, item, errors):
     return lines
 
 
-def _apply_faq_revise(lines, item, errors):
+def _apply_faq_revise(lines, item, errors, present):
     """FAQ 行原位修订；target 形如 'faq_061'。"""
     m = re.match(r'faq_(\d+)', item.get('target', ''))
     if not m:
@@ -128,16 +145,18 @@ def _apply_faq_revise(lines, item, errors):
     for i, ln in enumerate(lines):
         mm = re.match(r'^\|\s*%d\s*\|' % no, ln)
         if mm:
-            if source:
-                lines[i] = '| %d | %s | %s |' % (no, text, source)
+            new_line = ('| %d | %s | %s |' % (no, text, source) if source
+                        else build_faq_revise_row(ln, text))
+            if lines[i] == new_line:
+                present.append(item['id'])  # 已是修订后的内容：此前合入过
             else:
-                lines[i] = build_faq_revise_row(ln, text)
+                lines[i] = new_line
             return lines
     errors.append('%s: 找不到 FAQ %d' % (item['id'], no))
     return lines
 
 
-def _apply_term_new(lines, item, errors):
+def _apply_term_new(lines, item, errors, present):
     """术语/动作/状态行追加到指定表末尾；target 形如 '1.1' / '1.2' / '1.3' / '0.3' / '0.4'。"""
     sec = find_section(lines, item.get('target', '1.1'))
     if not sec:
@@ -151,11 +170,14 @@ def _apply_term_new(lines, item, errors):
     if not rows:
         errors.append('%s: 章节 %s 无可追加的表格' % (item['id'], item['target']))
         return lines
+    if any(ln.strip() == new_line for _i, ln in rows):
+        present.append(item['id'])  # 同一行已在目标表里
+        return lines
     lines.insert(rows[-1][0] + 1, new_line)
     return lines
 
 
-def _apply_row_revise(lines, item, errors):
+def _apply_row_revise(lines, item, errors, present):
     """表格行原位替换；target 为块 ID 或章节前缀，old_text 精确匹配原行。"""
     old = item.get('old_text') or ''
     new = (item.get('edited_text') or item.get('suggested_text') or '').strip()
@@ -168,11 +190,14 @@ def _apply_row_revise(lines, item, errors):
             lines[i] = new
             hit += 1
     if hit == 0:
-        errors.append('%s: 找不到原行（old_text 不匹配）' % item['id'])
+        if any(ln.strip() == new.strip() for ln in lines):
+            present.append(item['id'])  # 原行已不在、新行已就位：此前合入过
+        else:
+            errors.append('%s: 找不到原行（old_text 不匹配）' % item['id'])
     return lines
 
 
-def _apply_section_new(lines, item, errors):
+def _apply_section_new(lines, item, errors, present):
     """新 ### 小节追加到指定章末尾；target 形如 '4'，suggested_text 为小节全文。"""
     text = (item.get('edited_text') or item.get('suggested_text') or '').strip()
     if not text:
@@ -194,6 +219,10 @@ def _apply_section_new(lines, item, errors):
         if m and len(m.group(1)) == 2:
             ch_end = i
             break
+    heading = text.splitlines()[0].strip()
+    if any(lines[i].strip() == heading for i in range(ch_start, ch_end)):
+        present.append(item['id'])  # 章内已有同名标题的小节：再追加就是重复小节
+        return lines
     # 在章末尾插入（下一个 ## 之前），若章尾是 --- 分隔线则插在分隔线之前
     insert_at = ch_end
     if insert_at > ch_start and lines[insert_at - 1].strip() == '---':
@@ -213,9 +242,15 @@ APPLYERS = {
 
 
 def apply_proposal(doc_text, proposal):
-    """执行合入，返回 (new_text, applied_ids, errors)。仅处理 status=approved/revised。"""
+    """执行合入，返回 (new_text, applied, present, errors)。
+
+    仅处理 status=approved/revised 且未合入过（无 merged_at）的条目。applied 是本次写入
+    文档的条目；present 是内容早已在文档里、无需再写的条目（同文草案 / 标记机制上线前
+    合入过的批次）——调用方同样要给它们记「已合入」标记。
+    """
     lines = doc_text.splitlines()
     applied = []
+    present = []
     errors = []
     for item in proposal.get('items', []):
         status = item.get('status', 'pending')
@@ -223,17 +258,21 @@ def apply_proposal(doc_text, proposal):
             continue  # pending/rejected 跳过
         if item.get('type') in NON_MERGE_TYPES:
             continue  # 分诊判定/修订指引：确认只是审阅留痕，没有可落文档的内容
+        if item.get('merged_at'):
+            continue  # 已合入过的条目不再落文档（追加类会重复落行）
         applier = APPLYERS.get(item.get('type'))
         if applier is None:
             errors.append('%s: 未知类型 %s' % (item['id'], item.get('type')))
             continue
         before = list(lines)
-        lines = applier(lines, item, errors)
+        lines = applier(lines, item, errors, present)
+        if item['id'] in present:
+            continue
         if lines == before and item['id'] not in [e.split(':')[0] for e in errors]:
             errors.append('%s: 未产生任何修改' % item['id'])
         else:
             applied.append(item['id'])
-    return '\n'.join(lines), applied, errors
+    return '\n'.join(lines), applied, present, errors
 
 
 # ---------------------------------------------------------------------------
@@ -283,15 +322,23 @@ def append_changelog(proposal, applied, errors, changelog_path=DEFAULT_CHANGELOG
     atomic_write_text(changelog_path, '\n'.join(lines) + '\n')
 
 
-def archive_proposal(proposal_path):
-    """提案文件追加 .merged 标记（不删除原文件）。"""
-    if os.path.exists(proposal_path):
-        archive = proposal_path + '.merged'
-        with open(proposal_path, encoding='utf-8') as f:
-            data = json.load(f)
-        data['merged_at'] = __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-        with open(archive, 'w', encoding='utf-8', newline='\n') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+def archive_proposal(proposal_path, merged_ids=()):
+    """合入留痕：条目原位记 merged_at（再次合入时跳过的依据），并另存 .merged 副本（整批标记）。
+
+    此前只有整批副本、合入器不读它：先合 3 条、再通过几条合第二次时，前 3 条会再写一遍。
+    """
+    if not os.path.exists(proposal_path):
+        return
+    with open(proposal_path, encoding='utf-8') as f:
+        data = json.load(f)
+    stamp = __import__('datetime').datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    for item in data.get('items', []):
+        if item.get('id') in merged_ids:
+            item['merged_at'] = stamp
+    data['merged_at'] = stamp
+    atomic_write_json(proposal_path, data)
+    with open(proposal_path + '.merged', 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def main():
@@ -309,15 +356,25 @@ def main():
     with open(args.doc, encoding='utf-8') as f:
         doc_text = f.read()
 
-    new_text, applied, errors = apply_proposal(doc_text, proposal)
+    new_text, applied, present, errors = apply_proposal(doc_text, proposal)
     if errors:
         print('合入错误：')
         for e in errors:
             print('  -', e)
         print('未写回文档，请修正提案后重试。')
         sys.exit(1)
-    if not applied:
+    if not applied and not present:
         print('无可合入的提案项（需 status=approved/revised）。')
+        sys.exit(0)
+    if not applied:
+        # 条目内容都已在文档里（同文草案 / 标记机制上线前合入过的批次）：母本不用动，
+        # 也就不跑校验与语料重建，只补「已合入」标记——之后它们不再算作可合入
+        try:
+            archive_proposal(args.proposal, present)
+        except Exception as error:  # noqa: BLE001 — 与下方收尾同口径：母本未动，如实报原因
+            print(f'❌ 无需写入，但提案「已合入」标记没写成功（{error}）；母本未被改动，请修正后重试。')
+            sys.exit(1)
+        print('无需写入：%d 条已在文档中，已标记为已合入。' % len(present))
         sys.exit(0)
 
     # 前置校验：先确认未改动的母本本身能过严格校验。--strict 下任一既有问题（常见为
@@ -352,7 +409,7 @@ def main():
     # 崩溃的退出码是 1，界面会报成「已回滚」，同一批已确认条目随之可被再次合入
     traces = []
     for label, finish in (("changelog 追加", lambda: append_changelog(proposal, applied, errors)),
-                          ("提案「已合入」标记", lambda: archive_proposal(args.proposal))):
+                          ("提案「已合入」标记", lambda: archive_proposal(args.proposal, applied + present))):
         try:
             finish()
         except Exception as error:  # noqa: BLE001 — 提案缺字段等非 IO 异常同样发生在母本写入之后
@@ -373,6 +430,8 @@ def main():
         print('请勿再次合入本批次提案；明细见执行日志。')
         sys.exit(5)
     print('已合入 %s 项：%s' % (len(applied), '、'.join(applied)))
+    if present:
+        print('另有 %d 条已在文档中，未重复写入：%s' % (len(present), '、'.join(present)))
     if errors:
         print('提示（不影响合入）：')
         for e in errors:
