@@ -121,6 +121,16 @@ QTabWidget#{object_name} QTabBar::tab:selected {{
     color: {PRIMARY};
     border-bottom: 2px solid {PRIMARY};
     font-weight: bold;
+}}
+/* 页签随所在面板禁用时（维护任务期间的武将分类面板）置灰：没有这两条时同面板的按钮
+   已置灰、页签看着仍可点。选中页签保留下划线以示当前所在页，文字、下划线色与加粗一并让位 */
+QTabWidget#{object_name} QTabBar::tab:disabled {{
+    color: {BORDER_STRONG};
+}}
+QTabWidget#{object_name} QTabBar::tab:selected:disabled {{
+    color: {BORDER_STRONG};
+    border-bottom-color: {BORDER_STRONG};
+    font-weight: normal;
 }}"""
 
 

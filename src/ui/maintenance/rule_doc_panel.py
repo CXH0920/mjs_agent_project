@@ -260,9 +260,9 @@ class RuleDocPanel(QWidget):
         self._runner.cancel()
 
     def set_scripts_enabled(self, enabled: bool) -> None:
-        """宿主构建执行期间禁用本面板脚本入口（壳上按钮与子页签脚本按钮一并置灰）。"""
+        """宿主构建执行期间禁用本面板脚本入口（壳上按钮与子页签的脚本按钮、「开始检查」一并置灰）。"""
         self._refresh_button.setEnabled(enabled)
-        for tab in (self._proposal_tab, self._diff_tab):
+        for tab in (self._audit_tab, self._proposal_tab, self._diff_tab):
             tab.set_busy(not enabled)
 
     def focus_proposal(self) -> None:

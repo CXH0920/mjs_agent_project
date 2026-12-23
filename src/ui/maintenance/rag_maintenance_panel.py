@@ -742,6 +742,10 @@ class RagMaintenancePanel(QWidget):
                        self._refine_button, self._diagnose_button, self._zoom_button,
                        *self._rebuild_buttons.values()):
             button.setEnabled(not busy)
+        # 四个数据对象面板整体禁用：任务期间保存源数据，可能落在该语料任务「已读源、未写出」
+        # 的窗口里——语料按修改时间判为「最新」却不含这次保存，指纹还会被记成已处理
+        for panel in (self._classification, self._special_cards, self._card_points, self._equip_attrs):
+            panel.setEnabled(not busy)
         self._workspace.set_interactive(not busy)
         self._weekly_banner.setEnabled(not busy)
         self._workbench.set_enabled(not busy)

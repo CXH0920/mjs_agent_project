@@ -687,6 +687,23 @@ def test_audit_empty_state_check_button_runs_serial_check(tmp_path, monkeypatch)
     assert "ERROR" not in panel._audit_tab._detail_empty.description_label.text()
 
 
+def test_host_busy_keeps_check_button_disabled_until_host_is_free(tmp_path):
+    """宿主有脚本在跑时「开始检查」置灰；本页签自己的检查结束回调不会把它提前恢复可用
+    （串行检查的后半段——差异同步——还在跑）。"""
+    _app()
+    panel = RuleDocPanel(_make_root(tmp_path))
+    check = panel._audit_tab._check_button
+    assert check.isEnabled()
+
+    panel._audit_tab.set_checking(True)
+    panel.set_scripts_enabled(False)
+    panel._audit_tab.set_checking(False)
+
+    assert not check.isEnabled()
+    panel.set_scripts_enabled(True)
+    assert check.isEnabled()
+
+
 def test_audit_tab_blocked_start_restores_check_state(tmp_path, monkeypatch):
     """入口被拦（已有任务在跑）时没有完成回调，检查态须就地撤回，否则按钮永久禁用。"""
     _app()

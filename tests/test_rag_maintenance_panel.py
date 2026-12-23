@@ -1096,6 +1096,29 @@ def test_busy_state_resets_nav_row_cursor(tmp_path: Path) -> None:
     panel.close()
 
 
+def test_busy_state_disables_data_source_panels(tmp_path: Path) -> None:
+    """任务期间四个数据对象面板整体禁用：保存源数据可能落进该语料任务「已读源、未写出」的窗口，
+    语料会显示「最新」却不含这次保存。元规则母本面板保留（审阅、登记疑难不写语料来源），
+    只置灰脚本入口与「开始检查」；任务结束全部恢复。"""
+    _app()
+    panel = _panel(_make_root(tmp_path))
+    data_panels = (panel._classification, panel._special_cards, panel._card_points, panel._equip_attrs)
+    rule_doc = panel._rule_doc
+
+    panel._set_busy(True)
+
+    assert not any(p.isEnabled() for p in data_panels)
+    assert not panel._classification._save_button.isEnabled()
+    assert rule_doc.isEnabled()
+    assert not rule_doc._audit_tab._check_button.isEnabled()
+
+    panel._set_busy(False)
+
+    assert all(p.isEnabled() for p in data_panels)
+    assert rule_doc._audit_tab._check_button.isEnabled()
+    panel.close()
+
+
 # ---------------------------------------------------------------
 # 长任务反馈：进度 / 取消 / 结局（maintenance_task_state 接线）
 # ---------------------------------------------------------------

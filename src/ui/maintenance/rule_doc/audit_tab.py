@@ -39,6 +39,8 @@ class AuditTab(QWidget):
         self._root = root
         self._counts = {"ERROR": 0, "WARN": 0, "INFO": 0}
         self._has_result = False  # 是否渲染过至少一次 audit 结果（空态文案据此切换）
+        self._checking = False    # 本页签发起的检查进行中
+        self._busy = False        # 宿主有脚本在跑（见 set_busy）
         self._build_ui()
 
     @property
@@ -88,9 +90,22 @@ class AuditTab(QWidget):
 
     def set_checking(self, checking: bool) -> None:
         """检查进行中的空态反馈：禁用按钮防重复点击（再点只会弹「已有任务运行中」）。"""
-        self._check_button.setEnabled(not checking)
+        self._checking = checking
+        self._sync_check_button()
         if not self._has_result:
             self._empty_label.title_label.setText("正在检查文档…" if checking else "尚未检查文档")
+
+    def set_busy(self, busy: bool) -> None:
+        """宿主有脚本在跑：「开始检查」置灰（任务期间它只会弹「已有任务运行中」）。
+
+        忙碌态记下来重算，而不是就地置灰：检查结束的回调会把按钮恢复可用，就地置灰
+        会在串行检查的后半段（差异同步还在跑）被盖回去（同 ProposalTab.set_busy）。
+        """
+        self._busy = busy
+        self._sync_check_button()
+
+    def _sync_check_button(self) -> None:
+        self._check_button.setEnabled(not self._checking and not self._busy)
 
     # ---------------------------------------------------------------
     # 结果渲染（脚本由宿主执行）

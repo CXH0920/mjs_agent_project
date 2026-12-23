@@ -7,6 +7,7 @@
 - 两个 objectName 的规则集逐字符一致（只改一处会导致等价性断裂）
 - 下划线选中态的关键属性在位（padding/选中底色/下划线）
 - 可勾选 ghost 按钮的选中态、各角色按钮的禁用态在位且排在状态规则之后
+- 分区页签的禁用态在位（随所在面板禁用时置灰）
 
 除实心角色按钮的禁用态另有一条离屏渲染用例外，不做像素级断言：样式只挂在
 临时容器上，不动共享 QApplication 的样式表。
@@ -17,6 +18,7 @@ from __future__ import annotations
 import re
 
 from src.ui.shared.style import (
+    BORDER_STRONG,
     GLOBAL_STYLE,
     MUTED_TEXT,
     PRIMARY,
@@ -50,6 +52,19 @@ def test_section_tabs_underline_selected_properties() -> None:
     assert "padding: 7px 14px" in rules
     assert f"background-color: {PRIMARY_SOFT};" in rules
     assert f"border-bottom: 2px solid {PRIMARY};" in rules
+
+
+def test_section_tabs_grey_out_when_disabled() -> None:
+    """页签随所在面板禁用时置灰（维护任务期间的武将分类面板）：同面板的按钮已置灰、
+    页签看着仍可点就对不上。选中页签保留下划线以示所在页，但文字、下划线色与加粗一并让位。"""
+    for name in ("librarySectionTabs", "sectionTabs"):
+        base = GLOBAL_STYLE.index(f"QTabWidget#{name} QTabBar::tab:disabled {{")
+        selected = GLOBAL_STYLE.index(f"QTabWidget#{name} QTabBar::tab:selected:disabled {{")
+        assert f"color: {BORDER_STRONG};" in GLOBAL_STYLE[base:selected]
+        block = GLOBAL_STYLE[selected:GLOBAL_STYLE.index("}", selected)]
+        assert f"color: {BORDER_STRONG};" in block
+        assert f"border-bottom-color: {BORDER_STRONG};" in block
+        assert "font-weight: normal" in block
 
 
 def test_ghost_button_has_visible_checked_state() -> None:
