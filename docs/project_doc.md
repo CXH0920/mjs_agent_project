@@ -66,7 +66,7 @@
 | 截图与 OCR | 推荐页操作或 `OcrService.poll_tick` | `PollCoordinator` → `CaptureService` →（`CaptureConnectionManager` 按连接形态）`AdbCapture.screencap_full()`/`screencap_raw()`（模拟器 ADB）或 `PcClientCapture.screencap_full()`（官方 PC 客户端 WGC+BitBlt）→ `OcrWorker` → 模板匹配 → `GeneralRecognizer`（含 B2 复核） | 将识别结果分发到推荐页或对局攻略页；整帧指纹检测闲置（连续 5 分钟无变化自动暂停，交互恢复）并服务帧静止整拍跳过（画面未变且上一拍同任务集全部拒识时不重复识别）；冷却期以仅模板匹配探测跟踪页面状态，拒识提前解除冷却；双形态图像源对下游管线无感复用 |
 | 数据浏览与编辑 | `HeroBrowser` | `HeroListPanel` -> `HeroDetailPanel` -> `DataMutationService` -> Manager 保存 | 创建备份后写入对应 JSON，并在失败时恢复 |
 | 巅峰赛选将 | `PeakSelectPanel._on_toggle_watcher()` | `PeakSelectWatcher.start()`（会话制挂起 + 清冷却 + 持有锁 + 作废在途轮询）-> 每 1.5s `_do_work()` -> `CaptureService.capture_for_poll()` -> `detect_selection_cards()` -> SessionGuard 世代校验 -> `CaptureService.submit_ocr_task()` -> `parse_pool()` -> `pool_updated`；候选期卡数回升拍扣住一拍复核（过场坏帧拦截）；`_refresh_resolutions()` 逐拍内容验证人工确认（宽限淘汰）；牌面退出两拍后 `board_exited` -> 主窗口衔接激活对局攻略页；`confirm_pending` 含牌面在位守卫；图片导入前校验旧人工确认 | 实时识别 2v2 牌面，展示候选池、禁选建议、实战配队；会话期间 `hero_selection` 持续挂起，仅 `stop()` 时恢复全部标准任务；停止/牌面退出时经 `_clear_session_state` 清空确认表与牌面引用 |
-| 实战配队维护 | `PeakSelectPanel._open_combo_management()` / `CombosImportDialog` | `ComboManagementDialog` / `run_import()` -> `ComboManager` 增删改查（含逻辑删除/恢复） -> 座次解析 + position 交叉校验 -> 原子写 combos.json -> 导入结束弹「导入完成」摘要弹窗（925aa25） | 手工管理 / 外部工具导入合并，幂等 |
+| 实战配队维护 | `PeakSelectPanel._open_combo_management()` / `CombosImportDialog` | `ComboManagementDialog` / `run_import()` -> `ComboManager` 增删改查（含逻辑删除/恢复） -> 座次解析 + position 交叉校验 -> 原子写 combos.json -> 导入结束弹「导入完成」摘要弹窗（925aa25） | 手工管理 / 外部工具导入合并（全量 / 按武将双页签），幂等 |
 | 卡牌百科同步 | 「数据」菜单 → `CardSyncDialog` | `CardSyncService.check_now()`（后台抓官网手牌库）→ `card_baike.fetch_cards()` → diff 快照 → `apply_updates()`（确认应用）→ `card_sync_store` 持久化 | 更新确认对话框展示变更明细，确认后原子写入 `data/cards.json`，快照和变更记录落盘 |
 | 数据新鲜度 | 状态栏 `DataFreshnessChip` | 信号驱动 + 目录监听：三类采集完成 / `ai_workflow.guides/synergies_changed` / 公告检查完成 + `QFileSystemWatcher`（data/ 目录 mtime 快照 500ms 去抖）→ `compute_freshness_report()`（`src/business/freshness.py` 逐武将核对，支持 `disabled_items` 禁用项）→ 芯片取色与菜单 | 胶囊按 7/14 天档位显绿/黄/红；点击弹「内容年龄 / 数据源周期 / 建议操作 / 监测项」菜单——建议动作（增量获取/指定获取）可点直达采集入口（忙碌 toast 拦截）；菜单末尾「语料状态」可点跳转行（有语料欠账且完整版才出现）直达知识库维护页，采集完成 toast 追加欠账尾串（1acaa76）；「监测项」5 开关（武将/攻略/相性/官方榜单/语料欠账提醒，取消项完全退出判定与显示，`_toggle_item` 经 `save_env_file` 写回 `DATA_FRESHNESS_DISABLED_ITEMS` 单键 denylist，最后一项守卫 + 判定层全禁 fail-safe 回全量，e7e59b0） |
 
@@ -1142,7 +1142,7 @@ def apply_incremental_update(data_dir, update)
 | configuration/roi_selector.py | 403 | QDialog（框选模板区域，不随底图原始分辨率撑高） |
 | data_admin/official_data_import_dialog.py | 224 | QDialog（榜单图片选择、进度条、完成/失败提示） |
 | data_admin/official_import_review_dialog.py | 145 | QDialog（待复核逐条确认） |
-| data_admin/combos_import_dialog.py | 296 | QDialog（实战配队异步导入；完成摘要弹窗 + worker 引用治理） |
+| data_admin/combos_import_dialog.py | 458 | QDialog（实战配队异步导入；全量 / 按武将双页签、完成摘要弹窗 + worker 引用治理） |
 | data_admin/announcement_dialog.py | 176 | QDialog（公告检查与逐武将 diff） |
 | data_admin/hero_update_confirm_dialog.py | 279 | QDialog（武将更新确认；所见即所得勾选采集 + `official_ok` 降级提示条，e435cb0/4ff8d68） |
 | data_admin/data_management_dialog.py | 133 | QDialog（攻略/相性清空与恢复） |
@@ -3171,7 +3171,7 @@ clear_peak_win_rate_cache()
 - 状态：`parsed / partial / none / unparsed`
 - 1170 条规则可 100% 分类（1144 解析出座次 + 26 无座次要求）
 
-**实战配队导入**（`combo_import_service.run_import`，幂等）：武将名→ID 映射，未匹配进报告；座次解析 + position 交叉校验；手工记录优先保留；非手工旧记录源中已不存在则移除。报告字段：`total / imported / unmatched / duplicates / invalid / seat_stats / seat_review / position_mismatch / manual_kept / manual_collisions / removed_stale`。
+**实战配队导入**（`combo_import_service.run_import`，幂等）：武将名→ID 映射，未匹配进报告；座次解析 + position 交叉校验；手工记录优先保留；非手工旧记录源中已不存在则移除。报告字段：`total / imported / unmatched / duplicates / invalid / seat_stats / seat_review / position_mismatch / manual_kept / manual_collisions / removed_stale`。按武将导入（`hero_ids`，仅 UI 页签）：仅任一端命中的记录参与合并、只增改不删除，报告另有 `matched / hero_hits`。
 
 **导入合并保护（2026-09 新增）**：导入时增加合并保护策略——手工记录（`manual=True`）在同 key 冲突时无条件优先保留；逻辑删除记录（`deleted=True`）无条件保留并屏蔽同 key 源记录（被删除的手工配队不会被导入覆盖恢复）。非手工旧记录仅在源中已不存在时才移除。报告新增 `manual_kept` 和 `manual_collisions` 字段统计手工保留与冲突数量。
 

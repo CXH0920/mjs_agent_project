@@ -184,7 +184,8 @@ class DialogCoordinator:
         """打开实战配队导入对话框"""
         from src.ui.data_admin.combos_import_dialog import CombosImportDialog
 
-        dialog = CombosImportDialog(parent=self._window)
+        # 按武将页签的选择器数据源：复用应用级共享武将管理器
+        dialog = CombosImportDialog(self._window._data.heroes, parent=self._window)
         dialog.combos_imported.connect(self._on_combos_imported)
         dialog.exec()
 

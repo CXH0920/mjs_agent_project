@@ -292,7 +292,7 @@ python -m src.scraper.incremental --hero-id 52,114      # 按 ID 采集
 
 ### 3.7 实战配队导入（`src/scripts/import_combos.py`，2026-08 新增）
 
-`src/business/maintenance/combo_import_service.run_import()` 是 CLI 与 UI 导入对话框共用的业务层入口：
+`src/business/maintenance/combo_import_service.run_import()` 是 CLI 与 UI 导入对话框共用的业务层入口（按武将导入 `hero_ids` 仅 UI 页签使用，CLI 保持全量）：
 
 1. 武将名 → 角色 ID 映射（heroes.json），未匹配项进报告，不静默丢弃
 2. note 座次解析（`combo_seats.parse_seats`），解析失败/部分成功的条目照常导入（座次留空）并列入报告供人工复核

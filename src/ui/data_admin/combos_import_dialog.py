@@ -3,14 +3,17 @@
 
 选择外部工具导出的 JSON（含 combos 字段），按 heroes.json 映射武将 ID
 并解析 note 座次，写入 data/combos.json；报告未匹配/重复/校验失败等明细。
+两个页签共用同一源文件：「全量导入」合并整份文件；「按武将导入」只让任一端
+命中所选武将的配队参与合并，且只增改不删除。
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSettings, QThread, Signal
+from PySide6.QtCore import QSettings, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -19,8 +22,11 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
+    QTabWidget,
     QTextBrowser,
     QVBoxLayout,
+    QWidget,
 )
 from src.business.maintenance.combo_import_service import (
     DEFAULT_HEROES,
@@ -28,12 +34,18 @@ from src.business.maintenance.combo_import_service import (
     run_import,
 )
 from src.config.env import PROJECT_ROOT
+from src.ui.shared.hero_select_dialog import BaseHeroSelectDialog, SelectionMode
 from src.ui.shared.style import ROLE_SECONDARY, set_ui_role
-from src.ui.shared.widgets import DialogFooter, PageHeader
+from src.ui.shared.widgets import DialogFooter, FlowLayout, PageHeader, clear_layout
+
+if TYPE_CHECKING:
+    from src.data.hero_manager import HeroManager
 
 logger = logging.getLogger(__name__)
 
 _NOTE_PREVIEW_LIMIT = 50
+# 页签索引：打开对话框默认停在「全量导入」
+_TAB_FULL, _TAB_HERO = 0, 1
 
 # 持有运行中的 worker，防止对话框销毁后 QThread 运行中被 GC 析构（同分类面板 #61）；
 # 引用在 __init__ 即登记（同 suggest_controller 的修正），start~run 空窗不可裸奔
@@ -50,17 +62,28 @@ class _ImportWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, source: Path, heroes_path: Path, output_path: Path, parent=None):
+    def __init__(
+        self,
+        source: Path,
+        heroes_path: Path,
+        output_path: Path,
+        hero_ids: list[int] | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._source = source
         self._heroes_path = heroes_path
         self._output_path = output_path
+        # None 为全量导入；按武将页签传入已选武将 ID
+        self._hero_ids = hero_ids
         _LIVE_WORKERS.add(self)
         self.finished.connect(self._retire)
 
     def run(self) -> None:
         try:
-            report = run_import(self._source, self._heroes_path, self._output_path)
+            report = run_import(
+                self._source, self._heroes_path, self._output_path, hero_ids=self._hero_ids
+            )
         except Exception as error:
             logger.exception("实战配队导入失败")
             self.failed.emit(str(error))
@@ -73,10 +96,13 @@ class _ImportWorker(QThread):
         self.deleteLater()
 
 
+def _settings() -> QSettings:
+    return QSettings("MingJiangSha", "MJSAgent")
+
+
 def _default_source_dir() -> Path:
     """文件选择起点：记忆上次使用目录，首次使用兜底项目 data/。"""
-    settings = QSettings("MingJiangSha", "MJSAgent")
-    last = str(settings.value("combos_import/last_dir", "") or "")
+    last = str(_settings().value("combos_import/last_dir", "") or "")
     if last and Path(last).is_dir():
         return Path(last)
     return PROJECT_ROOT / "data"
@@ -85,6 +111,8 @@ def _default_source_dir() -> Path:
 class CombosImportDialog(QDialog):
     """实战配队导入对话框
 
+    「全量导入」页签（默认）整份合并；「按武将导入」页签只让所选武将相关的
+    配队参与合并、只增改不删除；两页签共用源文件、报告区与备份策略。
     确认后执行名称→ID 映射与座次解析的幂等导入；
     导入成功后发出 combos_imported(导入条数) 信号。
     """
@@ -93,6 +121,7 @@ class CombosImportDialog(QDialog):
 
     def __init__(
         self,
+        hero_manager: HeroManager,
         heroes_path: Path = DEFAULT_HEROES,
         output_path: Path = DEFAULT_OUTPUT,
         parent=None,
@@ -100,9 +129,13 @@ class CombosImportDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("导入实战配队")
         self.setMinimumSize(640, 480)
+        # 武将选择器的数据源，由组合根注入（UI 层不构造数据层 Manager）
+        self._hero_manager = hero_manager
         self._heroes_path = Path(heroes_path)
         self._output_path = Path(output_path)
         self._worker: _ImportWorker | None = None
+        # 按武将页签的已选武将 ID → 名；只随对话框存活，重开从空开始
+        self._selected_heroes: dict[int, str] = {}
         self._setup_ui()
 
     # ---------------------------------------------------------------
@@ -127,11 +160,12 @@ class CombosImportDialog(QDialog):
         source_layout.addWidget(self._browse_btn)
         layout.addLayout(source_layout)
 
-        target_label = QLabel(
-            f"输出: {self._output_path}\n武将映射: {self._heroes_path}"
-        )
-        target_label.setStyleSheet("color: gray; font-size: 12px;")
-        layout.addWidget(target_label)
+        # 源文件行留在页签之外：两个页签共用同一份文件，切换页签不重置
+        self._mode_tabs = QTabWidget()
+        self._mode_tabs.addTab(self._build_full_page(), "全量导入")
+        self._mode_tabs.addTab(self._build_hero_page(), "按武将导入")
+        self._mode_tabs.currentChanged.connect(self._sync_accept_enabled)
+        layout.addWidget(self._mode_tabs)
 
         self._report_browser = QTextBrowser()
         self._report_browser.setObjectName("combosImportReport")
@@ -142,6 +176,99 @@ class CombosImportDialog(QDialog):
         self._footer.accepted.connect(self._on_accept)
         self._footer.rejected.connect(self.reject)
         layout.addWidget(self._footer)
+        self._refresh_hero_selection()
+
+    def _build_full_page(self) -> QWidget:
+        """「全量导入」页：整份文件合并入库；删除同步只在本页签发生。"""
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        note = QLabel("导入源文件中的全部配队；本地有、源文件中没有的配队会被移除。")
+        note.setWordWrap(True)
+        page_layout.addWidget(note)
+        target_label = QLabel(
+            f"输出: {self._output_path}\n武将映射: {self._heroes_path}"
+        )
+        target_label.setStyleSheet("color: gray; font-size: 12px;")
+        page_layout.addWidget(target_label)
+        return page
+
+    def _build_hero_page(self) -> QWidget:
+        """「按武将导入」页：选武将 → 已选标签可单独移除；任一端命中才参与合并。"""
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        hint = QLabel("仅导入所选武将相关的配队，不会删除任何已有配队。")
+        hint.setWordWrap(True)
+        page_layout.addWidget(hint)
+
+        row = QHBoxLayout()
+        self._pick_heroes_btn = QPushButton("选择武将…")
+        set_ui_role(self._pick_heroes_btn, ROLE_SECONDARY)
+        self._pick_heroes_btn.clicked.connect(self._on_pick_heroes)
+        row.addWidget(self._pick_heroes_btn)
+        self._hero_status_label = QLabel()
+        row.addWidget(self._hero_status_label, 1)
+        page_layout.addLayout(row)
+
+        # 已选标签区与 BaseHeroSelectDialog 的标签同款：可换行、超出滚动
+        self._hero_tags_scroll = QScrollArea()
+        self._hero_tags_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        self._hero_tags_scroll.setWidgetResizable(True)
+        self._hero_tags_scroll.setFixedHeight(62)
+        self._hero_tags_widget = QWidget()
+        self._hero_tags_layout = FlowLayout(self._hero_tags_widget, spacing=4)
+        self._hero_tags_scroll.setWidget(self._hero_tags_widget)
+        page_layout.addWidget(self._hero_tags_scroll)
+        return page
+
+    # ---------------------------------------------------------------
+    # 按武将导入：选择与状态
+    # ---------------------------------------------------------------
+
+    def _on_pick_heroes(self) -> None:
+        """弹出武将选择器：取消不动已选；确认后以选择器结果覆盖已选集合。"""
+        picker = BaseHeroSelectDialog(
+            self._hero_manager,
+            title="选择武将",
+            tip_text="勾选武将中任意一端命中的配队将被导入；再次打开可在原有基础上增删",
+            selection_mode=SelectionMode.MULTI,
+            initial_selected_ids=sorted(self._selected_heroes),
+            parent=self,
+        )
+        if picker.exec() != QDialog.DialogCode.Accepted:
+            return
+        self._selected_heroes = {hero["id"]: hero["name"] for hero in picker.selected_heroes}
+        self._refresh_hero_selection()
+
+    def _remove_hero(self, hero_id: int) -> None:
+        self._selected_heroes.pop(hero_id, None)
+        self._refresh_hero_selection()
+
+    def _refresh_hero_selection(self) -> None:
+        """按已选集合重绘标签与状态文案；按钮可用性随之联动。"""
+        clear_layout(self._hero_tags_layout)
+        for hero_id, name in self._selected_heroes.items():
+            tag = QPushButton(f"{name}  ×")
+            tag.setFixedHeight(25)
+            tag.setCursor(Qt.CursorShape.PointingHandCursor)
+            tag.setStyleSheet(
+                "QPushButton { background-color: #e8f1fb; color: #357abd; border: 1px solid #b0c4de; "
+                "border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: normal; }"
+                "QPushButton:hover { background-color: #d7e8fa; }"
+            )
+            tag.clicked.connect(lambda checked=False, hero_id=hero_id: self._remove_hero(hero_id))
+            self._hero_tags_layout.addWidget(tag)
+        self._hero_tags_widget.updateGeometry()
+        has_selection = bool(self._selected_heroes)
+        self._hero_tags_scroll.setVisible(has_selection)
+        self._hero_status_label.setText(
+            f"已选 {len(self._selected_heroes)} 名武将" if has_selection else "请先选择至少一名武将"
+        )
+        self._sync_accept_enabled()
+
+    def _sync_accept_enabled(self) -> None:
+        """导入按钮随页签与已选武将联动：按武将页签未选武将时不可执行。"""
+        on_hero_tab = self._mode_tabs.currentIndex() == _TAB_HERO
+        self._footer.accept_button.setEnabled(not on_hero_tab or bool(self._selected_heroes))
 
     # ---------------------------------------------------------------
     # 交互
@@ -156,6 +283,8 @@ class CombosImportDialog(QDialog):
         )
         if chosen:
             self._source_edit.setText(chosen)
+            # 记住上次目录：此前只有读取没有写入，记忆从未生效
+            _settings().setValue("combos_import/last_dir", str(Path(chosen).parent))
 
     def _on_accept(self) -> None:
         source_text = self._source_edit.text().strip()
@@ -165,13 +294,22 @@ class CombosImportDialog(QDialog):
         if self._worker is not None and self._worker.isRunning():
             return
         self._footer.set_busy(True, "导入中...")
-        self._worker = _ImportWorker(Path(source_text), self._heroes_path, self._output_path)
+        # 导入期间锁住页签：中途切换会让 set_busy 结束时恢复的按钮状态与页签错位
+        self._mode_tabs.setEnabled(False)
+        # 导入模式在启动时定下：全量页签不传名单，按武将页签把已选 ID 交给后端
+        hero_ids = (
+            list(self._selected_heroes) if self._mode_tabs.currentIndex() == _TAB_HERO else None
+        )
+        self._worker = _ImportWorker(
+            Path(source_text), self._heroes_path, self._output_path, hero_ids
+        )
         self._worker.finished_ok.connect(self._on_import_finished)
         self._worker.failed.connect(self._on_import_failed)
         self._worker.finished.connect(self._on_worker_finished)
         self._worker.start()
 
     def _on_import_finished(self, report: dict) -> None:
+        self._mode_tabs.setEnabled(True)
         self._footer.set_busy(False)
         self._report_browser.setPlainText(self._format_report(report))
         if report["imported"]:
@@ -199,7 +337,8 @@ class CombosImportDialog(QDialog):
         """弹窗正文摘要：主句 + 座次解析 + 非空明细块计数（空块不列）。"""
         seats = report["seat_stats"]
         lines = [
-            f"源 {report['total']} 条 → 写入 {report['imported']} 条",
+            CombosImportDialog._count_line(report),
+            *CombosImportDialog._hero_lines(report),
             f"座次解析：成功 {seats['parsed']} + 无要求 {seats['none']}"
             f" + 部分 {seats['partial']} + 失败 {seats['unparsed']}",
         ]
@@ -215,6 +354,7 @@ class CombosImportDialog(QDialog):
         return "\n".join(lines)
 
     def _on_import_failed(self, error: str) -> None:
+        self._mode_tabs.setEnabled(True)
         self._footer.set_busy(False)
         self._report_browser.setPlainText(f"导入失败：{error}")
         QMessageBox.critical(self, "导入失败", f"无法完成导入：\n{error}")
@@ -239,10 +379,32 @@ class CombosImportDialog(QDialog):
     # ---------------------------------------------------------------
 
     @staticmethod
+    def _count_line(report: dict) -> str:
+        """主句的条数部分：按武将导入多一段「命中」计数，全量保持原句。"""
+        if report["hero_hits"]:
+            return (
+                f"源 {report['total']} 条 → 命中 {report['matched']} 条 → 写入 {report['imported']} 条"
+            )
+        return f"源 {report['total']} 条 → 写入 {report['imported']} 条"
+
+    @staticmethod
+    def _hero_lines(report: dict) -> list[str]:
+        """按武将导入的模式说明：武将名单、每武将命中数（0 条明示）、未删除声明；全量为空。"""
+        hits = report["hero_hits"]
+        if not hits:
+            return []
+        return [
+            f"按指定武将导入（{len(hits)} 名）：{'、'.join(hits)}",
+            "每武将命中：" + " · ".join(f"{name} {count} 条" for name, count in hits.items()),
+            "本次导入未删除任何已有配队。",
+        ]
+
+    @staticmethod
     def _format_report(report: dict) -> str:
         seats = report["seat_stats"]
         lines = [
-            f"导入完成：源 {report['total']} 条 → 写入 {report['imported']} 条",
+            f"导入完成：{CombosImportDialog._count_line(report)}",
+            *CombosImportDialog._hero_lines(report),
             f"座次解析：成功 {seats['parsed']} + 无要求 {seats['none']}"
             f" + 部分 {seats['partial']} + 失败 {seats['unparsed']}",
         ]

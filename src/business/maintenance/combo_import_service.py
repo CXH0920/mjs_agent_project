@@ -15,7 +15,10 @@
 - 合并语义：源导出记录 upsert；manual 手工记录保留（同 key 冲突时手工优先）；
   逻辑删除记录无条件保留并跳过同 key 源记录（含源内容更新的情况）；
   非手工活跃记录若源中已不存在则移除并计数；字段校验失败的源记录视同
-  源中存在（保留同 key 既有记录，仅进报告）；重复执行输出稳定（幂等）。
+  源中存在（保留同 key 既有记录，仅进报告）；重复执行输出稳定（幂等）；
+- 按武将导入（hero_ids，仅 UI 页签使用，CLI 不传）：任一端命中指定武将的源记录
+  才参与校验与合并，流程与全量逐行相同；只增改不删除——未命中的既有导入记录
+  原样保留（含指定武将在源中已不存在的配队），删除同步只属于全量导入。
 
 CLI 入口（src/scripts/import_combos.py）与 UI 导入对话框共用本模块。
 """
@@ -93,10 +96,35 @@ def _check_position_mismatch(combo: Combo, seats1: list[int], seats2: list[int])
     return len(union) == 2 and "".join(str(s) for s in union) != combo.position
 
 
-def run_import(source_path: Path, heroes_path: Path, output_path: Path) -> dict:
-    """执行合并导入，返回报告 dict。重复执行输出稳定（幂等）。"""
+def run_import(
+    source_path: Path,
+    heroes_path: Path,
+    output_path: Path,
+    *,
+    hero_ids: list[int] | None = None,
+) -> dict:
+    """执行合并导入，返回报告 dict。重复执行输出稳定（幂等）。
+
+    hero_ids=None 为全量导入；传入武将 ID 则为按武将导入：仅任一端命中指定
+    武将的源记录参与合并，且只增改不删除（未命中的既有记录原样保留）。
+    """
     combos_raw = _load_source_combos(source_path)
     name2id = _load_hero_name_map(heroes_path)
+
+    hero_set: frozenset[int] | None = None
+    id_to_name: dict[int, str] = {}
+    hero_hits: dict[str, int] = {}
+    if hero_ids is not None:
+        if not hero_ids:
+            raise ValueError("按武将导入至少需要指定一名武将")
+        hero_set = frozenset(hero_ids)
+        # 报告按武将名呈现命中数，故由 name2id 反查 ID → 名；指定 ID 不在资料库
+        # 说明调用方传参有误，照常导入会把该武将的配队静默判成未命中
+        id_to_name = {hero_id: name for name, hero_id in name2id.items()}
+        unknown = sorted(hero_id for hero_id in hero_set if hero_id not in id_to_name)
+        if unknown:
+            raise ValueError(f"指定武将不在武将资料库中: {unknown}")
+        hero_hits = {id_to_name[hero_id]: 0 for hero_id in hero_ids}
 
     manager = ComboManager(output_path)
     manager.load()
@@ -123,6 +151,10 @@ def run_import(source_path: Path, heroes_path: Path, output_path: Path) -> dict:
 
     report: dict = {
         "total": len(combos_raw),
+        # 按武将导入为命中条数（参与合并的源记录数，一条只计一次）；全量等于 total
+        "matched": 0 if hero_set is not None else len(combos_raw),
+        # 按武将导入：武将名 → 命中条数（按传入顺序，未命中记 0）；全量为空
+        "hero_hits": hero_hits,
         "imported": 0,
         "unmatched": [],
         "duplicates": [],
@@ -144,6 +176,15 @@ def run_import(source_path: Path, heroes_path: Path, output_path: Path) -> dict:
         name1, name2 = str(raw.get("hero1", "")).strip(), str(raw.get("hero2", "")).strip()
         name1, name2 = HERO_NAME_ALIAS.get(name1, name1), HERO_NAME_ALIAS.get(name2, name2)
         id1, id2 = name2id.get(name1), name2id.get(name2)
+        if hero_set is not None:
+            # 命中判定放在 ID 映射之后：别名已归一，且命中记录的后续分支与全量
+            # 逐行相同；两端都无法识别的记录视同与指定武将无关，不参与也不进报告
+            hits = hero_set.intersection((id1, id2))
+            if not hits:
+                continue
+            report["matched"] += 1
+            for hero_id in hits:
+                hero_hits[id_to_name[hero_id]] += 1
         if id1 is None or id2 is None:
             report["unmatched"].append({"index": index, "hero1": name1, "hero2": name2})
             continue
@@ -213,12 +254,21 @@ def run_import(source_path: Path, heroes_path: Path, output_path: Path) -> dict:
     # 逻辑删除记录无条件保留（源中是否存在均不影响，直至界面恢复）
     for key, combo in deleted_by_key.items():
         merged[key] = combo
-    # 非手工旧记录若源中已不存在 → 移除（kept_invalid_keys 已视同源中存在）
-    for key in imported_keys - seen_keys - kept_invalid_keys:
-        combo = manager.get_combo(*key)
-        report["removed_stale"].append(
-            {"hero1": combo.hero1_name, "hero2": combo.hero2_name}
-        )
+    if hero_set is None:
+        # 非手工旧记录若源中已不存在 → 移除（kept_invalid_keys 已视同源中存在）
+        for key in imported_keys - seen_keys - kept_invalid_keys:
+            combo = manager.get_combo(*key)
+            report["removed_stale"].append(
+                {"hero1": combo.hero1_name, "hero2": combo.hero2_name}
+            )
+    else:
+        # 按武将导入只增改不删除：未参与合并的既有导入记录原样放回，含指定武将
+        # 本地有、源中已不存在的配队——管线是 clear_all 后全量重建，不放回即等于删除
+        for key in imported_keys:
+            if key not in merged:
+                existing = manager.get_combo(*key)
+                if existing is not None:
+                    merged[key] = existing
 
     manager.clear_all()
     for key, combo in merged.items():

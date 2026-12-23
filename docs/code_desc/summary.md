@@ -496,6 +496,7 @@ test_project/
 
 - **公告横幅关闭按钮与状态指纹**（`925aa25`）：`main_window.py` 装配「×」关闭按钮（行数预算 626→630）；`announcement_update_coordinator.py` 新增 `dismiss_banner()` 与 `_update_banner_fingerprint()`——指纹 = 已见公告 stable_key 集合 + 百科差异总量 + READY 计数，仅"变多"（未见公告 / diff 总量增大 / READY 数增多）解除关闭重弹，规避"更新成功后 diff 归零误重弹"陷阱
 - **实战配队导入完成提示框**（`925aa25` / `40c4666`）：`combos_import_dialog.py` 导入结束弹「导入完成」模态框（`_show_result_box` 条数摘要 + `setDetailedText` 完整报告，写入 0 条也弹，点确定关窗）；`_on_accept` 补连 `worker.finished → _on_worker_finished` 摘除 deleteLater 悬空引用，消除关窗与二次导入崩溃
+- **实战配队导入「按武将导入」页签**（2026-12-22）：`combos_import_dialog.py` 分「全量导入」（默认）/「按武将导入」双页签，源文件行在页签外共用；按武将页签复用 `BaseHeroSelectDialog` 选人、已选标签可移除、未选置灰；`run_import(hero_ids=…)` 仅命中记录参与合并且只增改不删除（未命中的既有记录原样放回），报告标注模式/名单/每武将命中数/未删除声明；武将管理器经 `DialogCoordinator` 注入 `w._data.heroes`；`_on_browse` 补写 `combos_import/last_dir`（此前只读不写，记忆从未生效）
 - **分类管理详情实名化与典型武将移除**（`5f5268c` / `a5fde97`）：仓储新增 `heroes_in_category()` 反查；`category_tab.py` 详情区展示实际归类武将名单（badge 改「已归类 N 名」且零计数隐藏、超 8 名收起/展开、切换自动收起）；随后 `ClassificationCategory.typical_heroes` 字段彻底移除（编辑对话框撤表单行、详情页撤「（典型）」后缀与「典型（未归类）」差集提示；数据文件一次性迁移清洗，RAG 语料与 LLM 建议归类均不消费）；宿主归类变更信号改接 `_on_hero_tab_changed` 联动刷新
 - **势力配色**（`925aa25`）：`config/faction_colors.json` 新增「刘宋」#363636（18 → 19 势力），文件统一为多行缩进 JSON 格式
 - **测试规模**：2306 → 2316 个 `test_*` 函数（横幅指纹回归 / 导入完成弹窗 / 分类面板与仓储用例；`test_architecture.py` main_window 预算 626→630）；数据快照刷新（私有仓同步推进，非本轮代码变更）：heroes 192 → 200、hero_categories 192 → 200

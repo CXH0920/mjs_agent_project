@@ -530,3 +530,226 @@ def test_rejects_output_with_corrupt_records(tmp_path: Path) -> None:
         run_import(source, heroes, output)
 
     assert json.loads(output.read_text(encoding="utf-8")) == records
+
+
+# ---------------------------------------------------------------
+# 按武将导入（hero_ids）：仅命中记录参与合并、只增改不删除
+# ---------------------------------------------------------------
+
+def _src(hero1: str, hero2: str, rating: int = 5, **fields) -> dict:
+    """最简源记录：仅 hero1/hero2/rating 有意义，座次无要求。"""
+    return {"hero1": hero1, "hero2": hero2, "rating": rating, "position": "both", "note": "", **fields}
+
+
+def _existing(hero1_id: int, hero2_id: int, **fields) -> dict:
+    """预置既有配队的最简记录：武将名按 HEROES 取。"""
+    names = {hero["id"]: hero["name"] for hero in HEROES}
+    return {
+        "hero1_name": names[hero1_id], "hero2_name": names[hero2_id],
+        "hero1_id": hero1_id, "hero2_id": hero2_id,
+        "rating": 5, "position": "both", "note": "既有记录", **fields,
+    }
+
+
+def _hero_import(
+    tmp_path: Path,
+    combos: list[dict],
+    seeded: list[dict],
+    hero_ids: list[int],
+    heroes: list[dict] | None = None,
+) -> tuple[dict, Path]:
+    """按武将导入夹具：写源文件与武将库、按需预置输出，返回（报告, 输出路径）。"""
+    source = tmp_path / "source.json"
+    heroes_file = tmp_path / "heroes.json"
+    output = tmp_path / "combos.json"
+    _write_json(source, {"combos": combos})
+    _write_json(heroes_file, heroes or HEROES)
+    if seeded:
+        _seed_output(output, seeded)
+    report = run_import(source, heroes_file, output, hero_ids=hero_ids)
+    return report, output
+
+
+def _load(output: Path) -> ComboManager:
+    mgr = ComboManager(output)
+    mgr.load()
+    return mgr
+
+
+def test_full_import_report_has_no_hero_fields(tmp_path: Path) -> None:
+    """全量导入报告结构不变：matched 等于源条数，hero_hits 为空。"""
+    report, _ = _import(tmp_path)
+
+    assert report["hero_hits"] == {}
+    assert report["matched"] == report["total"] == 6
+
+
+def test_hero_import_only_touches_selected_hero_combos(tmp_path: Path) -> None:
+    """选 1 名武将：仅该武将参与的配队新增/更新，其余武将的既有配队原样不变。"""
+    report, output = _hero_import(
+        tmp_path,
+        combos=[
+            _src("刘备", "孙权", rating=9, note="孙权4+刘备1"),
+            _src("刘备", "吕布", rating=6),
+            _src("吕布", "张辽", rating=7, note="源更新版"),
+            _src("孙权", "张辽", rating=5),
+        ],
+        seeded=[_existing(1, 2, rating=8), _existing(3, 4)],
+        hero_ids=[1],
+    )
+
+    assert report["imported"] == 2
+    assert report["matched"] == 2
+    assert report["hero_hits"] == {"刘备": 2}
+    assert report["removed_stale"] == []
+    mgr = _load(output)
+    assert mgr.get_combo(1, 2).rating == 9  # 命中：既有配队被源记录更新
+    assert mgr.get_combo(1, 3).rating == 6  # 命中：新配队入库
+    untouched = mgr.get_combo(3, 4)  # 未命中（不含刘备）：源记录不参与，本地配队原样
+    assert untouched.rating == 5 and untouched.note == "既有记录"
+    assert mgr.get_combo(2, 4) is None  # 未命中：不入库
+
+    # 幂等：重复执行输出稳定
+    first = output.read_text(encoding="utf-8")
+    run_import(tmp_path / "source.json", tmp_path / "heroes.json", output, hero_ids=[1])
+    assert output.read_text(encoding="utf-8") == first
+
+
+def test_hero_import_keeps_local_combo_missing_from_source(tmp_path: Path) -> None:
+    """源文件缺少本地已有的该武将配队：保留不删（删除同步只属于全量导入）。"""
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("刘备", "孙权", rating=9)],
+        seeded=[_existing(1, 3, note="本地有、源里没有"), _existing(1, 2)],
+        hero_ids=[1],
+    )
+
+    assert report["removed_stale"] == []
+    kept = _load(output).get_combo(1, 3)
+    assert kept is not None and kept.note == "本地有、源里没有"
+
+
+def test_hero_import_hit_needs_only_one_end(tmp_path: Path) -> None:
+    """选多名武将：任一端命中即入库，两端都不在集合内不入库。
+
+    两端均为所选的记录让每武将各计 1，总命中只计 1（条数之和可大于总数）。
+    """
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("刘备", "孙权"), _src("刘备", "吕布"), _src("吕布", "张辽"), _src("孙权", "张辽")],
+        seeded=[],
+        hero_ids=[1, 2],
+    )
+
+    assert report["imported"] == report["matched"] == 3
+    assert report["hero_hits"] == {"刘备": 2, "孙权": 2}
+    assert _load(output).get_combo(3, 4) is None
+
+
+def test_hero_import_keeps_manual_and_deleted_guards(tmp_path: Path) -> None:
+    """手工记录优先、已删除屏蔽：命中记录走与全量相同的保护规则。"""
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("刘备", "孙权", rating=9), _src("刘备", "吕布", rating=9), _src("孙权", "吕布")],
+        seeded=[
+            _existing(1, 2, rating=7, note="手工修正版", manual=True),
+            _existing(1, 3, deleted=True),
+        ],
+        hero_ids=[1, 2],
+    )
+
+    assert [item["index"] for item in report["manual_collisions"]] == [0]
+    assert [item["index"] for item in report["deleted_skipped"]] == [1]
+    assert report["imported"] == 1
+    mgr = _load(output)
+    manual = mgr.get_combo(1, 2)
+    assert manual.manual is True and manual.rating == 7 and manual.note == "手工修正版"
+    deleted = mgr.get_combo(1, 3)
+    assert deleted.deleted is True and deleted.rating == 5  # 源内容更新未复活
+    assert mgr.get_combo(2, 3) is not None  # 经孙权命中的配队正常入库
+
+
+def test_hero_import_reports_unmatched_partner_only_for_hit_records(tmp_path: Path) -> None:
+    """命中记录另一端未匹配 → 进报告不入库；两端都无法识别的记录不参与、不报告。"""
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("刘备", "不存在武将"), _src("不存在甲", "不存在乙"), _src("刘备", "孙权")],
+        seeded=[],
+        hero_ids=[1],
+    )
+
+    assert report["unmatched"] == [{"index": 0, "hero1": "刘备", "hero2": "不存在武将"}]
+    assert report["matched"] == 2 and report["imported"] == 1
+    assert report["hero_hits"] == {"刘备": 2}
+    assert _load(output).get_combo(1, 2) is not None
+
+
+def test_hero_import_hits_via_name_alias(tmp_path: Path) -> None:
+    """源文件写手录简称（临海）时，按全名武将（临海公主）的 ID 同样命中。"""
+    heroes = HEROES + [{"id": 5, "name": "临海公主"}]
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("临海", "刘备"), _src("孙权", "吕布")],
+        seeded=[],
+        hero_ids=[5],
+        heroes=heroes,
+    )
+
+    assert report["imported"] == 1
+    assert report["hero_hits"] == {"临海公主": 1}
+    combo = _load(output).get_combo(1, 5)
+    assert combo.hero1_name == "临海公主" and combo.hero2_name == "刘备"  # 落库存全名，端序随源
+    assert _load(output).get_combo(2, 3) is None
+
+
+def test_hero_import_zero_hits_changes_nothing(tmp_path: Path) -> None:
+    """指定武将在源文件中命中 0 条：正常执行、数据不变、报告明示 0。"""
+    seeded = [_existing(1, 2), _existing(3, 4)]
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("刘备", "孙权", rating=9), _src("刘备", "吕布")],
+        seeded=seeded,
+        hero_ids=[4],  # 张辽：源文件中没有
+    )
+
+    assert report["matched"] == report["imported"] == 0
+    assert report["hero_hits"] == {"张辽": 0}
+    assert report["removed_stale"] == []
+    reference = tmp_path / "reference.json"
+    _seed_output(reference, seeded)
+    assert output.read_text(encoding="utf-8") == reference.read_text(encoding="utf-8")
+
+
+def test_hero_import_invalid_hit_record_keeps_existing_combo(tmp_path: Path) -> None:
+    """命中记录字段校验失败：与全量一致，保留同 key 既有记录（命中数按源记录计）。"""
+    report, output = _hero_import(
+        tmp_path,
+        combos=[_src("刘备", "孙权", rating=99)],
+        seeded=[_existing(1, 2, rating=8)],
+        hero_ids=[1],
+    )
+
+    assert len(report["invalid"]) == 1
+    assert report["imported"] == 0
+    assert report["hero_hits"] == {"刘备": 1}
+    assert _load(output).get_combo(1, 2).rating == 8
+
+
+def test_hero_import_rejects_empty_or_unknown_hero_ids(tmp_path: Path) -> None:
+    """空名单或含资料库外 ID：中止且不写盘（空名单若放行等于一次什么都不合并的全量重建）。"""
+    source = tmp_path / "source.json"
+    heroes_file = tmp_path / "heroes.json"
+    output = tmp_path / "combos.json"
+    _write_json(source, {"combos": [_src("刘备", "孙权", rating=9)]})
+    _write_json(heroes_file, HEROES)
+    _seed_output(output, [_existing(1, 2)])
+    before = output.read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="至少需要指定一名武将"):
+        run_import(source, heroes_file, output, hero_ids=[])
+    with pytest.raises(ValueError, match="不在武将资料库"):
+        run_import(source, heroes_file, output, hero_ids=[1, 99])
+
+    assert output.read_text(encoding="utf-8") == before
+
+

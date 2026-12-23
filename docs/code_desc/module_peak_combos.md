@@ -41,7 +41,7 @@ src/ocr/
 src/business/
   ├── analysis/peak_ban_advice.py       # evaluate_peak_ban_advice() / derive_win_rate_ranks() — 双维度象限判定
   ├── recognition/peak_select_watcher.py # PeakSelectWatcher / parse_pool() / board_signature() — 识别循环
-  └── maintenance/combo_import_service.py # run_import() — 实战配队导入合并（CLI 与 UI 共用）
+  └── maintenance/combo_import_service.py # run_import() — 实战配队导入合并（CLI 与 UI 共用；hero_ids 按武将导入只增改不删除）
 
 src/ui/match/
   ├── peak_select_panel.py              # PeakSelectPanel — 巅峰赛选将工作台（is_recognizing 消费端守卫）
@@ -51,7 +51,7 @@ src/ui/match/
   └── match_guide_panel.py              # MatchGuidePanel — 对局攻略面板（胜率榜模式 WIN_RATE_MODE_2V2 / WIN_RATE_MODE_PEAK）
 
 src/ui/data_admin/
-  └── combos_import_dialog.py           # CombosImportDialog — 异步导入对话框（QThread 后台执行）
+  └── combos_import_dialog.py           # CombosImportDialog — 异步导入对话框（QThread 后台执行；全量 / 按武将双页签）
 
 src/scripts/
   └── import_combos.py                  # main() — 实战配队导入 CLI 入口（共用 run_import）
@@ -203,7 +203,7 @@ def evaluate_peak_ban_advice(
 
 ### 3.5 实战配队导入（combo_import_service.py + combos_import_dialog.py）
 
-**业务层** `run_import(source_path, heroes_path, output_path) -> dict`（幂等合并）：
+**业务层** `run_import(source_path, heroes_path, output_path, *, hero_ids=None) -> dict`（幂等合并）：
 
 1. 读取 heroes.json 建立武将名→ID 映射（含 hero 字段手录简称，如 临海→临海公主），未匹配项进 `report["unmatched"]`
 2. 现有记录通过 `list_all_combos()` 分为三组：`manual_by_key`（手工活跃）、`deleted_by_key`（逻辑删除）、`imported_keys`（导入活跃）
@@ -211,10 +211,11 @@ def evaluate_peak_ban_advice(
 4. `parse_seats` 解析座次，解析失败（unparsed）进 `seat_review`（单边座次 partial 视为正常结果直接入库）；与 `position` 字段交叉校验（`_check_position_mismatch`：seat 全座 vs 单一 14/23；`position=="both"` 不校验），不一致进 `position_mismatch`
 5. 合并：源导出 upsert → 手工记录原样保留（进 `manual_kept`）→ 逻辑删除记录无条件保留（进 `merged`，直至界面恢复）→ 非手工旧记录若源中已不存在则移除（进 `removed_stale`）
 6. `manager.clear_all()` + 逐条 `update` + `save()` 原子落盘
+7. `hero_ids`（按武将导入，2026-12，仅 UI 页签使用）：步骤 3 之前先按 ID 判定——任一端命中指定武将的记录才继续（未命中不参与、不进报告；判定在名称→ID 映射之后，别名已归一），命中记录的步骤 3–6 与全量逐行相同；第 5 步的 stale 移除只在全量模式执行，按武将模式把未参与合并的既有导入记录原样放回（只增改不删除）；空名单或含资料库外 ID 抛 `ValueError` 不写盘
 
-报告 dict 含 12 个区块：`total` / `imported` / `unmatched` / `duplicates` / `invalid` / `seat_stats`（parsed/none/partial/unparsed 计数）/ `seat_review` / `position_mismatch` / `manual_kept` / `manual_collisions` / `deleted_skipped` / `removed_stale`。保留判据是「手工记录未进入 merged」而非「不在源导出中」，因此同 key 发生手工冲突的条目会同时出现在 `manual_collisions` 与 `manual_kept`（保留的正是手工版本）；逻辑删除记录同理，同 key 源记录进 `deleted_skipped`，删除记录无条件保留。
+报告 dict 含 12 个区块：`total` / `imported` / `unmatched` / `duplicates` / `invalid` / `seat_stats`（parsed/none/partial/unparsed 计数）/ `seat_review` / `position_mismatch` / `manual_kept` / `manual_collisions` / `deleted_skipped` / `removed_stale`；另有 `matched`（参与合并的源记录数，全量等于 `total`）与 `hero_hits`（按武将导入：武将名 → 命中数，未命中记 0；全量为空）。保留判据是「手工记录未进入 merged」而非「不在源导出中」，因此同 key 发生手工冲突的条目会同时出现在 `manual_collisions` 与 `manual_kept`（保留的正是手工版本）；逻辑删除记录同理，同 key 源记录进 `deleted_skipped`，删除记录无条件保留。
 
-**UI 层** `CombosImportDialog`（异步化）：通过 `_ImportWorker(QThread)` 后台执行 `run_import`，主线程不冻结。导入完成后 `combos_imported(int)` 信号通知调用方（main_window 侧栏刷新），随后弹「导入完成」模态提示框（`_show_result_box`，925aa25）——正文 `_build_summary(report)` 条数摘要（源/写入条数、座次解析 parsed/none/partial/unparsed 四计数、非空明细块计数一行「明细：…（详见详细信息）」），完整报告经 `setDetailedText` 折叠展开且文本可选中复制；无论写入条数是否为 0 都弹（静默完成会让用户误以为无反应），点确定 `accept()` 关闭对话框（报告已同步写入界面浏览器，重开可再看）；失败路径不走此处（`_on_import_failed` 弹 critical 且保持对话框打开以便换文件重试）。worker 引用治理（40c4666）：`_on_accept` 补连 `worker.finished → _on_worker_finished`，线程结束即置 `self._worker = None`——worker 经 `finished → _retire` 自回收（deleteLater 销毁 C++ 对象），残留引用会让 `reject/_on_accept` 的 `isRunning()` 触已删对象抛 RuntimeError，且异常发生在 `super().reject()` 之前导致对话框关不掉、每次点击重复报错；写法对齐 `retrieval_diagnostic_dialog` 与 `hero_tab` 先例，全库同模式七处仅此一处漏清引用。`_LIVE_WORKERS` 集合持有运行中 worker，防止对话框销毁后 QThread 被 GC 析构。报告渲染到 QTextBrowser，预览上限 50 条，超限省略剩余。
+**UI 层** `CombosImportDialog`（异步化）：通过 `_ImportWorker(QThread)` 后台执行 `run_import`，主线程不冻结。对话框分「全量导入」（默认）与「按武将导入」双页签，源文件行在页签之外共用；按武将页签复用 `BaseHeroSelectDialog`（`MULTI`，回显已选）选人、已选标签可移除、未选时导入按钮置灰，`_on_accept` 按当前页签决定是否传 `hero_ids`，导入期间页签锁定；报告经 `_count_line` / `_hero_lines` 在主句加"命中"计数并追加名单、每武将命中数与未删除声明（全量报告文本不变，2026-12）。导入完成后 `combos_imported(int)` 信号通知调用方（main_window 侧栏刷新），随后弹「导入完成」模态提示框（`_show_result_box`，925aa25）——正文 `_build_summary(report)` 条数摘要（源/写入条数、座次解析 parsed/none/partial/unparsed 四计数、非空明细块计数一行「明细：…（详见详细信息）」），完整报告经 `setDetailedText` 折叠展开且文本可选中复制；无论写入条数是否为 0 都弹（静默完成会让用户误以为无反应），点确定 `accept()` 关闭对话框（报告已同步写入界面浏览器，重开可再看）；失败路径不走此处（`_on_import_failed` 弹 critical 且保持对话框打开以便换文件重试）。worker 引用治理（40c4666）：`_on_accept` 补连 `worker.finished → _on_worker_finished`，线程结束即置 `self._worker = None`——worker 经 `finished → _retire` 自回收（deleteLater 销毁 C++ 对象），残留引用会让 `reject/_on_accept` 的 `isRunning()` 触已删对象抛 RuntimeError，且异常发生在 `super().reject()` 之前导致对话框关不掉、每次点击重复报错；写法对齐 `retrieval_diagnostic_dialog` 与 `hero_tab` 先例，全库同模式七处仅此一处漏清引用。`_LIVE_WORKERS` 集合持有运行中 worker，防止对话框销毁后 QThread 被 GC 析构。报告渲染到 QTextBrowser，预览上限 50 条，超限省略剩余。
 
 ### 3.6 对局攻略阵容状态（match_lineup_state.py）
 
@@ -501,7 +502,7 @@ class _ImportWorker(QThread):
 | `ComboManager.restore_combo(combo) -> None` | 恢复逻辑删除（标记 deleted=False + deleted_at=None） |
 | `parse_seats(note, hero1, hero2) -> tuple[str, list[int], list[int]]` | note 座次解析 |
 | `format_seats(seats) -> str` | 号位列表→展示文本 |
-| `run_import(source_path, heroes_path, output_path) -> dict` | 实战配队导入合并（幂等，CLI 与 UI 共用） |
+| `run_import(source_path, heroes_path, output_path, *, hero_ids=None) -> dict` | 实战配队导入合并（幂等，CLI 与 UI 共用；hero_ids 按武将导入只增改不删除） |
 | `CombosImportDialog.combos_imported` | 导入成功信号（携带导入条数） |
 | `LineupState.load_from_ocr(ocr_results, hero_by_name, recognized_at) -> bool` | OCR 导入阵容 |
 | `LineupState.set_side(index, side) -> LineupMutationResult` | 设置敌我（限制每方 ≤2） |
