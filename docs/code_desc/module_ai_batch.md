@@ -2,7 +2,7 @@
 
 > 对应目录：`src/scraper/ai/`
 > 职责：通过 AI（多供应商 API 或浏览器自动化）批量生成武将攻略和相性评分；超时分层与定向重试、prompt 四层决策门/锚例校准/JSON 纪律、生成任务互斥锁
-> 文档日期：2026-11-21（基线 `e7e59b0`）
+> 文档日期：2026-12-23（基线 `7bcaa6e`）
 
 ---
 
@@ -204,16 +204,16 @@ for idx, (ha, hb) in enumerate(pairs, start=1):
 
 `src/scraper/ai/rag_prompt.py` 负责把官方规则语料检索结果格式化为 prompt 区块；任何异常一律降级为空串，不影响生成链路。降级原因记录在模块级 `degraded_reason` 变量中，由生成循环通过 `take_degraded_reason()` 消费一次并在 stdout 输出 `[RAG] 语料不可用，本次已降级为经典模式（原因）`，进度窗口可见。
 
-- **攻略 `build_rag_context(hero, max_chars=None)`**：先 `hero_blocks()` 取该武将全部语料块（hero 技能/结算 + guide 攻略 + classification），再跨类检索召回 combo 块（无 hero，按 `heroes` 列表过滤，含目标武将才保留）与规则/卡牌等；只注入目标武将相关的块。查询串 = 武将名 + 技能名 + 技能描述中命中的 `retriever.KEYWORDS` 机制词（去重、上限 20）。
+- **攻略 `build_rag_context(hero, max_chars=None)`**：先 `hero_blocks()` 取该武将全部语料块（hero 技能/结算 + guide 攻略 + classification；a2c3a29 起检索器层不再返回 `is_current=false` 的过时块），再经 `_drop_stale_skill_blocks()` 按当前 `heroes.json` 剔除落后技能块（块 id 对不上当前技能、或文本不含当前「描述/结算」），然后跨类检索召回 combo 块（无 hero，按 `heroes` 列表过滤，含目标武将才保留）与规则/卡牌等——a2c3a29 起跨类 `search()` 带 `exclude_kinds=("hero","classification")`，本将/分类块不占跨类槽位；只注入目标武将相关的块。查询串 = 武将名 + 技能名 + 技能描述中命中的 `retriever.KEYWORDS` 机制词（去重、上限 20）。
 - **相性 `build_synergy_rag_context(hero_a, hero_b, max_chars=None)`**：
   1. 第一段确定性召回双方武将全部语料块（`hero_blocks()`，含 guide/classification）；
   2. 第二段双 query 融合（不带武将过滤）：query1 = 双方武将名（找基础信息），query2 = 技能名 + 机制词（找联动效果），各取半数 `top_k` 去重合并；
   3. post-filter：`metadata.hero` 存在且不属于两名目标武将的块丢弃；combo 块（无 hero）按 `heroes` 列表过滤，含任一目标武将才保留（根治"text 提'类XX'"的跨武将噪声）。
 - **分两段注入 `_format_rag_chunks`**：按 kind 分两段——「官方规则语料」（hero/rule/card/faq 等硬依据）与「社区实战参考」（combo/guide 启发层）；官方/社区独立预算池（`core_ratio=0.7` 给官方，剩余给社区，官方未用滚给社区），社区池内 combo 优先于 guide（组合信息对相性更直接，避免长攻略挤掉组合块）；整块丢弃不截断。含 `staleness_reason` 的块标记"过时风险"提示生成侧勿当硬依据。
-- **技能行指针化省 token**：`_skill_lines(skills, hero_id, rag, indent)` 按**单个技能**判定——语料块 id `hero_{id}_skill_{技能名}` 出现在已注入的 RAG 文本中时，该技能用指针标注替代完整描述（形如 `- 技能名:（完整描述见 [hero_1_skill_XXX] 语料块）`）；RAG 关闭 / 运行时降级 / 预算挤掉该块 / 语料块格式漂移导致判定失败时，该技能自动回退完整描述并附 ` ｜结算：...` 后缀。指针化与回退逐技能独立生效，同一武将可同时出现指针技能与完整描述技能。注意：结算说明依赖上游传入的 `skills` 字典带 `settlement` 字段（UI 全量/增量链路与指定武将选择对话框曾漏传该字段导致结算说明缺失，已修复）；块内语料侧的时机/触发条件标签由语料构建脚本写入，不在本模块。
+- **技能行指针化省 token**：`_skill_lines(skills, hero_id, rag, indent)` 按**单个技能**判定——a2c3a29 起按**完整 `[块id]` 精确匹配**（防技能名互为前缀如「忍/忍2」时裸 id 子串误判已注入）：语料块 id `hero_{id}_skill_{技能名}` 以 `[...]` 完整形态出现在已注入的 RAG 文本中时，该技能用指针标注替代完整描述（形如 `- 技能名:（完整描述见 [hero_1_skill_XXX] 语料块）`）；RAG 关闭 / 运行时降级 / 预算挤掉该块 / 落后块被 `_drop_stale_skill_blocks` 剔除 / 语料块格式漂移导致判定失败时，该技能自动回退完整描述并附 ` ｜结算：...` 后缀。指针化与回退逐技能独立生效，同一武将可同时出现指针技能与完整描述技能。注意：结算说明依赖上游传入的 `skills` 字典带 `settlement` 字段（UI 全量/增量链路与指定武将选择对话框曾漏传该字段导致结算说明缺失，已修复）；块内语料侧的时机/触发条件标签由语料构建脚本写入，不在本模块。
 - **时间轴过时提示**：语料块带 `as_of` / `is_current` 版本戳，检索器默认只召当前版本块；仍被召回且带 `staleness_reason` 的块在 `_format_rag_chunks()` 前缀 `⚠️ 过时风险：...` 提示生成侧勿当硬依据。
 - **双版本选择**：UI 层可选「RAG 语料增强 / 经典模式」，经典模式向子进程追加 `--no-rag`（等价于 `RAG_ENABLED=false`）。
-- **卡牌体系防串味兜底**：RAG 开启时，卡牌类语料块因向量召不回，`build_guide_prompt`/`build_synergy_prompt` 会在 RAG 段后兜底注入 `rule_summary.load_card_system()` 提取的「卡牌体系」段（行动/战法/装备/专属牌名清单），防止 AI 用三国杀牌名串味；RAG 关闭且无语料召回时仍注入完整 `load_core_rules()`。核心规则摘要 6b21d75 起读运行时可写根 `_CORE_RULES_FILE = PROJECT_ROOT/data/rag_corpus/核心规则摘要.md`（与检索链路 `src/rag/config` 及维护脚本同根——frozen 下用户对部署副本的修改在兜底中生效；开发态两根相等无差异）。
+- **卡牌体系防串味兜底与降级补注**：判定口径为 `is_rag_enabled() and rag` 非空——RAG 开启且召回非空时，卡牌类语料块因向量召不回，`build_guide_prompt`/`build_synergy_prompt` 会在 RAG 段后兜底注入 `rule_summary.load_card_system()` 提取的「卡牌体系」段（行动/战法/装备/专属牌名清单），防止 AI 用三国杀牌名串味；`rag` 为空串（含 RAG 关闭与**运行时降级**）时注入完整 `load_core_rules()` 核心规则摘要——a2c3a29 起运行时降级不再只给卡牌体系段（它是核心规则摘要的子集，只给反而弱于无 RAG 路径）。核心规则摘要 6b21d75 起读运行时可写根 `_CORE_RULES_FILE = PROJECT_ROOT/data/rag_corpus/核心规则摘要.md`（与检索链路 `src/rag/config` 及维护脚本同根——frozen 下用户对部署副本的修改在兜底中生效；开发态两根相等无差异）。
 - **配置**：`RAG_ENABLED` / `RAG_TOP_K`（12）/ `RAG_PROMPT_CHARS`（6000，攻略）/ `RAG_BROWSER_PROMPT_CHARS`（3000，浏览器模式）/ `RAG_SYNERGY_PROMPT_CHARS`（6000，相性注入预算）/ `RAG_MODEL_DIR`。
 
 ### 3.7 生成任务互斥锁（9180cf0，VUL-B4-001）
@@ -572,3 +572,11 @@ python -m src.scraper.ai_batch --synergy-list pairs.json   # 实战配队清单
 ## 本轮文档校准（2026-11-21）
 
 自基线 `1acaa76`（2026-11-20）以来共 4 个提交（至 `e7e59b0`），AI 生成域（`src/scraper/ai/`）无代码变更——API/浏览器双后端、429 退避、四层决策门、失败清单与生成互斥锁口径延续；测试规模口径刷新为 194 文件 / 2397 个 `test_*` 函数。
+
+## 本轮文档校准（2026-12-23）
+
+自基线 `e7e59b0`（2026-11-21）以来至 `7bcaa6e`（2026-12-23），`src/scraper/ai/` 域有两笔函数级变更，生成器本体（API/浏览器双后端、429 退避、重试、失败清单与互斥锁）无变化：
+
+- **RAG 生成链路加固**（`a2c3a29`，2026-12-11，§3.6 已按新口径修订）：① `rag_prompt` 新增 `_drop_stale_skill_blocks(blocks, hero)` + `_skill_text_current(text, skill)`——注入前按当前 `heroes.json` 剔除落后技能块（块 id `hero_{id}_skill_{名}` 对不上当前技能（被删/改名）、或文本不含当前「描述/结算」，剔除记 warning），与检索器层 `hero_blocks()` 同提交起不返回 `is_current=false` 过时块构成双层防线；② 跨类检索 `search(..., exclude_kinds=("hero", "classification"))`——本将/分类块不进跨类候选，`top_k` 槽位让给跨类官方规则块；③ `prompt_utils._skill_lines` 改按**完整 `[块id]`** 精确匹配（防「忍/忍2」互为前缀时裸 id 子串误判已注入）；④ 降级补注——`is_rag_enabled() and rag` 非空时补卡牌体系段，`rag` 为空串（含 RAG 关闭与**运行时降级**）时补 `load_core_rules()` 核心规则摘要（不再只给其子集卡牌体系段）
+- **`rag_prompt.reset_retriever()`**（`fc632f7`，2026-12-18）：置空进程内 Retriever 单例（`_retriever_instance = None`），下次检索重新加载内存块索引与集合。调用方：语料有效性判定写盘后（`corpus_validity_service._reset_retriever_cache`）、索引重建收尾确有让路时（`retriever_lifecycle.resume_retrieval_after_rebuild`）——语料人工改动与失效判定不再需要重启应用才反映到 RAG 注入
+- **预判与分诊对生成器的消费**（非本模块文件，仅登记契约）：`validity_prejudge_service.prejudge_hero` 与 `propose_rule_changes.triage_change` 经 `refinement_service.build_generator()` 直接持有 `AIBatchGenerator` 调 `complete(temperature=0.2, label=...)`；无响应（TimeoutError，多为 429）冷却 60 秒重试一次，输出不合法原地重试一次。链路细节见 [`./module_rag.md`](./module_rag.md) 与 `call_graph_rag.md`

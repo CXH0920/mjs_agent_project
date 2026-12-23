@@ -2,7 +2,7 @@
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPL%20v3-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11-blue.svg)](environment.yml)
-[![Tests](https://img.shields.io/badge/Tests-2469%20funcs-brightgreen.svg)](.github/workflows/verify.yml)
+[![Tests](https://img.shields.io/badge/Tests-2894%20funcs-brightgreen.svg)](.github/workflows/verify.yml)
 [![Code Style: Ruff](https://img.shields.io/badge/Code%20Style-Ruff-0.12.0-blue.svg)](pyproject.toml)
 
 一个基于 **OCR + RAG** 的多模态桌面应用，以《名将杀》手游为应用场景，定位为**资料查阅与复盘学习辅助工具**。
@@ -26,20 +26,20 @@
 - **选将推荐**：固定 2×4 卡片，识别选将页面或导入本地图片，展示推荐指数、相性与历史胜率。
 - **对局攻略**：核对 2v2 阵容后给出总览、我方打法与对抗思路。
 - **武将资料库**：武将信息、攻略指南、武将相性三个页签，支持编辑；卡牌图鉴只读浏览。
-- **AI 攻略与相性生成**：API 或浏览器两种模式，默认注入 RAG 规则语料，支持全量、增量与指定范围。
+- **AI 攻略与相性生成**：API 或浏览器两种模式，默认注入 RAG 规则语料（过时与落后语料自动排除，索引不可用或语料降级时补注核心规则摘要），支持全量、增量与指定范围。
 - **屏幕采集与 OCR**：轮询读取五品牌模拟器画面，识别选将页武将名，画面长时间无变化时自动暂停。
   识别存疑的名称可人工确认，纠错规则可在白名单界面维护；官方 PC 客户端的窗口采集已接入，入口暂隐藏。
 - **巅峰赛选将**：实时识别牌面，给出候选池、禁选建议与实战配队。
-- **实战配队**：导入或手工维护配队数据，供选将推荐与巅峰赛共用。
+- **实战配队**：导入或手工维护配队数据，支持全量与按武将两种导入方式（按武将只增改不删除），供选将推荐与巅峰赛共用。
 - **官方数据同步**：公告更新监控、榜单导入（图片识别或官网接口）、卡牌百科变更捕获。
-- **知识库维护**：语料构建、向量索引、索引精化与元规则母本的可视化工作台。
+- **知识库维护**：语料构建、向量索引、索引精化与元规则母本的可视化工作台；语料有效性可对照官方调整逐条判定（判失效即从 AI 注入排除，AI 预判只给建议不自动判定），「本周待办」按六步串起维护流程；元规则母本支持每周分诊起草——数据变更逐条经大模型判定后起草提案，人工审阅后合入。
 - **数据安全**：写入前自动快照，可按差异预览从备份恢复；状态栏芯片提示数据是否过期。
 
 ## 技术特性
 
 - **屏幕识别管线**：OpenCV 模板匹配前置过滤，RapidOCR 双套件识别（主引擎加复核引擎），汉字特征库做名称纠错。
   详见[名称纠错算法说明](docs/design/ocr_name_correction.md)与[OCR 引擎升级评估](docs/design/ocr_engine_upgrade_eval.md)。
-- **RAG 语料分层**：ODS、DWD、mart 三层加工，语料块带版本戳，检索默认只召回当前版本。
+- **RAG 语料分层**：ODS、DWD、mart 三层加工，语料块带版本戳与人工有效性判定，检索默认只召回当前版本。
   详见[知识库模块说明](docs/code_desc/module_rag.md)。
 - **编码器 ONNX 化**：bge-small-zh-v1.5 导出为 ONNX，运行期只依赖 onnxruntime 与 tokenizers。
   详见[编码器 ONNX 化设计](docs/design/embedding_onnx_migration.md)。
@@ -65,6 +65,8 @@ playwright install msedge                      # 浏览器模式需要 Edge 内�
 python -m src.scripts.fetch_recheck_models     # 预取 OCR 复核引擎模型三件套
 python -m src.main
 ```
+
+Windows 下也可双击仓库根的 `start.bat` 一键启动（自动切 UTF-8 代码页，默认用 myenv 解释器、缺失时回退 PATH 中的 python）。
 
 运行测试与静态检查：`python -m pytest tests/ -v`、`python -m ruff check src tests`。
 使用真实数据前需要先同步私有数据仓，见[数据与合规](#数据与合规)。

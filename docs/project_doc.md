@@ -1,9 +1,9 @@
 # 名将杀 Agent — 项目细节文档
 
-> 代码基线：2026-12-07（`a5eca65`）
+> 代码基线：2026-12-23（`7bcaa6e`）
 > 项目路径：`G:\py_savepoint\test_project`  
 > 远程仓库：`gitee.com:chen-xianghao920/test_project.git`  
-> 文档日期：2026-12-07
+> 文档日期：2026-12-23
 > 事件归档：[PaddleOCR 优化事件归档](ocr_optimization_event.md)
 
 ---
@@ -37,12 +37,16 @@
 - [二十五、公告全不勾零消费与维护台双运行器互斥](#二十五公告全不勾零消费与维护台双运行器互斥2026-11-21-基线新增)
 - [二十六、公告链路收口、技能拆分语义恢复与轮询探测去抖](#二十六公告链路收口技能拆分语义恢复与轮询探测去抖2026-12-01-基线新增)
 - [二十七、官网接口榜单导入、公告解析加固与发版门禁加固](#二十七官网接口榜单导入公告解析加固与发版门禁加固2026-12-07-基线新增)
+- [二十八、RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版](#二十八rag-生成链路加固元规则分诊起草语料有效性判定与知识库维护工作台改版2026-12-23-基线新增)
 
 ---
 
 ## 当前代码基线与业务不变量（2026-12-07）
 
 > 本节的粗体小节按提交时间倒序追加；2026-10-11（`2081b5b`）之前的描述对应历史基线，
+> **RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版
+>（a2c3a29 / 90e1fba / fc632f7 / b10e546 / 6d61f88 / 2caeed2 / 6257f0e / 1cad258 / 4e2146b / 7bcaa6e）** 为
+> 2026-12-11 至 12-23 新增，
 > **公告全不勾零消费与维护台双运行器互斥（2448bc7 / 6a9a35d / f27dfe3）** 及其后各小节为
 > 2026-10-12 至 11-21 新增，**公告链路收口、技能拆分语义恢复与轮询探测去抖
 >（1d96a85 / 32cc939 / 195f212 / 78d98e2 / 5747bae / 4ed102b / a2eee24 / 99d0d78）** 为
@@ -58,7 +62,7 @@
 |------|--------|--------------|------|
 | 应用启动 | `src.main.main()` | `get_runtime_params()` -> `setup_logging()` -> `QApplication()` + `setApplicationVersion()` -> `install_chinese_qt_translator()` -> `install_app_icon()` -> `QSplashScreen` -> `MainWindow.__init__()` -> `DataFacade.load_all()` -> `start_ocr_warmup()` -> `wait_ocr_warmup(timeout_ms=120_000)` -> `window.show()` -> `should_show_state()`（首启向导）-> `app.exec()` | 初始化日志和 Qt 标准控件中文翻译，加载数据并创建主窗口；OCR 引擎在启动画面阶段**阻塞预热**（引擎初始化长时间持有 GIL，与事件循环并行会卡住界面，冷加载实测可达 90 秒以上，故超时取 120 秒覆盖全程），预热完成才显示窗口；启动期轻运维：日志初始化后回收 14 天前截图（`_prune_old_screenshots`）、主窗口显示后 2 分钟触发每日一次自动公告检查（c88bf63）；`show()` 后若 `onboarding_state.should_show_state()` 为真则弹首启向导（跳过/完成后不再打扰），`MJS_ONBOARDING_FORCE=1` 强制在预热前弹出（发版 smoke 用） |
 | 武将采集 | `MainWindow._request_fetch_*()` | `HeroFetchService.fetch_*()` -> QProcess -> `official` / `incremental` CLI -> `crawler` | 更新英雄 JSON 与头像，完成后全量重载数据 |
-| AI 攻略/相性 | `MainWindow._request_guide_*()` / `_request_synergy_*()` | `AiGenerationWorkflow.request_*()` -> 选择后端/进度 -> FetchService -> QProcess -> `ai_batch.main()`（`acquire_generation_lock()` 互斥 + snapshot 快照）-> `run_*_generation()` | 每 10 条校验成功结果原子提交；任务结束后重载 Manager 并通知主窗口刷新；相性指定获取自 2026-10-20 起拆为「指定配对计算」（`SynergyPairDialog`，按状态筛选 + 按策略组装精确配对清单）与「落后相性刷新」（`SynergyRefreshDialog`，仅刷已有但落后的配对）两入口；RAG 增强发起前 `_rag_stale_hint()` 毫秒级预检语料欠账，进度框常驻黄字提示「生成内容可能不含最新调整」（不阻断生成，1acaa76） |
+| AI 攻略/相性 | `MainWindow._request_guide_*()` / `_request_synergy_*()` | `AiGenerationWorkflow.request_*()` -> 选择后端/进度 -> FetchService -> QProcess -> `ai_batch.main()`（`acquire_generation_lock()` 互斥 + snapshot 快照）-> `run_*_generation()` | 每 10 条校验成功结果原子提交；任务结束后重载 Manager 并通知主窗口刷新；相性指定获取自 2026-10-20 起拆为「指定配对计算」（`SynergyPairDialog`，按状态筛选 + 按策略组装精确配对清单）与「落后相性刷新」（`SynergyRefreshDialog`，仅刷已有但落后的配对）两入口；RAG 增强发起前 `_rag_stale_hint()` 毫秒级预检语料欠账——索引「未构建/未完成」提示「本次生成不使用语料增强」并指路重建，语料/索引「待同步」（含编码器指纹不符）则进度框常驻黄字提示「生成内容可能不含最新调整」（均不阻断生成，1acaa76/b10e546）；过时与落后语料经检索器过滤与 `_drop_stale_skill_blocks` 双层防线不注入，运行时降级补注核心规则摘要（a2c3a29） |
 | 数据管理 | `MainWindow._open_data_management()` | `DataManagementDialog` -> 输入"清空"确认 -> `DataManagementService` 备份 -> 批量保存/失败恢复 | 清空攻略和/或相性，保留时间戳备份并刷新关联页面 |
 | 备份恢复 | 「数据」菜单 → `BackupRestoreDialog` | `backup_restore_service.list_snapshots()` -> 选择快照 -> `preview_diff()`（当前文件 + 最近快照键级差异）-> `restore()`（先 `snapshot_to_backups()` 自快照 -> 原子写替换） | 浏览 `data/backups/` 自动快照，预览键级差异后一键恢复；恢复前自快照实现双向可回退；坏备份在预览与恢复两侧都拒绝；跨文件引用组默认整组恢复到同一时间点 |
 | 首启向导 | `main.py` 启动流 / 「帮助」→ 重看首启引导 | `should_show_state()` -> `OnboardingDialog`（段 1 环境自检 -> 段 2 模拟器连接与分辨率体检 -> 段 3 试识别）-> 失败时 `onboarding_fixes` 提供唯一可点修复动作 -> `mark_step()` / `mark_skipped()` 落 `config/.onboarding_state.json` | 三段体检每步失败给出唯一可点修复动作；界面明示"本工具只读屏幕，不操作游戏"；跳过/完成后不再自动弹出，版本升版则重弹 |
@@ -96,6 +100,8 @@ OCR 工作由一个 `OcrWorker` 串行队列执行。`OcrService` 管理轮询�
 **OCR 双套件引擎（B1，2026-10 切换）**：主引擎为 RapidOCR/PP-OCRv6-small（ONNX，随 rapidocr wheel 内置）；对未决识别槽位，`GeneralRecognizer` 调用 `engine_loader.get_recheck_ocr_engine()` 惰性加载复核引擎——与主引擎互为异构（主 v6 时复核 v4-mobile，v4 三件套经 `src/scripts/fetch_recheck_models.py` 从官方清单预取），在候选闭包内做二次确认。设备固定 CPU（GPU 已否决），det 参数显式 `limit_type=max/limit_side_len=960` 与生产画布同口径，ORT 线程钉为 `MUMU_OCR_CPU_THREADS`。配置参数 `MUMU_OCR_RECHECK_ENABLED`（默认 false）控制复核开关、`MUMU_OCR_PRIMARY_ENGINE`（默认 v6，可切 v4 作回滚档）控制主引擎。paddle/paddleocr 已全量退役。设计文档：`docs/design/ocr_engine_upgrade_eval.md`。
 
 **轮询闲置自动暂停（2026-09 新增）**：`frame_fingerprint.py` 对整帧降采样为 32×18 灰度指纹（576 字节），MAD 阈值 3.0 判定画面是否变化。`PollCoordinator` 在闲置暂停 5 分钟（`IDLE_PAUSE_MINUTES=5`）后自动暂停轮询，用户交互（点击导航、打开配置等）触发恢复。配置参数 `MUMU_OCR_POLL_IDLE_PAUSE`（默认 true）控制开关。阈值校准工具：`src/scripts/calibrate_idle_threshold.py`。
+
+**RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版（2026-12-11 至 12-23 新增，a2c3a29 / 90e1fba / fc632f7 / b10e546 / 6d61f88 / 40aa67f / 2caeed2 / 6257f0e / 1cad258 / 4e2146b / 8a2bc43 / 7bcaa6e 及 12-21/22 修复批）**：① **RAG 生成链路加固**（a2c3a29）——检索器 `hero_blocks()` 过滤 `is_current=false` 过时块、`search()` 增 `exclude_kinds`（跨类检索不再让本将/分类块占槽位），注入层 `_drop_stale_skill_blocks` 按当前武将库剔除落后技能块、`_skill_lines` 完整 `[块id]` 匹配、运行时降级补注核心规则摘要；`embedder.indexed_encoder_fingerprint` 只读直查索引库指纹，`corpus_freshness.index_state` 指纹不符即「待同步」，`collect_stale_hero_corpus` 提供内容级语料落后审计。② **元规则周更分诊起草**（90e1fba）——`rule_doc_triage_service` 维护分诊基线快照（`data/backups/triage_baseline/heroes.json`），按「武将×技能」粒度收集变更，`propose_rule_changes` 重写为逐条大模型分诊起草器（判定口诀+母本全文进系统提示词；平静周只推进基线 exit 0；通道不可用 exit 3 不写提案不推进基线）；`validate_proposal_item` 提案校验前移到起草与确认阶段（禁落自动同步统计段）；合入前置 `audit --strict`（exit 2 拦截）与收尾失败 exit 5；新增 `start.bat`。③ **语料有效性人工判定**（fc632f7 → 6257f0e/1cad258）——`corpus_validity_service` 对照官方调整逐条确认攻略/配队语料仍有效或判失效，写回语料块 `validity` 并绑 `content_md5`（重建后文本变化判定自动作废）；失效写 `is_current=false` 排除注入、翻案即恢复；判定按被调整武将归并可整将判有效、措辞级调整（只改标点空白）自动豁免；**AI 预判**（`validity_prejudge_service` + `prejudge_validity.py`，退出码 0/2/3）预判官方调整影响、结论只写本地缓存，预判只是建议绝不自动判定；写盘后 `rag_prompt.reset_retriever()` 作废进程内 Retriever 单例。④ **知识库维护工作台改版**（b10e546/6d61f88/40aa67f/be2638f/2caeed2/3140a37/4e2146b）——脚本按结果返回退出码（`maintain_rag` 0/1/2、`apply_rule_proposal` 0~5）翻成「成功/完成需留意/失败/已取消」四类结局结果条；`index_build_marker` 中断标记 → 索引「未完成」态 → 检索拒绝服务；状态栏「知识库」任务胶囊跨页可见；审计横幅升格为**本周待办条**（六步 ①数据源维护→②重建语料→③有效性判定→④索引精化→⑤元规则母本→⑥同步向量索引，展开三列清单）；索引精化与有效性判定改**页内工作区**（放得下才页内、放不下独立窗口跟随主窗口；索引精化只开独立窗口）+ 索引精化「待复核」范围与「确认仍有效」主按钮；主窗口关闭前先问 `confirm_close()`。⑤ **索引重建让路**（8a2bc43）——`retriever_lifecycle` 在重建任务前后释放/恢复本进程索引连接（修复应用内检索过之后重建必然失败），`mark_building()` 先于任何写入动作。⑥ **实战配队导入「按武将导入」**（7bcaa6e）——`run_import(hero_ids=…)` 任一端命中才参与合并、只增改不删除。⑦ 12-21/22 修复批：预判末次失败不白等冷却、结果条按意图键不被刷新冲掉、精化页筛空/自写盘/保存全部/取消精化计入进度分母等、`snapshot_to_backups` 同名快照微秒顺延、`script_runner` 启动失败原因进界面日志、`rag_curated` 旧语料读不出拒绝覆盖、`heroes.json` 畸形逐条容错。详见第二十八章。
 
 **官网接口榜单导入、公告解析加固与发版门禁加固（2026-12-02 至 12-07 新增，ac7ef30 / 4a614a1 / 4e86393 / 8d8bd62 / a5eca65）**：① **官方数据导入官网接口模式**（8d8bd62）——新增 `src/scraper/official_source/hero_ranking.py`（162 行，actapi.ztgame.com/v1/mjs/GeneralMode 公开 JSON API，modes → periods → rankings 三段串行均经 `crawler.fetch` 复用如实 UA/robots 校验/重试；板块按名称匹配楚汉争霸/巅峰楚汉/武将放逐而不写死 mode_id，期数取 `default_period_id` 即官网默认展示的最新一期；errCode≠0、缺板块、缺榜、空榜、排名非法或重复、武将名为空、胜率榜缺 rate 或超出 0~1 任一发生即整批中止）与 `src/business/official_api_import_service.py`（158 行，`OfficialApiImportService` 守护线程内拉取 → `build_outputs` 构造与图片导入同构产物 → 名称门禁 → 写盘联动，结果经信号回 GUI 线程；先全量校验再落盘，词表按次加载非启动快照——同一会话内公告更新武将后无需重启即可过门禁；写盘逐组调 `notify_official_outputs_written`，合并成一次通知会漏标推荐指数待重建；中途 OSError 明示已/未更新文件）；官方数据导入对话框改「图片导入 / 官网接口导入」双页签（默认图片页，原链路不变），忙碌禁页签切换与关闭，组合根 `AppServices` 新增应用级共享实例；数据新鲜度芯片榜单建议文案改「建议通过「官方数据导入」更新最新榜单」。② **公告解析三处加固**（ac7ef30 / 4a614a1）——`STANDARD_HERO_NAME_RE`（2-10 字中文/间隔号）统一常规武将名形态，活动/联动模式武将（「《三国》刘备」）不入 `matched_heroes` 且调整章节非标准块头整块跳过防技能串位（全活动公告空匹配沿用 `mark_ready_if_updated` 收口，武将新鲜度不再被本地永远无法同步的活动武将压黄）；`BOND_ADJUST_RE` 截断「（羁绊调整）」子块（先收尾上一技能再置空 current，防覆写前一名武将技能原文——269 公告祝融夫人、285 公告司马懿两起实证）；`SKILL_NAME_LINE_RE` 改首字汉字 1-10 字兼容单字技能名（司马懿「忍」）。③ **精化审计分流兜底**（4a614a1）——`hero_timeline._event_skill_names()` 公开为 `event_skill_names()` 并修复三元表达式优先级缺陷（`skill=None` 被转字面量 `"None"`），`audit_service.collect_stale_curated` 分流条件由「skills 列表非空」改为「有效技能名列表非空」：列表非空但全为空串/None 的变更事件此前两头都不落（技能级收不到键、武将级兜底不触发），司马懿「忍」精化过期静默漏报，现正确落入 `curated_stale_possible`。④ **发版脚本加固**（4e86393）——release.py `RUNTIME_ARTIFACTS` 补齐五类运行时残留、新增交付目录顶层白名单断言（仅 `mjs_agent.exe` 与 `_internal/`）并在 purity_check / smoke_test 收尾 / make_zip 前三重把关；烟雾测试预置免责声明已接受状态（`_stage_smoke_disclaimer`，非交互 22 秒 smoke 不再被模态框阻塞）；发版流程接入 RAG 编码器指纹双端校验（`verify_rag_index_consistency` 核验集合指纹写入清单、`verify_rag_artifacts` 只读 sqlite3 复核包内 chroma.sqlite3 与 model.onnx 匹配，拦截 `--skip-build` 漏放异源索引）；mjs_agent.spec 补排开发机个人状态文件与显式收集 `windows_capture`。⑤ `char_info_cache.json` 437 → **472** 字（补齐 11 名新武将 16 字并折入 19 个运行期误读字）。详见第二十七章。
 
@@ -3986,3 +3992,93 @@ fetch_latest_hero_rankings()
 | 新增文件 | — | `hero_ranking.py`（162 行）/ `official_api_import_service.py`（158 行） |
 | `char_info_cache.json` | 437 字 | 472 字 |
 | 测试文件 / `test_*` 函数 | 194 / 2431 | 196 / 2469（新增 `test_hero_ranking` / `test_official_api_import_service`，扩展对话框与服务用例） |
+
+---
+
+## 二十八、RAG 生成链路加固、元规则分诊起草、语料有效性判定与知识库维护工作台改版（2026-12-23 基线新增）
+
+本节记录基线 `a5eca65`（2026-12-07）→ `7bcaa6e`（2026-12-23）共 30 个提交（12-07 至 12-23，含 `f5e3779` README 与 `8ff72f2` 版本号两个非代码提交）的增量，与前文冲突时以本节为准。主调用链细节另见 `docs/call_graph/`（`call_graph_rag.md` 第七章/第十章与 2026-12-11 至 12-23 校准节）。
+
+### 28.1 RAG 生成链路加固（a2c3a29，2026-12-11）
+
+此前 12-07 校准未覆盖本提交，本节补记。修复「时间轴判定的过时攻略块经确定性召回路径绕过版本过滤注入 prompt」「换编码器后旧索引 mtime 不自曝」两类缺口：
+
+- **检索器层**（`src/rag/retriever.py`）：`hero_blocks()` 过滤 `is_current="false"` 过时块（与 `search()` 默认口径一致）；`search()` 新增 `exclude_kinds` 参数——向量侧进 `build_search_where()` 的 `kind $nin`，关键词兜底走内存索引绕过了 where，故在 `_keyword_hits()` 结果上同步剔除。语义是「已由其他途径确定性拿到、注定被调用方丢弃的类型不占 top_k 槽位」。
+- **注入层**（`src/scraper/ai/`）：`rag_prompt._drop_stale_skill_blocks(blocks, hero)` 注入前按当前 `heroes.json` 剔除落后技能块（块 id `hero_{id}_skill_{名}` 对不上当前技能（被删/改名）、或文本不含当前「描述/结算」，剔除记 warning）；`prompt_utils._skill_lines` 指针化判定改按**完整 `[块id]`** 精确匹配（防「忍/忍2」互为前缀时裸 id 子串误判已注入）；跨类检索传 `exclude_kinds=("hero", "classification")`；降级补注——`is_rag_enabled() and rag` 非空补卡牌体系段，`rag` 为空串（含运行时降级）补 `load_core_rules()` 核心规则摘要（卡牌体系段是它的子集，只给反而弱于无 RAG 路径）。
+- **索引指纹纳入新鲜度判定**：`embedder.indexed_encoder_fingerprint(sqlite_path, collection="mjs_rag_v1")` 以只读 URI 直查 chroma.sqlite3 的 collection_metadata（PersistentClient 无只读设置，会触碰 mtime 与 WAL——UI 判定与发版门禁都要求零写盘）；`corpus_freshness.index_state` 增 `_index_fingerprint_stale`：指纹缺失（未盖章/库不可读）或不符即「待同步」，`stale_summary` 毫秒级生成前预检随之覆盖。
+- **内容级语料落后审计**：`corpus_freshness.collect_stale_hero_corpus(root)` 逐技能按块 id 比对描述/结算（reason ∈ changed/missing/orphan，任一侧读取失败返回空清单不误报全缺失）；消费方为审计 `hero_corpus_stale` 条目（target 挂清单）与 `rag_audit.audit_corpus_staleness`（第 8 项，仅提示不并入 `--strict-audit` 门禁——语料落后正是重建要修的状态）。
+
+### 28.2 元规则母本周更分诊起草（90e1fba，2026-12-16/17）
+
+以「数据变更逐条大模型判定，仅对触及语义的变更起草」替代旧「差异行整批起草」：
+
+```
+ProposalTab._generate()（「分诊并起草」；未配 API 直接落结果条不弹询问框）
+  -> RuleDocPanel._run_script(["propose_rule_changes.py"])
+    ──────────────────────────────
+    [子进程] propose_rule_changes.main()                     [退出码 0=成功（含平静周）/ 1=基线或数据不可读 /
+                                                              3=大模型通道不可用（不写提案、不推进基线）]
+      -> rule_doc_triage_service.load_baseline()             [基线优先 data/backups/triage_baseline/heroes.json，
+                                                              未建立回落最新写前快照 heroes-*.json]
+      -> collect_hero_changes(old, new)                      [「武将×技能」粒度：技能增删改/武将增删改名/属性调整；
+                                                              evidence 携带新旧技能全文+同武将其他技能全文+属性旧值新值；
+                                                              仅 last_updated 变化不计为变更]
+      -> [无变更] save_baseline() -> exit 0                  [平静周不写提案、基线照常推进]
+      -> build_generator() -> [无档案] exit 3
+      -> draft_proposals(...)
+         -> [每条] triage_change() -> generator.complete()  [判定口诀+判定规则+可落位位置+母本全文进系统提示词；
+                                                              结构不合法原地重试 1 次；无响应冷却 60s 重试+放慢 30s]
+         -> validate_proposal_item(item, doc_path, hero_names)  [起草期前置校验：目标章节/FAQ 存在性、重复裁定、
+                                                                  表格行完整性与列数、术语重名、来源可追溯、
+                                                                  禁落自动同步统计段（与 sync_rule_stats 同源漂移守护）]
+         -> [单条失败] type=triage_failed 占位，绝不伪装成 none
+      -> write_proposal() -> CP-*.json（含 triage 汇总段）+ CP-*.md
+      -> save_baseline()                                     [仅默认模式推进；回放/自定义输出目录不推进]
+    ──────────────────────────────
+```
+
+配套：`apply_rule_proposal` 合入前先跑 `audit --strict`（母本存在既有问题如数据段漂移时 exit 2 拦截，指引先在「数据段差异」页签同步）；`NON_MERGE_TYPES`（none/revise_manual/triage_failed）条目即使误标通过也不落文档；收尾失败 exit 5（文档已合入、批次不可再合入，不崩防被误报「已回滚」）；`list_proposals` 增 `pending`（按条目精确计数，修复「待处理 -1」）与 `merged`（`.json.merged` 标记沉底）字段；审计增 `rule_doc_triage_backlog` 条目置于横幅首位（「N 条武将数据变更未分诊（M 条疑似机制）」+「去分诊」直达提案工作台）；仓库根新增 `start.bat`（`chcp 65001` 切 UTF-8 代码页、myenv 解释器缺失回退 PATH、入口仍 `python -m src.main`）。`src/business/rag/source_data_lexicon.py` 沉淀机制关键词与字段中文标签供 `diff_source_data` 与分诊链路共用同一口径。
+
+### 28.3 语料有效性人工判定（fc632f7，2026-12-17/18）
+
+武将攻略/配队语料对照官方调整逐条确认仍有效或判失效——**失效块从 RAG 注入排除、语料正文原地保留可随时翻案**：
+
+- **数据面**（`src/business/rag/corpus_validity_service.py`，纯函数无 Qt，`_VALIDITY_LOCK` 进程内互斥）：`load_validity()` 运行时推导待判定（不落盘）/已确认有效/已失效三态并装配判定证据（逐次官方调整的日期·类型·公告标题与技能前后文本）；`judge_units()` 读-改-写全程持锁、`_load_targets` 全部文件读完并核对块都在才写（判定页打开期间语料被重建则整体中止绝不写一半）、写前快照、原子落盘，返回检索版本戳变化数——仅失效/翻案才触发索引重建询问，写盘后 `_reset_retriever_cache() -> rag_prompt.reset_retriever()` 作废进程内 Retriever 单例。
+- **时间轴判定原语**（`src/data/hero_timeline.py`，见第二十七章后新增 §13.5）：`adjustments_after`（排除登场「新增」与措辞级）、`is_wording_only` / `split_wording_only`（每个技能都有前后文本且只差标点空白才算；数字旁 `-` `%` 保留）、`guide_content_md5` / `combo_content_md5` / `bound_validity` / `block_validity`（判定绑 `content_md5`，文本变化自动作废）、`stamp_validity`（invalid → `is_current="false"` 失效终态）、`stamp_combo_block`（组合判定沿用）；`stamp_guide_block` 增 `prev_validity`——**人工判定优先于自动过时**（基线取 `max(as_of, reviewed_at)`），`build_guide_corpus` / `build_combo_corpus` 接线沿用。
+- **判定页**（`corpus_validity_dialog` + `validity_list_pane` / `validity_detail_pane` / `validity_hero_pane` / `validity_evidence_view` + `validity_vocab`）：清单搜索/武将/状态筛选、按武将归并（一名武将一行、调整证据只看一次，可整将判有效）、详情区官方调整前后字符级差异、判失效二次确认、判定后自动跳下一条待判定；左栏「武将攻略」「组合语料」与审计「去判定」共用入口。
+- **审计条目**：`guide_validity_pending` / `combo_validity_pending` 两类待判定条目，统计走 `pending_validity` 纯函数——审计只装配不推导。
+
+### 28.4 知识库维护「补反馈与闭环」（b10e546 / be2638f，2026-12-19）
+
+- **脚本结束信号**：`maintain_rag.main()` 改返回退出码（0 成功 / 1 有任务失败或 `--strict-audit` 中止 / 2 语料成功但索引重建失败——此前失败也返回 0，合入与周更脚本据此才判得出失败）；`apply_rule_proposal` 补 3=回滚写入失败、4=已合入但语料重建失败（变更记录与 `.merged` 标记改在语料重建之前落盘）；UI 侧 `MaintenanceTaskState.outcome_for(code)` 把退出码翻成「成功 ✔ / 完成需留意 ⚠ / 失败 ✘ / 已取消 ⊘」四类结局——「取消」不占退出码，由 UI 的 `cancel_requested` 推导。
+- **索引「未完成」保护**：新增 `src/rag/index_build_marker.py`——`mark_building()` 先于任何写入动作（全量与增量同规），中断残留标记让 `corpus_freshness.index_state()` 判「未完成」、`Retriever.collection` 经 `building_since()` 拒绝服务、生成路径降级为无 RAG；残留标记只能靠成功重建清除。
+- **任务状态中枢与跨页反馈**：`maintenance_task_state.py`（进度认脚本现有阶段行/计数行、日志头部进度与已用时、取消确认与善后如实说明「停在哪」）+ 状态栏「知识库」任务胶囊（`status_chips.set_maintenance_state`，只给长任务，秒级检查/同步/合入不占）+ 页面级结果条 `script_result_bar.py`（`action_key` 按意图分类，「立即同步」/「打开 API 配置」等下一步按钮直达；预判没跑成的配置入口不被 `refresh` 冲掉，e3ce53a）。
+- **提案审阅窗口**：`proposal_confirm_dialog` 重写为单窗口左右分栏（证据三页签 / 决定区含改判与理由滚动区），连续审阅后续待确认条目；`proposal_evidence.py` 增差异对比与文档上下文构建。
+- **待办角标**：`maintenance_todo_badges.py` 换算左栏 11 项角标与状态摘要；数据源不可读类条目定 error 级标红。
+
+### 28.5 本周待办条、页内工作区与索引精化交互（6d61f88 / 40aa67f / 2caeed2 / 3140a37 / 4e2146b / 77182f2，2026-12-14 至 12-20）
+
+- **本周待办条**（`weekly_todo_banner.py`）：审计横幅升格为按处理次序排列的六步待办——① 数据源维护 → ② 重建语料 → ③ 有效性判定 → ④ 索引精化 → ⑤ 元规则母本 → ⑥ 同步向量索引；默认收成一行只说下一步（`todo_headline`），展开为三列清单（步骤列固定 112px、说明列只留条目首分句、右缘至多一个动作按钮），「展开全部 / 收起」是标题行右端同一个按钮；任务期间整条禁用；路由见 `call_graph_ui.md` 2026-12-23 校准节。
+- **页内工作区**（`maintenance_workbench_host.py`）：索引精化与有效性判定不再是全屏模态——懒加载单例承载进右侧工作区，**放得下才页内（`_fits`），放不下以独立窗口打开且与主窗口同位同大小**（最大化跟随），两形态同一实例筛选不丢；**索引精化自 4e2146b 起只开独立窗口**（`WINDOW_ONLY_KEYS`），放大/还原按钮只对有效性判定出现；页容器「滚动区 + 无布局承载件」防 `heightForWidth` 顶高、`_fit` 每次铺开 `move(0,0)` 钉回原点；语料目录监听（QFileSystemWatcher + 300ms 去抖 + mtime 快照）取代关闭时一次性重建询问——写盘即触发「立即同步」结果条。
+- **索引精化交互**：新增「待复核」范围（`RefinementSession.set_review_hits` / `is_stale` / `review_blocks`，77182f2；`show_review(level)` 供「去复核」在已打开页面定位）；单块建议脏确认 + `_suggest_start_texts` 在途输入快照保护；「确认仍有效」主次切换（`RefinementEditorPane.set_confirm_primary`，最右即下一步）；面板内「重建语料」按钮注入五个维护对象操作行；文档状态页中性初始态；疑难登记单表单 `PendingAddDialog`。
+
+### 28.6 主窗口关闭前确认与 12-21/22 修复批（cc5f1ee / 8a2bc43 / 949a509 / f5ca737 / f3965be / 5a65882 / 6b6f1ab / 5bbd06f / 978616b / e3ce53a / 3887f8a / 17744e5）
+
+- **主窗口关闭确认链**：`MainWindow.closeEvent` → `RagMaintenancePanel.confirm_close()`——不可取消的任务（写母本合入/应用差异）拒绝关闭；可取消任务确认后 `_abort_run()` 并泵事件循环等进程树退出至多 3 秒；精化页未保存修改/在途建议确认后经 `MaintenanceWorkbenchHost.shutdown() -> release_suggestions()` 中止线程（f3965be：建议线程随窗口销毁会进程崩溃）；武将分类页未保存/归类在途同样先问（12-22 补）。
+- **索引重建让路**（8a2bc43）：新增 `src/business/rag/retriever_lifecycle.py`——重建类任务启动前 `suspend_retrieval_for_rebuild()`（`retriever.release_index_client()` 置 rebuilding + epoch+1 并关闭登记客户端），收尾无论成败 `resume_retrieval_after_rebuild()`（确有让路才 `rag_prompt.reset_retriever()`）；修复「应用内检索过之后重建向量索引必然失败」（本进程占着索引连接，子进程 `shutil.rmtree` 删不掉）。`Retriever.collection` 建连三重校验（构建标记拒绝服务 / epoch 变更弃旧集合 / rebuilding 抛 RuntimeError 暂停检索）；`indexer.build_index` 的 `mark_building()` 改为先于任何写入动作。
+- **其余修复**：预判末次失败不白等冷却（e3ce53a，通道不可用报告约 4.5 分钟 → 约 2.5 分钟）；写前快照同名不再覆盖（e3ce53a，`snapshot_to_backups` 撞名微秒顺延——Windows 时钟粒度约 1ms，同毫秒连拍此前会静默覆盖丢前一份）；精化页清单被筛空不清空未保存修改（3887f8a）、自写盘不整页重建（5bbd06f）、保存全部失败保留当前块编辑（978616b）、取消精化计入进度分母（978616b）、卡牌时效命中补 `level` 键（17744e5，「去复核」打不开与保存写错块修复）、独立窗口先确认未保存修改再中止在途建议（5a65882）、主窗口退出前取消并等待在途建议线程（f3965be）；`rag_curated` 旧语料读不出拒绝覆盖（f5ca737）；`heroes.json` 畸形逐条容错不塌缩审计（f5ca737）；`script_runner` 启动失败原因进界面日志（e3ce53a）；元规则快照原子写（978616b）；提案工作台待处理数即时更新、驳回判定失败条目不再清空类型（6b6f1ab）；母本已写入后的收尾失败 exit 5 不再被报成「已回滚」（949a509）。
+
+### 28.7 实战配队导入「按武将导入」页签（7bcaa6e，2026-12-23）
+
+`CombosImportDialog` 分「全量导入」（默认，本地有源中无会被移除）/「按武将导入」（不删除任何已有配队）双页签，源文件行在页签外共用；按武将页签复用 `BaseHeroSelectDialog` 选人、已选标签可移除、未选置灰禁用「执行导入」。业务语义（`combo_import_service.run_import(..., hero_ids=...)`）：命中判定在别名归一后按 `hero_set ∩ (id1, id2)`，任一端命中才参与校验与合并（未命中既不合并也不进报告）；**只增改不删除**——`removed_stale` 清理仅在全量导入执行，未参与合并的既有导入记录经 `get_combo` 原样放回（含指定武将本地有、源中已不存在的配队）；报告增 `matched` / `hero_hits`（每武将命中数）；空列表与未知 ID 抛 ValueError（防静默判成未命中）；写盘前快照与加载 error 完整性守卫延续。UI 链与报告渲染见 `call_graph_ui.md` / `call_graph_business.md` 2026-12-23 校准节。
+
+### 28.8 本轮基线数字口径（2026-12-07 → 2026-12-23）
+
+| 项 | 2026-12-07 | 2026-12-23 |
+|---|---|---|
+| 提交数 | 基线 | +30（含 `f5e3779` README、`8ff72f2` 版本号两个非代码提交） |
+| 测试文件 / `test_*` 函数 | 196 / 2469 | 226 / 2894 |
+| `src` 规模 | 302 py / 64226 行 | 328 py / 约 71639 行 |
+| `VERSION` | 1.2.1 | 1.3.0（`8ff72f2`） |
+| 新增源码文件 | — | `rule_doc_triage_service.py`（282 行）/ `corpus_validity_service.py`（474）/ `validity_prejudge_service.py`（293）/ `source_data_lexicon.py`（35）/ `retriever_lifecycle.py`（32）/ `index_build_marker.py`（58）/ `prejudge_validity.py`（156）/ `maintenance_task_state.py` / `maintenance_todo_badges.py` / `maintenance_workbench_host.py`（389）/ `maintenance_workspace.py` / `weekly_todo_banner.py`（220）/ `script_result_bar.py` / `corpus_meta_viewer.py` / `corpus_validity_dialog.py` 与判定 pane 四件 / `refinement_list_pane` / `refinement_editor_pane` / `refinement_vocab` / `rule_doc/`（`proposal_confirm_dialog` / `proposal_evidence` / `pending_add_dialog` / `script_feedback`）；仓库根 `start.bat` |
+| 架构棘轮要点 | `rag_maintenance_panel` 645 | `rag_maintenance_panel` 749、`index_refinement_dialog` 1003、`main_window` 651、`audit_service` 650、`rule_doc_panel` 392（详见 `tests/test_architecture.py` `FILE_LINE_BUDGETS` 与 `docs/代码规模台账.md`） |

@@ -2,7 +2,7 @@
 
 > 对应目录：`src/data/`
 > 职责：定义项目核心数据模型，提供对 JSON 数据文件的增删改查和原子持久化操作；承载"数据出库 + 私有数据仓同步"合规口径（源数据不入版本库）
-> 文档日期：2026-12-07（基线 `a5eca65`）
+> 文档日期：2026-12-23（基线 `7bcaa6e`）
 
 ---
 
@@ -816,3 +816,11 @@ class SpecialCardRepository(JsonRepository):
 - **`hero_timeline.py`（8d8bd62 内 +4 / 4a614a1 调整）`event_skill_names()` 公开**（`4a614a1`，见 §六 函数表）：原私有 `_event_skill_names` 公开为公共函数并修复三元表达式优先级缺陷——`entry={"skill": None}` 时原先绕过 `or ""` 被转为字面量 `"None"`（`stamp_guide_block` 据此防误命中 "None" 的用例同步补充）；`stamp_guide_block` 内部调用同步改名。消费方：`audit_service.collect_stale_curated`（RAG 域，记录于 [`./module_rag.md`](./module_rag.md)）改按其非空有效技能名列表分流兜底
 - **`char_info_cache.json` 437 → 472 字**（`8d8bd62`，见 §char_info_cache 段）：补齐王羲之、檀道济、刘裕等 11 名武将名所需 16 字并折入运行期动态补齐的 19 个常见误读字，修复字库覆盖测试在当前武将名单下失败
 - `data/char_info_cache.json` 为官网接口导入提交中唯一的数据文件变更；其余仓储/门面/基元/公告管理器本轮无代码变更
+
+## 本轮文档校准（2026-12-23）
+
+自基线 `a5eca65`（2026-12-07）以来至 `7bcaa6e`（2026-12-23），本模块受影响项（`corpus_validity_service` 等消费方见 [`./module_rag.md`](./module_rag.md)）：
+
+- **`hero_timeline.py` 新增语料有效性判定数据面**（`fc632f7`，见 §六 函数表）：① `adjustments_after(hero, since, timeline=None, *, keep_wording_only=False)`——since（不含）之后的实质调整，排除 `change_type='新增'`（登场不触发待判定）与措辞级调整；`keep_wording_only=True` 时把措辞级一并取回供判定页留痕。② `is_wording_only(event)` / `split_wording_only(events)`（`6257f0e` 新增、`cc5f1ee` 收紧）——每个技能都带修改前后文本且去掉标点空白后完全相同才算措辞级；数字旁的 `-` / `%`（含全角与真减号）与夹在数字间的 `.` `,` `:` 不当标点去掉（防「上限-1」→「上限1」被判为措辞级）。③ `guide_content_md5(block)` / `combo_content_md5(block)`——攻略取章节 text、组合取字段 sort_keys 序列化（与书写顺序无关）。④ `bound_validity(validity, digest)` / `block_validity(block)`——人工判定绑定 `content_md5` 正文指纹，文本已变即返回 None（判定自动作废）。⑤ `stamp_validity(block, validity)`——invalid 写 `is_current="false"` + staleness_reason「人工判定失效(日期)：备注」（失效终态，只能人工翻案），valid 恢复 `is_current="true"` 并清提示。⑥ `stamp_combo_block(block, prev_block=None)`——组合块记 `content_md5` 并沿用未变块的旧判定。⑦ `stamp_guide_block` 新增第 4 参 `prev_validity`——文本未变沿用 as_of 与人工判定，判定后基线取 `max(as_of, reviewed_at)`：**人工判定优先于自动过时**，刚确认有效的武将重建不再被打回失效
+- **`json_repository.snapshot_to_backups` 同名快照不再覆盖**（`e3ce53a`）：Windows 时钟粒度约 1ms，本机实测 200 次连拍 198 次落同一毫秒——此前同名即静默覆盖丢掉前一份快照；现撞名时微秒位顺延（文件名仍按时间可排序），轮转清掉的才是真正最旧的一份
+- `announcement_manager` / `card_sync_store` / `baike_ignore_store` / 四个维护仓库本轮无代码变更

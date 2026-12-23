@@ -2,7 +2,7 @@
 
 > 对应目录：`src/ui/match/peak_*` + `src/ui/match/match_lineup_state.py` + `src/ui/match/match_analysis_view.py` + `src/ui/match/match_guide_panel.py` + `src/business/analysis/peak_ban_advice.py` + `src/business/analysis/win_rate_ranking.py` + `src/business/analysis/match_analysis_service.py` + `src/business/recognition/peak_select_watcher.py` + `src/data/combo_*` + `src/data/peak_win_rate_repository.py` + `src/ocr/card_grid_detector.py` + `src/ui/data_admin/combos_import_dialog.py` + `src/scripts/import_combos.py`
 > 职责：巅峰赛（2v2 模式）选将实时识别循环（会话世代校验、容差签名去重、标准轮询互斥持有、参考几何漂移抑制与漏检扣帧）、禁选建议象限判定、胜率名次单一事实源、卡牌网格检测、实战配队（combos）数据管理与座次解析、配队异步导入、对局攻略阵容状态与离线分析渲染、胜率榜按对局链路区分（2v2 / 巅峰赛）
-> 文档日期：2026-11-21（基线 `e7e59b0`）
+> 文档日期：2026-12-23（基线 `7bcaa6e`）
 > 测试规模：194 个含 `test_*` 函数的测试文件 / 2397 个 test_* 函数（2026-10-11 基线为 145 / 1626）
 
 ---
@@ -613,3 +613,7 @@ class _ImportWorker(QThread):
 ## 本轮文档校准（2026-11-21）
 
 自基线 `1acaa76`（2026-11-20）以来共 4 个提交（至 `e7e59b0`），巅峰赛识别域无代码变更——会话制互斥、卡位检测、禁选建议象限判定与实战配队数据管理链路口径延续；测试规模口径刷新为 2397 个 `test_*` 函数。
+
+## 本轮文档校准（2026-12-23）
+
+自基线 `e7e59b0`（2026-11-21）以来至 `7bcaa6e`（2026-12-23），巅峰赛识别域（选将实时识别循环、卡位检测、禁选建议、跳变治理）无代码变更——口径全部延续。实战配队域受「按武将导入」页签（`7bcaa6e`）影响：`CombosImportDialog` 改「全量导入 / 按武将导入」双页签（源文件行页签外共用；按武将复用 `BaseHeroSelectDialog` 选人、已选标签可移除、未选置灰），`run_import(hero_ids=…)` 仅命中配队参与合并、只增改不删除（未命中的既有记录原样放回），报告标注模式/名单/每武将命中数/未删除声明，武将管理器经 `DialogCoordinator` 注入 `w._data.heroes`；导入结束弹「导入完成」摘要框（`_show_result_box`，写 0 条也弹）与 QSettings 目录记忆（`combos_import/last_dir` 此前只读不写已修复）。服务层合并语义见 [`./module_business.md`](./module_business.md)；调用链见 `call_graph_peak_combos.md` / `call_graph_ui.md` / `call_graph_business.md`。

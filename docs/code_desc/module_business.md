@@ -3,7 +3,7 @@
 > 对应目录：`src/business/`
 > 职责：QProcess 子进程管理（看门狗 + 任务台账）、服务编排、截图与 OCR 调度、官方榜单图片导入与复核、**官网榜单接口导入编排（OfficialApiImportService）**、推荐/对局摘要组装、公告检查与百科 diff（含武将粒度精确消费与基线合并式前移）、卡牌百科同步与忽略名单管理、备份恢复
 > 知识库相关服务（元规则维护、审计、索引精化、语料任务定义、语料新鲜度判定、分类建议）见 [`./module_rag.md`](./module_rag.md)
-> 文档日期：2026-12-07（代码基线 a5eca65）
+> 文档日期：2026-12-23（代码基线 `7bcaa6e`）
 
 ---
 
@@ -1152,3 +1152,12 @@ def _on_error(self, error: QProcess.ProcessError) -> None:
 - `src/business/rag/audit_service.py`（`4a614a1`：`collect_stale_curated` 改按 `hero_timeline.event_skill_names()` 非空有效技能名分流兜底）为 RAG 域变更，记录于 [`./module_rag.md`](./module_rag.md)
 - 数据新鲜度芯片榜单建议文案（`data_freshness_chip.py` 改「建议通过「官方数据导入」更新最新榜单」）为 UI 层变更，记录于 [`./module_ui.md`](./module_ui.md)
 - QProcess、轮询、公告服务、巅峰赛识别等其余链路本轮无变更
+
+## 本轮文档校准（2026-12-23）
+
+自基线 `a5eca65`（2026-12-07）以来至 `7bcaa6e`（2026-12-23），本模块受影响项：
+
+- **实战配队导入「按武将导入」页签**（`7bcaa6e`，见 §3.x 配队导入段）：`combo_import_service.run_import(..., hero_ids=...)`——命中判定在别名归一后按 `hero_set ∩ (id1, id2)`，任一端命中才参与校验与合并（未命中既不合并也不进报告）；**只增改不删除**：`removed_stale` 清理仅在 `hero_ids=None`（全量）执行，未参与合并的既有导入记录经 `get_combo` 原样放回（含指定武将本地有、源中已不存在的配队）；报告增 `matched`（命中条数，一条只计一次）与 `hero_hits`（武将名→命中数，按传入顺序、未命中记 0）；空列表抛 `ValueError("按武将导入至少需要指定一名武将")`、ID 不在资料库抛 ValueError——防静默判成未命中。UI 链见 [`./module_ui.md`](./module_ui.md) 与 [`./module_peak_combos.md`](./module_peak_combos.md)
+- **`script_runner` 启动失败原因进界面日志**（`e3ce53a`，见 §3.11 / §4.5）：`_on_error_occurred` 收尾前经 `output.emit` 发送「✘ 脚本子进程启动失败：{errorString}（{program}）」——启动失败没有进程输出，此前原因只写文件日志、界面只有一句「任务启动失败，请查看日志」，屏幕与日志说的不在同一份；「Windows 同步失败 `run()` 返回 False 不发 finished / Linux 异步补发 `finished(-1)`」终态契约不变
+- `src/business/rag/` 域新服务（`rule_doc_triage_service` / `corpus_validity_service` / `validity_prejudge_service` / `source_data_lexicon` / `retriever_lifecycle`，12-16 至 12-20 落地）属知识库模块，记录于 [`./module_rag.md`](./module_rag.md)
+- QProcess 终态契约、看门狗树杀、公告双冷却、官方榜单图片/接口双导入、备份恢复、`freshness.py` 判定核心等其余链路本轮无变更

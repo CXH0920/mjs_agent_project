@@ -1,7 +1,7 @@
 # 模块：RAG 知识库（语料 / 向量索引 / 混合检索 / 索引精化 / 元规则维护）
 
 > 对应目录：`src/rag/`、`src/business/rag/`、`src/business/maintenance/`（RAG 三文件）、`src/ui/maintenance/`、`src/scripts/`（语料构建与维护脚本）
-> 代码基线：`a5eca65`（2026-12-07）。历史基线：`99d0d78`（2026-12-01）、`e7e59b0`（2026-11-21）、`1acaa76`（2026-11-20）、`a5fde97`（2026-11-18）。历史增量：commit `d1ff679`（2026-11-14）→ 2026-11-14 增量更新（含 `3c19e7e` RAG 索引编码器指纹双端校验）；`a63bc3c`（2026-10-23）→ 2026-10-23 增量更新（含 `2f4a529` RAG 域审查修复批——审计容错、建议线程并发收口、语料写前快照与用量补记；`3a8845f` 导入前备份与源结构校验加固并补规则确认服务测试；`25606a8` 放宽 rule_doc_panel.py 行数预算至 935；`9ccc2fc` 第二梯队审查修复批）
+> 代码基线：`7bcaa6e`（2026-12-23）。历史基线：`a5eca65`（2026-12-07）、`99d0d78`（2026-12-01）、`e7e59b0`（2026-11-21）、`1acaa76`（2026-11-20）、`a5fde97`（2026-11-18）。历史增量：commit `d1ff679`（2026-11-14）→ 2026-11-14 增量更新（含 `3c19e7e` RAG 索引编码器指纹双端校验）；`a63bc3c`（2026-10-23）→ 2026-10-23 增量更新（含 `2f4a529` RAG 域审查修复批——审计容错、建议线程并发收口、语料写前快照与用量补记；`3a8845f` 导入前备份与源结构校验加固并补规则确认服务测试；`25606a8` 放宽 rule_doc_panel.py 行数预算至 935；`9ccc2fc` 第二梯队审查修复批）
 > 职责：维护游戏规则的三层语料资产，构建本地向量索引，向 AI 生成注入检索到的规则依据，并提供一套人工维护工作台
 
 ---
@@ -1242,3 +1242,42 @@ TASKS: list[dict] = [
 - 规模：`maintenance_workbench_host.py` 371 → 389 行、`index_refinement_dialog.py` 995 → 1003 行（方法 68 → 69）、`rag_maintenance_panel.py` 727 → 730 行、`weekly_todo_banner.py` 221 → 220 行，预算理由已在 `test_architecture.py` 登记。
 - 测试：`test_maintenance_workbench_host` 18 → 20（索引精化任何宽度都开独立窗口且不出放大按钮；「去复核」在已打开的页面里定位、有未保存内容时不定位），「放大窗口还开着时再次进入」补断言窗口位置不丢；`test_rag_maintenance_panel` 72 → 73（展开 / 收起是标题行同一位置的同一个按钮），「去处理」补断言左栏选中与右侧面板。全量按 CI 口径共 2924 条，跑了四遍：前三遍每遍 2922 通过、1 跳过（缺本地真机样本）、1 条偶发失败且三遍互不相同——前两遍是既有的偶发时序用例 `test_widgets::test_close_after_toast_accepts_live_dialog`（10ms 定时器对 80ms 等待，并行满载时偶发：一遍 worker 进程中止、一遍超时断言；单独复跑 7 次全过，相关文件本批未动），第三遍（`-n 4`）是 `test_maintenance_workbench_host::test_watched_corpus_write_reports_after_debounce` 的 worker 进程中止（`Fatal Python error: Aborted`，不是断言失败，属 CI 以单进程复跑失败项兜底的 `node down` 一类）；第四遍（`-n 4 -s`，想抓中止前的 Qt 消息）2923 通过、1 跳过，全绿、未复现。中止的那条单独复跑 10 次、随文件 3 次、4 进程并行各 40 次压测全过；real_process 3 通过。
 - 文档：`spec_rag_maintenance_ui.md` 第九节、本文 3.13 与接口表、`rag_maintenance_ui_layout.md`、`周更操作手册.md`、`代码规模台账.md`、`summary.md`、`call_graph_rag.md` 同步。
+
+## 本轮文档校准（2026-12-11，RAG 生成链路加固）
+
+`a2c3a29`（此前 12-07 校准未覆盖，本节补记）——「过时与落后语料不再注入、降级补注核心规则、索引指纹纳入新鲜度判定与审计」：
+
+- **检索器层**（`src/rag/retriever.py`）：① `hero_blocks()` 过滤 `is_current="false"` 过时块——此前不过滤，时间轴判定的过时攻略块经此路径绕过版本过滤注入 prompt；② `search()` 新增 `exclude_kinds` 参数——向量侧进 `build_search_where` 的 `kind $nin` 条件，关键词兜底走内存索引绕过了 where，故在 `_keyword_hits` 结果上同步剔除；语义是「已由其他途径确定性拿到、注定被调用方丢弃的类型不占 top_k 槽位」，注入层 `rag_prompt` 跨类检索传 `("hero", "classification")`
+- **注入层**（`src/scraper/ai/`，记录于 [`./module_ai_batch.md`](./module_ai_batch.md)）：`_drop_stale_skill_blocks` 按当前 `heroes.json` 剔除落后技能块；`_skill_lines` 完整 `[块id]` 匹配；降级补注 `load_core_rules()`
+- **索引指纹纳入新鲜度判定**：`embedder.indexed_encoder_fingerprint(sqlite_path, collection="mjs_rag_v1")` 新增——只读 URI 直查 chroma.sqlite3 的 collection_metadata（PersistentClient 无只读设置会触碰 mtime 与 WAL，UI 判定与发版门禁都要求零写盘；None = 未盖章或库不可读）；`corpus_freshness.index_state` 增 `_index_fingerprint_stale`——指纹缺失或不符即「待同步」（mtime 不自曝换编码器后的全盘失真），`stale_summary` 毫秒级预检随之覆盖
+- **内容级语料落后审计**：`corpus_freshness.collect_stale_hero_corpus(root)` 新增（mtime 外第二道口径）——逐技能按块 id 比对描述/结算，reason ∈ changed/missing/orphan，任一侧读取失败返回空清单不误报全缺失；消费方 `audit_service` 的 `hero_corpus_stale` 条目（target 挂清单）与 `rag_audit.audit_corpus_staleness`（第 8 项，仅提示不并入 --strict-audit 门禁——语料落后正是重建要修的状态）
+- 测试：`test_corpus_freshness` +7、`test_embedder` +3、`test_retriever` +2、`test_rag_audit` +1、`test_audit_service` +1、`test_rag_integration` 扩展
+
+## 本轮文档校准（2026-12-23，12-20 夜间至 12-22 修复批）
+
+自「本周待办条三处调整」（`4e2146b`）之后共 11 个提交（`a9902c3` 为纯测试提交不计），本模块受影响项按域归并：
+
+**索引重建与检索让路（`8a2bc43`）**
+- 新增 `src/business/rag/retriever_lifecycle.py`（32 行，编排层）：`is_index_rebuild(module, args)`（module 以 indexer 结尾或 args 含 `--build-index`）→ 任务启动前 `suspend_retrieval_for_rebuild()`（调 `retriever.release_index_client()`：持 `_INDEX_LOCK` 置 rebuilding + epoch+1，快照清空登记客户端后逐个 close，关不掉只告警不拦重建）→ 收尾 `resume_retrieval_after_rebuild()`（`resume_index_client()` 返回「确有让路」才再调 `rag_prompt.reset_retriever()` 作废单例，内存语料/集合停在重建前）。修复缺陷：应用内检索过之后本进程占着索引连接，「重建向量索引」的 `shutil.rmtree` 必然失败。消费方 `rag_maintenance_panel._run_module` / `_finish_task`（无论成败都恢复）与 `onboarding_dialog`（启动失败就地撤回）
+- `Retriever.collection` 建连三重校验补齐：`building_since()` 有构建标记 → 拒绝服务；epoch 变了先弃手里集合；rebuilding 期间抛 RuntimeError 暂停检索；`_vector_search` 与释放共用一把锁（查询跑完才关连接）
+- `indexer.build_index()` 改 `mark_building()` **先于任何写入动作**（写失败抛 RuntimeError 中止重建），全量与增量路径同规
+
+**精化链修复**
+- `17744e5`：`audit_service.collect_stale_card_curated` 卡牌命中补 `level="card"` 键——「去复核」定位此前缺键打不开、`mark_reviewed` 保存写错块
+- `3887f8a`：`index_refinement_dialog` 清单被筛空时不再静默清空未保存的精化修改（保留编辑器内容）
+- `5a65882`：精化独立窗口关闭先确认未保存修改、再中止在途建议（顺序倒置会丢编辑）
+- `f3965be`：主窗口退出前经 `release_suggestions()` 取消并等待在途建议线程结束（LLM 建议进行中关窗退出进程崩溃）
+- `5bbd06f`：精化页自写盘（`mark_reviewed` 走 `apply_updates`）后不再触发整页重建（刷新按来源分流）；语料 `.md` 伴文件与入索引 json 同源写出（此前重建后伴文件可能停留在旧内容）；元规则脚本启动清空工作台旧日志
+- `978616b`：`clear_curated_block` 退回 pending 时 `_total += 1`（取消精化计入进度分母，否则进度恒差一块）；「保存全部」失败保留当前块编辑；FAQ 零填充编号按整数定位（前导零串错位）；`rule_doc_snapshot.write_snapshot` 改 `atomic_write_json`；`build_combo_corpus` csv 读改 `utf-8-sig` 容 BOM 且读到数据行却无一命中武将名 `sys.exit(1)`；`rag_eval_history._embedding_meta` 读取失败告警留空不算异常
+
+**分诊/提案工作台修复**
+- `6b6f1ab`：提案工作台标题「提案工作台（N）」与下一步建议随待处理数即时更新；驳回「判定失败」条目不再把类型清成空串
+- `5bbd06f`：疑难重复转提案被拒（`pending_to_proposal` 重复转换抛 ValueError）
+- `8a2bc43`：提案批次下拉审阅后按路径恢复选中（此前合入器回写 `.merged` 后沉底重排致错位）
+
+**预判与服务层修复**
+- `e3ce53a`：`validity_prejudge_service.prejudge_hero` 只在第一次无响应后冷却（末次失败不再白等 60 秒，通道不可用报告从约 4.5 分钟缩到约 2.5 分钟）；结果条新增 `action_key` 按意图分类——「预判未执行 [打开 API 配置]」不再被 `refresh` 按向量索引状态冲掉，入口留到预判跑成才撤下
+- `f5ca737`：`rag_curated.merge_curated` 旧语料存在但读不出/根非数组时 `_refuse_overwrite`（打印并 `sys.exit(1)`）——不再冲掉人工精化字段；`heroes.json` 结构畸形不再塌缩审计与误报未知武将（`hero_brief` / `collect_timeline_risk_messages` 逐条跳过非对象条目）；LLM 建议归类在途时关窗/退出不再崩溃
+- `949a509`：任务进行中禁用本周待办条按钮；关窗确认补武将分类页；母本已写入后的收尾失败不再被报成「已回滚」（`apply_rule_proposal` 收尾失败改 exit 5 显式结局）
+
+**执行器修复**（`e3ce53a`，跨域消费见 [`./module_business.md`](./module_business.md)）：`script_runner._on_error_occurred` 启动失败原因（errorString + 程序路径）经 `output` 信号进工作台日志

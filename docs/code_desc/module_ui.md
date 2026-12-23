@@ -2,7 +2,7 @@
 
 > 对应目录：`src/ui/`
 > 职责：PySide6 桌面用户界面，包含主窗口、武将浏览器、推荐面板、对局攻略页面和各种对话框
-> 文档日期：2026-12-07（基线 a5eca65）
+> 文档日期：2026-12-23（基线 `7bcaa6e`）
 
 ---
 
@@ -1017,3 +1017,14 @@ def update_recommendations(self, data: list[dict]) -> None:
 - **数据新鲜度芯片建议文案**（`8d8bd62`）：榜单过期建议由「建议通过 OCR 导入」改为「建议通过「官方数据导入」更新最新榜单」（`_ADVICE_ROWS["rankings"]`，不再只指 OCR 图片路径）
 - 公告解析加固（`ac7ef30` / `4a614a1`，`announcement.py` 正则与 `audit_service` 分流）记录于 [`./module_scraper.md`](./module_scraper.md) / [`./module_rag.md`](./module_rag.md)；`char_info_cache.json` 重建记录于 [`./module_data.md`](./module_data.md)
 - 测试同步：`test_official_data_import_dialog` 扩展 5 例（双页签分流 / 忙碌拦截 / API 完成 Toast / 失败恢复），`test_main` / `test_dialog_shell` 构造参数接线同步
+
+## 本轮文档校准（2026-12-23，12-08 至 12-23 汇总）
+
+自基线 `a5eca65`（2026-12-07）以来至 `7bcaa6e`（2026-12-23）。知识库维护页的大改版（语料有效性判定工作台、本周待办条、页内工作区宿主、任务状态中枢与结果条、提案工作台改造、索引精化「待复核」范围与 pane 三件套）属 `src/ui/maintenance/`，按 §二约定整体记录于 [`./module_rag.md`](./module_rag.md)（3.11/3.12/3.13 与 2026-12-17 至 12-20 各校准记录），本节只登记本模块直属文件的变化：
+
+- **主窗口关闭前确认**（`cc5f1ee` / 12-22 补武将分类页，见 §3.1）：`MainWindow.closeEvent` 开头先问 `RagMaintenancePanel.confirm_close()`——不可取消的任务（写母本的合入/应用差异）拒绝关闭；可取消任务确认后 `_abort_run()` 并泵事件循环等进程树退出至多 3 秒（口径同抓取服务退出等待）；精化页未保存修改或在途 LLM 建议确认后经 `MaintenanceWorkbenchHost.shutdown() -> IndexRefinementDialog.release_suggestions()` 中止建议线程（`f3965be`：建议线程随窗口销毁会进程崩溃）；武将分类页未保存修改/归类在途同样先问、确认后取消。返回 False 即 `event.ignore()`，退出收尾不做
+- **`hero_update_requested` 桥接**（`40aa67f`）：维护面板本周待办条「去更新武将数据」经 `RagMaintenancePanel.hero_update_requested -> MainWindow -> AnnouncementUpdateCoordinator.open_announcement_dialog` 直达公告更新对话框——更新入口只在主窗口，面板不自持公告协调器
+- **状态栏知识库任务胶囊**（`b10e546`，见 §2.1 `StatusChips` 段已更新）：`StatusChips` 新增第三枚动态胶囊——`set_maintenance_state(state, text)`（running 蓝=任务名+计时、failed 红=保留到点击或下次任务开始、其余隐藏），状态源 `RagMaintenancePanel.task_state_changed`，点击 `maintenance_clicked -> _goto_rag_maintenance`；只有长任务（语料/索引/分诊/预判）进行中才上报，秒级检查/同步/合入不占胶囊（`be2638f` 收口）
+- **AI 生成前欠账预检补强**（`b10e546`，见 §3.6.1 预检段按新口径理解）：`AiGenerationWorkflow._rag_stale_hint()` 在原「语料待重建 / 索引待同步」黄字知情分支前新增**索引不可用分支**——`corpus_freshness.stale_summary().index_status ∈ {未构建, 未完成}` 时提示「本次生成不使用语料增强」并指路「知识库维护 → 重建语料+索引」（这两种状态检索拒绝服务，性质是「不可用」而非「可能过时」）；其余分支（待同步含编码器指纹不符 → 黄字知情提示，不阻断生成）口径延续
+- **实战配队导入「按武将导入」页签**（`7bcaa6e`，见 §3.10）：`CombosImportDialog` 分「全量导入」（默认，本地有源中无会被移除）/「按武将导入」（不删除任何已有配队）双页签，源文件行在页签外共用；按武将页签复用 `BaseHeroSelectDialog` 选人、已选标签可移除、未选置灰禁用「执行导入」；导入在 `_ImportWorker(QThread)` 后台执行（`_LIVE_WORKERS` 防 GC 析构），启动时定下模式并锁页签；`_on_browse` 补写 QSettings `combos_import/last_dir`（此前只读不写、目录记忆从未生效）；完成摘要框含「按指定武将导入（N 名）」+ 每武将命中数 +「本次导入未删除任何已有配队」。服务层合并语义见 [`./module_business.md`](./module_business.md)
+- 其余直属文件（推荐面板、武将浏览器、对话框基类、首启向导、备份恢复、公告确认框、数据新鲜度芯片）本轮无行为变更；行数与测试规模口径见代码规模台账
